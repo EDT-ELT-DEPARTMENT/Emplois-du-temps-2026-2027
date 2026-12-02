@@ -796,6 +796,69 @@ def _compter_natures_par_cellule(df_type, colonnes_cellule):
     return nb_cours, nb_td, nb_tp
 
 
+def _calculer_charge_prioritaire(nb_cours, nb_td, nb_tp, seuil):
+    """Calcule le service réglementaire en donnant la priorité aux Cours.
+
+    Règle :
+      1) Les Cours sont comptabilisés en premier à raison de 1,5 eq/h
+         par séance (séance réelle de 1,5 h).
+      2) Le reliquat du seuil réglementaire est complété par les TD et TP,
+         à raison de 1 eq/h par séance de 1,5 h.
+      3) Une fois le seuil atteint, les enseignements restants constituent
+         les heures supplémentaires. Le surplus est exprimé en équivalent
+         horaire : 1,5 pour une séance de Cours et 1 pour une séance de TD/TP.
+
+    Retourne (charge_equivalente_totale, delta, detail).
+    """
+    nb_cours = max(0.0, float(nb_cours or 0))
+    nb_td = max(0.0, float(nb_td or 0))
+    nb_tp = max(0.0, float(nb_tp or 0))
+    seuil = max(0.0, float(seuil or 0))
+
+    equivalent_cours = nb_cours * 1.5
+    equivalent_td_tp = nb_td + nb_tp
+    charge_equivalente_totale = equivalent_cours + equivalent_td_tp
+
+    # 1. Priorité aux Cours pour remplir le service réglementaire.
+    cours_affectes_au_service = min(equivalent_cours, seuil)
+    reliquat_seuil = max(0.0, seuil - cours_affectes_au_service)
+
+    # 2. Les TD/TP complètent uniquement le reliquat du seuil.
+    td_tp_affectes_au_service = min(equivalent_td_tp, reliquat_seuil)
+
+    # 3. Tout ce qui dépasse le service ainsi constitué est supplémentaire.
+    cours_en_supplement = max(0.0, equivalent_cours - cours_affectes_au_service)
+    td_tp_en_supplement = max(0.0, equivalent_td_tp - td_tp_affectes_au_service)
+    heures_sup = cours_en_supplement + td_tp_en_supplement
+
+    deficit = max(0.0, seuil - (
+        cours_affectes_au_service + td_tp_affectes_au_service
+    ))
+    delta = heures_sup if heures_sup > 0 else -deficit
+
+    # Conversion du supplément en durée réelle :
+    # - Cours : 1,5 eq/h correspond à une séance réelle de 1,5 h,
+    #   donc 1 eq/h supplémentaire de Cours = 1 h réelle.
+    # - TD/TP : 1 eq/h correspond à une séance réelle de 1,5 h,
+    #   donc 1 eq/h supplémentaire de TD/TP = 1,5 h réelle.
+    heures_sup_reelles = cours_en_supplement + (td_tp_en_supplement * 1.5)
+    deficit_reel = deficit * 1.5
+
+    detail = {
+        "cours_equivalent": equivalent_cours,
+        "td_tp_equivalent": equivalent_td_tp,
+        "cours_affectes": cours_affectes_au_service,
+        "td_tp_affectes": td_tp_affectes_au_service,
+        "cours_supplementaires": cours_en_supplement,
+        "td_tp_supplementaires": td_tp_en_supplement,
+        "deficit": deficit,
+        "heures_sup_reelles": round(heures_sup_reelles, 2),
+        "deficit_reel": round(deficit_reel, 2),
+        "delta_reel": round(heures_sup_reelles if heures_sup > 0 else -deficit_reel, 2),
+    }
+    return round(charge_equivalente_totale, 2), round(delta, 2), detail
+
+
 _SEP_ENSEIGNANTS_RE = re.compile(r"\s*(?:\+|/|,|&|\bet\b)\s*", re.IGNORECASE)
 
 
@@ -1209,14 +1272,19 @@ def _cle_enseignant_poste(valeur):
 
 
 def _formater_heures_minutes(valeur, signe_zero=""):
-    """Convertit une durée décimale en chaîne signée, ex. -0.75 -> -0h45."""
+    """Affiche une durée réelle en heures et minutes (ex. 8.25 -> 8h15mn).
+
+    La valeur reçue est une durée décimale en heures. On la convertit d'abord
+    en minutes entières, puis on sépare heures et minutes. Il ne faut jamais
+    afficher la partie décimale directement après le caractère « h ».
+    """
     try:
         minutes_totales = int(round(float(valeur) * 60))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         minutes_totales = 0
     signe = "+" if minutes_totales > 0 else ("-" if minutes_totales < 0 else signe_zero)
     heures, minutes = divmod(abs(minutes_totales), 60)
-    return f"{signe}{heures}h{minutes:02d}"
+    return f"{signe}{heures}h{minutes:02d}mn"
 
 
 def _client_persistant_postes_superieurs():
@@ -10875,24 +10943,37 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
             nb_cours, nb_td, nb_tp = _compter_natures_par_cellule(df_f_complet, ['j_norm', 'h_norm'])
             _afficher_erreur_chevauchement_natures(df_f_complet, ['j_norm', 'h_norm'], cible)
             seuil = _seuil_charge_enseignant(enseignants_selectionnes[0]) if len(enseignants_selectionnes) == 1 else 7.0
-            charge_eq = (nb_cours * 1.5) + (nb_td + nb_tp)
-            delta = charge_eq - seuil
-            # L’écart de charge Eq/h se lit directement en heures : 6.0 vs 7.0 = déficit de 1h, sans nouveau facteur ×1.5.
-            h_sup = delta
+            charge_eq, delta, detail_charge = _calculer_charge_prioritaire(
+                nb_cours, nb_td, nb_tp, seuil
+            )
+            # Affichage du supplément/déficit en durée réelle (heures et minutes).
+            h_sup = detail_charge["delta_reel"]
             h_sup_formattee = _formater_heures_minutes(h_sup, signe_zero="")
+            st.caption(
+                f"Calcul réglementaire prioritaire : Cours = {detail_charge['cours_affectes']:.2f} eq/h, "
+                f"TD/TP = {detail_charge['td_tp_affectes']:.2f} eq/h ; "
+                f"seuil appliqué = {seuil:.1f} eq/h."
+            )
 
             st.markdown(f"### 📊 Charge Horaire : {cible}")
-            c1, c2, c3, c4 = st.columns(4)
+            c1, c2, c3, c4, c5 = st.columns(5)
             c1.metric("📘 Cours", nb_cours)
             c2.metric("📗 TD", nb_td)
             c3.metric("🔴 TP", nb_tp)
-            c4.metric("Charge Eq/h", f"{charge_eq:.1f}")
+            charge_effective_selection = (nb_cours + nb_td + nb_tp) * 1.5
+            c4.metric("Charge Effective", f"{charge_effective_selection:.1f} h")
+            c5.metric("Charge Eq/h", f"{charge_eq:.1f}")
+            st.caption(
+                f"Priorité réglementaire : {detail_charge['cours_affectes']:.2f} eq/h en Cours "
+                f"+ {detail_charge['td_tp_affectes']:.2f} eq/h en TD/TP "
+                f"= {seuil:.1f} eq/h de service ; le surplus est comptabilisé en heures supplémentaires."
+            )
 
             if len(enseignants_selectionnes) == 1:
                 if h_sup > 0:
-                    st.success(f"✅ Heures supplémentaires : {h_sup_formattee} ({h_sup:.2f} h)")
+                    st.success(f"✅ Heures supplémentaires réelles : {h_sup_formattee}")
                 elif h_sup < 0:
-                    st.warning(f"⚠️ Déficit : {h_sup_formattee} ({h_sup:.2f} h)")
+                    st.warning(f"⚠️ Déficit réel : {h_sup_formattee}")
                 else:
                     st.info("⚖️ Seuil exact : 0h00")
             else:
@@ -10906,15 +10987,16 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
                     if "h_norm" not in _df_multi.columns:
                         _df_multi["h_norm"] = _df_multi["Horaire"].apply(normalize)
                     _nc, _ntd, _ntp = _compter_natures_par_cellule(_df_multi, ["j_norm", "h_norm"])
-                    _ceq = (_nc * 1.5) + _ntd + _ntp
                     _seuil = _seuil_charge_enseignant(_ens_multi)
-                    _hs = _ceq - _seuil
+                    _ceq, _hs, _detail_multi = _calculer_charge_prioritaire(
+                        _nc, _ntd, _ntp, _seuil
+                    )
                     bilan_multi.append({
                         "Enseignant": _ens_multi,
                         "Cours": _nc, "TD": _ntd, "TP": _ntp,
                         "Charge Eq/h": round(_ceq, 2),
                         "Seuil appliqué (eq/h)": _seuil,
-                        "Heures sup/déficit": _formater_heures_minutes(_hs),
+                        "Heures sup/déficit (durée réelle)": _formater_heures_minutes(_detail_multi["delta_reel"]),
                     })
                 if bilan_multi:
                     st.markdown("#### 📊 Calcul individuel des enseignants sélectionnés")
@@ -17876,10 +17958,11 @@ td,th{{border:1px solid #cbd5e1;padding:6px;word-wrap:break-word;}}
         nb_cours, nb_td, nb_tp = _compter_natures_par_cellule(df_f, ['j_norm', 'h_norm'])
         _afficher_erreur_chevauchement_natures(df_f, ['j_norm', 'h_norm'], cible)
         seuil = _seuil_charge_enseignant(cible)
-        charge_eq = (nb_cours * 1.5) + (nb_td + nb_tp)
-        delta = charge_eq - seuil
-        # L’écart à la charge statutaire est exprimé directement en heures.
-        h_sup = delta
+        charge_eq, delta, detail_charge = _calculer_charge_prioritaire(
+            nb_cours, nb_td, nb_tp, seuil
+        )
+        # Affichage du supplément/déficit en durée réelle (heures et minutes).
+        h_sup = detail_charge["delta_reel"]
         h_sup_formattee = _formater_heures_minutes(h_sup)
 
         c1, c2, c3, c4 = st.columns(4)
@@ -17889,9 +17972,9 @@ td,th{{border:1px solid #cbd5e1;padding:6px;word-wrap:break-word;}}
         c4.metric("Équivalent", f"{charge_eq:.1f} eq/h")
 
         if delta > 0:
-            st.success(f"✅ Heures supplémentaires : {h_sup_formattee} ({h_sup:.2f} h)")
+            st.success(f"✅ Heures supplémentaires réelles : {h_sup_formattee}")
         elif delta < 0:
-            st.warning(f"⚠️ Déficit horaire : {h_sup_formattee} ({h_sup:.2f} h)")
+            st.warning(f"⚠️ Déficit horaire réel : {h_sup_formattee}")
         else:
             st.info("⚖️ Seuil réglementaire atteint : 0h00")
 
@@ -24446,11 +24529,12 @@ def render_download_hub(df_global, user_data, is_admin):
             nb_cours, nb_td, nb_tp = _compter_natures_par_cellule(df_filtre_p, ['Horaire', 'Jours'])
             _afficher_erreur_chevauchement_natures(df_filtre_p, ['Horaire', 'Jours'], sel_prof)
 
-            # Calcul de la charge équivalente
-            # 1h Cours = 1.5 eq/h  |  1h TD/TP = 1.0 eq/h
-            charge_eq = round((nb_cours * 1.5) + (nb_td * 1.0) + (nb_tp * 1.0), 2)
+            # Calcul prioritaire : les Cours remplissent d'abord le seuil,
+            # puis les TD/TP complètent le reliquat.
             SEUIL_REGLEMENTAIRE = _seuil_charge_enseignant(sel_prof)  # 7.0 standard, 3.5 si poste supérieur
-            delta = round(charge_eq - SEUIL_REGLEMENTAIRE, 2)
+            charge_eq, delta, detail_charge = _calculer_charge_prioritaire(
+                nb_cours, nb_td, nb_tp, SEUIL_REGLEMENTAIRE
+            )
             # La différence de charge équivalente est le résultat horaire (pas de facteur ×1.5 supplémentaire).
             heures_sup_reelles = delta
             heures_sup_formattees = _formater_heures_minutes(heures_sup_reelles)
@@ -27517,12 +27601,13 @@ if portail == "📊 Statistiques & Données" and is_admin:
                 )
 
                 # Charge statutaire : 7 eq/h ; poste supérieur : décharge 3.5 eq/h, seuil 3.5.
-                charge_eq = (nb_cours * 1.5) + (nb_td + nb_tp)
                 nom_key = str(ens).strip().upper()
                 est_poste_sup = _cle_enseignant_poste(ens) in postes_sup_cles
                 seuil_enseignant = SEUIL_POSTE_SUP_EQUIVALENT if est_poste_sup else CHARGE_STATUTAIRE_EQUIVALENT
                 decharge_eq = DECHARGE_POSTE_SUP_EQUIVALENT if est_poste_sup else 0.0
-                delta_eq = charge_eq - seuil_enseignant
+                charge_eq, delta_eq, detail_charge = _calculer_charge_prioritaire(
+                    nb_cours, nb_td, nb_tp, seuil_enseignant
+                )
                 # Charge Eq/h 6.0 face au seuil 7.0 => déficit de 1h00.
                 heures_sup = delta_eq
                 heures_sup_hmin = _formater_heures_minutes(heures_sup)
@@ -31433,21 +31518,27 @@ if df is not None:
             # Seuil statutaire automatiquement appliqué : 7.0 standard / 3.5 avec poste supérieur.
             seuil_obligatoire = _seuil_charge_enseignant(cible)
             
-            # Calcul de la charge totale en Équivalent (Cours = 1.5, TD/TP = 1.0)
-            charge_totale_eq = (nb_cours * 1.5) + (nb_td + nb_tp)
+            # Calcul réglementaire prioritaire : les Cours remplissent
+            # d'abord le seuil, puis les TD/TP complètent le reliquat.
+            charge_totale_eq, delta_eq, detail_charge = _calculer_charge_prioritaire(
+                nb_cours, nb_td, nb_tp, seuil_obligatoire
+            )
             
-            # Calcul du bilan (Déficit ou Heures Sup) par rapport au seuil
-            delta_eq = charge_totale_eq - seuil_obligatoire
-            
-            # Calcul de la valeur brute en heures pour l'affichage
-            # L’écart au seuil équivalent-cours est directement exprimé en heures.
-            h_sup = delta_eq
+            # Conversion du supplément/déficit en durée réelle.
+            h_sup = detail_charge["delta_reel"]
             
             # --- LOGIQUE DE CONVERSION EN HEURES ET MINUTES ---
             h_sup_formattee = _formater_heures_minutes(h_sup)
             
             # Charge effective enseignée (Nombre total de séances réelles * 1.5h)
             charge_effective = (nb_cours + nb_td + nb_tp) * 1.5
+
+            # Détail de la priorité réglementaire appliquée.
+            st.caption(
+                f"Calcul du service : Cours prioritaires = {detail_charge['cours_affectes']:.2f} eq/h ; "
+                f"TD/TP affectés au reliquat = {detail_charge['td_tp_affectes']:.2f} eq/h ; "
+                f"seuil = {seuil_obligatoire:.1f} eq/h."
+            )
 
             # --- 2. RÉCUPÉRATION DES INFOS D'AFFICHAGE (GRADE & STATUT) ---
             # On récupère les infos depuis les dictionnaires mis à jour à l'Etape 3
@@ -31498,7 +31589,7 @@ if df is not None:
             with c3:
                 # Utilisation de h_sup pour la logique de couleur (résout la NameError)
                 color_res = "#2ecc71" if h_sup >= 0 else "#e74c3c"
-                label_res = "Heures Sup. Réelles" if h_sup >= 0 else "Déficit Horaire"
+                label_res = "Heures Sup. Réelles" if h_sup >= 0 else "Déficit Horaire Réel"
                 
                 st.markdown(f"""
                     <div class='metric-card' style='border-bottom: 5px solid {color_res};'>
@@ -31508,9 +31599,9 @@ if df is not None:
                 """, unsafe_allow_html=True)
             # --- NOTES DE SYNTHÈSE ---
             if h_sup > 0:
-                st.caption(f"✅ L'enseignant a complété sa charge et totalise {round(h_sup, 2)}h en supplément.")
+                st.caption(f"✅ Supplément en durée réelle : **{h_sup_formattee}**.")
             elif h_sup < 0:
-                st.caption(f"⚠️ Attention : Sous-charge détectée de {round(abs(h_sup), 2)}h par rapport au seuil.")
+                st.caption(f"⚠️ Déficit en durée réelle : **{h_sup_formattee}** par rapport au seuil.")
             else:
                 st.caption(f"⚖️ Service réglementaire exactement rempli (seuil appliqué : {seuil_obligatoire} eq/h).")
 
@@ -33771,10 +33862,11 @@ if df is not None:
         
             poste_sup = _est_poste_superieur(cible)
             seuil_obligatoire = _seuil_charge_enseignant(cible)
-            charge_totale_eq = (nb_cours * 1.5) + (nb_td + nb_tp)
-            delta_eq = charge_totale_eq - seuil_obligatoire
-            # L’écart au seuil équivalent-cours est directement exprimé en heures.
-            h_sup = delta_eq
+            charge_totale_eq, delta_eq, detail_charge = _calculer_charge_prioritaire(
+                nb_cours, nb_td, nb_tp, seuil_obligatoire
+            )
+            # Conversion du supplément/déficit en durée réelle.
+            h_sup = detail_charge["delta_reel"]
         
             h_sup_formattee = _formater_heures_minutes(h_sup)
             charge_effective = (nb_cours + nb_td + nb_tp) * 1.5
