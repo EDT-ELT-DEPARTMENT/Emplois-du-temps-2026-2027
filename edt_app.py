@@ -31677,19 +31677,50 @@ def _edt_heure_tri(valeur):
     return (int(m.group(1)) * 60 + int(m.group(2) or 0), txt)
 
 
+def _edt_normaliser_creneau_export(valeur):
+    """Normalise les écritures équivalentes d'un même créneau horaire."""
+    texte = str(valeur or "").strip().lower().replace(" ", "")
+    heures = re.findall(r"(\d{1,2})h(?:([0-5]\d))?", texte)
+    if len(heures) < 2:
+        return str(valeur or "").strip(), (9999, 9999, texte)
+
+    def minutes(item):
+        return int(item[0]) * 60 + int(item[1] or 0)
+
+    debut, fin = minutes(heures[0]), minutes(heures[1])
+    if fin <= debut:
+        return str(valeur or "").strip(), (debut, fin, texte)
+
+    def afficher(total):
+        h, m = divmod(total, 60)
+        return f"{h}h" if m == 0 else f"{h}h{m:02d}"
+
+    return f"{afficher(debut)} - {afficher(fin)}", (debut, fin, "")
+
+
 def _edt_preparer_grille_export(df_source, jours_ordre=None):
-    """Construit une grille sans pivot destructif : toutes les séances sont conservées."""
+    """Construit une grille alignée : un seul rang par intervalle horaire réel."""
     import pandas as pd
     jours_ordre = list(jours_ordre or ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"])
-    colonnes = [c for c in ["Enseignements", "Code", "Horaire", "Jours", "Lieu", "Promotion"] if c in df_source.columns]
     d = df_source.copy()
     if d.empty or "Horaire" not in d.columns or "Jours" not in d.columns:
         return pd.DataFrame(columns=["Horaire"] + jours_ordre)
-    d["_horaire_export"] = d["Horaire"].fillna("").astype(str).str.strip()
+
+    d["_horaire_brut_export"] = d["Horaire"].fillna("").astype(str).str.strip()
     d["_jour_export"] = d["Jours"].fillna("").astype(str).str.strip()
-    horaires = sorted([h for h in d["_horaire_export"].unique() if h], key=_edt_heure_tri)
+    normalises = d["_horaire_brut_export"].map(_edt_normaliser_creneau_export)
+    d["_horaire_export"] = normalises.map(lambda x: x[0])
+    d["_ordre_horaire_export"] = normalises.map(lambda x: x[1])
+
+    horaires = (
+        d.loc[d["_horaire_export"].ne(""), ["_horaire_export", "_ordre_horaire_export"]]
+        .drop_duplicates(subset=["_horaire_export"])
+        .sort_values("_ordre_horaire_export", kind="stable")["_horaire_export"]
+        .tolist()
+    )
     jours_present = [j for j in jours_ordre if j in set(d["_jour_export"])]
     jours_present += sorted([j for j in d["_jour_export"].unique() if j and j not in jours_present])
+
     resultat = []
     for h in horaires:
         ligne = {"Horaire": h}
@@ -31702,9 +31733,12 @@ def _edt_preparer_grille_export(df_source, jours_ordre=None):
                 promo = str(r.get("Promotion", "") or "").strip()
                 lieu = str(r.get("Lieu", "") or "").strip()
                 lignes = [nom] if nom else []
-                if code and code.casefold() != nom.casefold(): lignes.append(f"({code})")
-                if promo: lignes.append(f"Promotion : {promo}")
-                if lieu: lignes.append(f"Lieu : {lieu}")
+                if code and code.casefold() != nom.casefold():
+                    lignes.append(f"({code})")
+                if promo:
+                    lignes.append(f"Promotion : {promo}")
+                if lieu:
+                    lignes.append(f"Lieu : {lieu}")
                 morceaux.append("\n".join(lignes) if lignes else "Séance")
             ligne[j] = "\n\n──────────\n\n".join(morceaux)
         resultat.append(ligne)
@@ -31751,39 +31785,44 @@ def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", j
 
 
 def _edt_generer_pdf_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None):
-    """PDF paysage en grille, pagination verticale automatique sans perdre de séances."""
+    """PDF paysage en grille : cellules rectangulaires alignées et texte centré verticalement."""
     from fpdf import FPDF
+
     grille = _edt_preparer_grille_export(df_source, jours_ordre)
     pdf = FPDF(orientation="L", unit="mm", format="A3")
     pdf.set_auto_page_break(auto=False)
+
     jours = list(grille.columns[1:])
     marge = 8
     largeur_h = 34
-    largeur_j = (420 - 2*marge - largeur_h) / max(1, len(jours))
+    largeur_j = (420 - 2 * marge - largeur_h) / max(1, len(jours))
     interligne = 4.0
+    largeur_utile = 420 - 2 * marge
 
     def propre(v):
         return str(v or "").replace("’", "'").replace("–", "-").encode("latin-1", "replace").decode("latin-1")
 
     def wrap(txt, largeur):
-        lignes=[]
+        lignes = []
         for para in str(txt or "").split("\n"):
             if not para:
-                lignes.append(""); continue
-            mots=para.split()
-            courant=""
-            for mot in mots:
-                test=(courant+" "+mot).strip()
-                if pdf.get_string_width(test) <= largeur-3:
-                    courant=test
-                else:
-                    if courant: lignes.append(courant)
-                    # coupe aussi les mots exceptionnellement longs
-                    courant=""
-                    for ch in mot:
-                        if pdf.get_string_width(courant+ch) > largeur-3 and courant:
-                            lignes.append(courant); courant=ch
-                        else: courant += ch
+                lignes.append("")
+                continue
+            courant = ""
+            for mot in para.split():
+                test = (courant + " " + mot).strip()
+                if pdf.get_string_width(test) <= largeur - 3:
+                    courant = test
+                    continue
+                if courant:
+                    lignes.append(courant)
+                courant = ""
+                for ch in mot:
+                    if pdf.get_string_width(courant + ch) > largeur - 3 and courant:
+                        lignes.append(courant)
+                        courant = ch
+                    else:
+                        courant += ch
             lignes.append(courant)
         return lignes or [""]
 
@@ -31791,41 +31830,78 @@ def _edt_generer_pdf_grille(df_source, nom_enseignant, grade="", qualite="", jou
         pdf.add_page()
         pdf.set_xy(marge, 7)
         pdf.set_font("Arial", "B", 15)
-        pdf.cell(404, 8, propre("EMPLOI DU TEMPS INDIVIDUEL"), 0, 1, "C")
+        pdf.cell(largeur_utile, 8, propre("EMPLOI DU TEMPS INDIVIDUEL"), 0, 1, "C")
         pdf.set_font("Arial", "B", 12)
-        pdf.cell(404, 7, propre(nom_enseignant), 0, 1, "C")
+        pdf.cell(largeur_utile, 7, propre(nom_enseignant), 0, 1, "C")
         pdf.set_font("Arial", "", 9)
-        pdf.cell(404, 6, propre(f"Grade : {grade or 'Non renseigné'}     |     Qualité : {qualite or 'Non renseignée'}"), 0, 1, "C")
+        pdf.cell(
+            largeur_utile, 6,
+            propre(f"Grade : {grade or 'Non renseigné'}     |     Qualité : {qualite or 'Non renseignée'}"),
+            0, 1, "C"
+        )
         pdf.ln(2)
-        pdf.set_x(marge); pdf.set_font("Arial", "B", 8); pdf.set_fill_color(217,234,247)
-        pdf.cell(largeur_h, 9, "HORAIRE", 1, 0, "C", True)
-        for j in jours: pdf.cell(largeur_j, 9, propre(j), 1, 0, "C", True)
-        pdf.ln()
+        x = marge
+        y = pdf.get_y()
+        pdf.set_font("Arial", "B", 8)
+        pdf.set_fill_color(217, 234, 247)
+        pdf.rect(x, y, largeur_h, 9, "DF")
+        pdf.set_xy(x, y)
+        pdf.cell(largeur_h, 9, "HORAIRE", 0, 0, "C")
+        x += largeur_h
+        for j in jours:
+            pdf.set_fill_color(217, 234, 247)
+            pdf.rect(x, y, largeur_j, 9, "DF")
+            pdf.set_xy(x, y)
+            pdf.cell(largeur_j, 9, propre(j), 0, 0, "C")
+            x += largeur_j
+        pdf.set_xy(marge, y + 9)
 
     page_entete()
     for _, ligne in grille.iterrows():
-        textes=[propre(ligne.get(j, "")) for j in jours]
-        wraps=[wrap(t, largeur_j) for t in textes]
-        hauteur=max(12, max([len(w) for w in wraps] or [1])*interligne+4)
-        if pdf.get_y()+hauteur > 285:
+        textes = [propre(ligne.get(j, "")) for j in jours]
+        wraps = [wrap(t, largeur_j) for t in textes]
+        nb_lignes = max([len(w) for w in wraps] or [1])
+        hauteur = max(12, nb_lignes * interligne + 5)
+
+        # Un grand créneau ne doit jamais être coupé ni dessiné hors page.
+        if pdf.get_y() + hauteur > 285:
             page_entete()
-        x0=pdf.get_x(); y0=pdf.get_y()
-        pdf.set_fill_color(241,245,249); pdf.set_font("Arial", "B", 8)
-        pdf.cell(largeur_h, hauteur, propre(ligne.get("Horaire", "")), 1, 0, "C", True)
+
+        y0 = pdf.get_y()
+        x = marge
+
+        # Colonne horaire : même géométrie et mêmes coordonnées de référence
+        # que les cellules des jours, afin d'éviter tout décalage de bordure.
+        pdf.set_fill_color(241, 245, 249)
+        pdf.rect(x, y0, largeur_h, hauteur, "DF")
+        pdf.set_font("Arial", "B", 8)
+        pdf.set_xy(x + 1, y0 + (hauteur - 4) / 2)
+        pdf.cell(largeur_h - 2, 4, propre(ligne.get("Horaire", "")), 0, 0, "C")
+        x += largeur_h
+
         for idx, j in enumerate(jours):
-            x=pdf.get_x(); y=pdf.get_y()
-            raw=str(ligne.get(j, "") or "").upper()
-            if "COURS" in raw: pdf.set_fill_color(225,238,255)
-            elif "TD" in raw: pdf.set_fill_color(232,252,235)
-            elif "TP" in raw: pdf.set_fill_color(255,235,235)
-            else: pdf.set_fill_color(255,255,255)
-            pdf.rect(x,y,largeur_j,hauteur,"DF")
-            pdf.set_xy(x+1.5,y+2); pdf.set_font("Arial", "", 7.2)
-            for n, texte in enumerate(wraps[idx]):
-                pdf.set_xy(x+1.5, y+2+n*interligne)
-                pdf.cell(largeur_j-3, interligne, texte, 0, 0, "C")
-            pdf.set_xy(x+largeur_j,y)
-        pdf.set_xy(marge,y0+hauteur)
+            raw = str(ligne.get(j, "") or "").upper()
+            if "COURS" in raw:
+                pdf.set_fill_color(225, 238, 255)
+            elif "TD" in raw:
+                pdf.set_fill_color(232, 252, 235)
+            elif "TP" in raw:
+                pdf.set_fill_color(255, 235, 235)
+            else:
+                pdf.set_fill_color(255, 255, 255)
+
+            pdf.rect(x, y0, largeur_j, hauteur, "DF")
+            lignes = wraps[idx]
+            bloc_hauteur = len(lignes) * interligne
+            y_texte = y0 + max(1.5, (hauteur - bloc_hauteur) / 2)
+            pdf.set_font("Arial", "", 7.2)
+            for n, texte in enumerate(lignes):
+                pdf.set_xy(x + 1.5, y_texte + n * interligne)
+                pdf.cell(largeur_j - 3, interligne, texte, 0, 0, "C")
+            x += largeur_j
+
+        pdf.set_xy(marge, y0 + hauteur)
+
     return bytes(pdf.output())
 
 
