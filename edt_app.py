@@ -5958,140 +5958,219 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
                     if not resultats:
                         st.info("📭 Aucun dossier en attente.")
                     else:
-                        for req in resultats:
-                            with st.expander(f"📄 {req['nom_etudiant']} — {req['matiere']} ({req.get('date_absence','')} | {req.get('jour_absence','')} {req.get('horaire_absence','')})"):
-                                st.write(f"**Promotion :** {req['promotion']}")
-                                st.write(f"**Séance concernée :** {req.get('jour_absence','')} {req.get('horaire_absence','')} — {req.get('date_absence','')}")
-                                st.write(f"**Motif :** {req['motif']}")
-                                st.write(f"**Date de dépôt :** {req['date_demande']}")
-
-                                # Aperçu du justificatif PDF : rendu de chaque page en image.
-                                # Cette méthode ne dépend pas du lecteur PDF du navigateur.
-                                try:
-                                    _pdf_b64 = str(charger_pdf_requete_supabase(req) or "").strip()
-                                    if _pdf_b64.startswith("data:application/pdf;base64,"):
-                                        _pdf_b64 = _pdf_b64.split(",", 1)[1]
-                                    pdf_decoded = base64.b64decode(_pdf_b64, validate=True)
-                                    if not pdf_decoded.startswith(b"%PDF"):
-                                        raise ValueError("Le fichier stocké n'est pas un PDF valide.")
-
-                                    st.markdown("**👁️ Aperçu du justificatif (lecture directe)**")
-                                    if fitz is None:
-                                        raise RuntimeError(
-                                            "Le module PyMuPDF n'est pas installé. Ajoutez `PyMuPDF` dans requirements.txt puis redéployez l'application."
-                                        )
-
-                                    _doc_pdf = fitz.open(stream=pdf_decoded, filetype="pdf")
-                                    if _doc_pdf.page_count == 0:
-                                        raise ValueError("Le PDF ne contient aucune page.")
-                                    st.caption(f"Document de {_doc_pdf.page_count} page(s).")
-                                    for _num_page, _page_pdf in enumerate(_doc_pdf, start=1):
-                                        st.markdown(f"**Page {_num_page} / {_doc_pdf.page_count}**")
-                                        _pix_pdf = _page_pdf.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
-                                        st.image(_pix_pdf.tobytes("png"), use_container_width=True)
-                                    _doc_pdf.close()
-
-                                    st.download_button(
-                                        label="📥 Télécharger le justificatif PDF",
-                                        data=pdf_decoded,
-                                        file_name=f"Justif_{req.get('nom_etudiant','Etudiant')}_{req.get('matiere','Justificatif')}.pdf",
-                                        mime="application/pdf",
-                                        key=f"dl_{req['id']}"
-                                    )
-                                except Exception as _err_pdf_preview:
-                                    st.error(f"⚠️ Aperçu PDF impossible : {_err_pdf_preview}")
-                                    st.info("Le fichier original reste disponible en téléchargement si son contenu est lisible.")
-                                    try:
-                                        _pdf_secours_b64 = str(charger_pdf_requete_supabase(req) or "").strip()
-                                        if _pdf_secours_b64.startswith("data:application/pdf;base64,"):
-                                            _pdf_secours_b64 = _pdf_secours_b64.split(",", 1)[1]
-                                        _pdf_secours = base64.b64decode(_pdf_secours_b64, validate=True)
-                                        if not _pdf_secours.startswith(b"%PDF"):
-                                            raise ValueError("PDF invalide")
-                                        st.download_button(
-                                            label="📥 Télécharger le justificatif PDF",
-                                            data=_pdf_secours,
-                                            file_name=f"Justif_{req.get('nom_etudiant','Etudiant')}_{req.get('matiere','Justificatif')}.pdf",
-                                            mime="application/pdf",
-                                            key=f"dl_secours_{req['id']}"
-                                        )
-                                    except Exception:
-                                        st.error("Le fichier justificatif est absent ou illisible dans la base.")
-
-                                # Le motif de rejet est obligatoire et distinct du motif d'absence choisi par l'étudiant.
-                                MOTIFS_REJET_JUSTIFICATIF = [
-                                    "1- Justificatif non compatible avec le motif d'absence signalé",
-                                    "2- Certificat médical ou rapport non visé par le médecin de l'université",
-                                    "3- Justificatif non visible",
-                                    "4- Justificatif téléversé hors délai requis",
-                                ]
-                                motif_rejet_selectionne = st.selectbox(
-                                    "Motif du rejet (à sélectionner avant de rejeter) :",
-                                    options=MOTIFS_REJET_JUSTIFICATIF,
-                                    key=f"motif_rejet_justif_{req['id']}"
+                        # Un dossier administratif par étudiant : toutes ses demandes
+                        # en attente sont regroupées dans le même espace.
+                        _absences_comptage_justif = (
+                            charger_absences_supabase() if MODE_SUPABASE
+                            else list(st.session_state.absences)
+                        )
+                        _absences_par_etudiant_justif = {}
+                        for _abs_j in _absences_comptage_justif:
+                            _nom_j = str(_abs_j.get("etud_non_eligible", "")).strip()
+                            _mat_j = str(_abs_j.get("matiere", "")).strip()
+                            if _nom_j and _mat_j:
+                                _absences_par_etudiant_justif.setdefault(_nom_j, {})
+                                _absences_par_etudiant_justif[_nom_j][_mat_j] = (
+                                    _absences_par_etudiant_justif[_nom_j].get(_mat_j, 0) + 1
                                 )
 
-                                col_acc, col_rej = st.columns(2)
-                                if col_acc.button("✅ ACCORDER", key=f"acc_{req['id']}", use_container_width=True):
-                                    d_abs = req.get("date_absence")
-                                    j_abs = req.get("jour_absence")
-                                    h_abs = req.get("horaire_absence")
-                                    if MODE_SUPABASE:
-                                        mettre_a_jour_statut_requete_supabase(req["id"], "Favorable")
-                                        rehabiliter_absences_etudiant_supabase(req['nom_etudiant'], req['matiere'], d_abs, j_abs, h_abs)
+                        # Correspondance matière / chargé de matière depuis le fichier EDT.
+                        _charges_matieres_justif = {}
+                        try:
+                            _df_edt_charges_justif = pd.read_excel(NOM_FICHIER_FIXE)
+                            _cols_matieres_justif = [c for c in ["Code", "Enseignements", "Matière", "Matiere"] if c in _df_edt_charges_justif.columns]
+                            _col_charge_justif = next((c for c in ["Enseignants", "Enseignant", "Chargé de matière", "Charge de matiere"] if c in _df_edt_charges_justif.columns), None)
+                            _col_promo_charge_justif = next((c for c in ["Promotion", "Promotions"] if c in _df_edt_charges_justif.columns), None)
+                            if _cols_matieres_justif and _col_charge_justif:
+                                for _, _ligne_charge_justif in _df_edt_charges_justif.iterrows():
+                                    _e_charge = str(_ligne_charge_justif.get(_col_charge_justif, "") or "").strip()
+                                    _p_charge = str(_ligne_charge_justif.get(_col_promo_charge_justif, "") or "").strip() if _col_promo_charge_justif else ""
+                                    if not _e_charge or _e_charge.lower() == "nan":
+                                        continue
+                                    for _col_m_charge in _cols_matieres_justif:
+                                        _m_charge = str(_ligne_charge_justif.get(_col_m_charge, "") or "").strip()
+                                        if _m_charge and _m_charge.lower() != "nan":
+                                            _cle_charge = (_m_charge.casefold(), _p_charge.casefold())
+                                            _charges_matieres_justif.setdefault(_cle_charge, set()).add(_e_charge)
+                        except Exception as _err_charge_justif:
+                            st.warning(f"Chargés de matière non disponibles depuis le fichier EDT : {_err_charge_justif}")
+
+                        _groupes_dossiers_justif = {}
+                        for _req_groupe in resultats:
+                            _nom_groupe = str(_req_groupe.get("nom_etudiant", "Étudiant non identifié")).strip()
+                            _groupes_dossiers_justif.setdefault(_nom_groupe, []).append(_req_groupe)
+
+                        st.caption(f"{len(_groupes_dossiers_justif)} étudiant(s) — {len(resultats)} demande(s) en attente")
+                        for _nom_dossier_justif, _demandes_dossier_justif in sorted(_groupes_dossiers_justif.items(), key=lambda x: x[0].casefold()):
+                            _compteurs_etudiant_justif = _absences_par_etudiant_justif.get(_nom_dossier_justif, {})
+                            _total_absences_etudiant_justif = sum(_compteurs_etudiant_justif.values())
+                            _promo_dossier_justif = next((str(x.get("promotion", "")) for x in _demandes_dossier_justif if x.get("promotion")), "")
+                            with st.expander(
+                                f"📁 {_nom_dossier_justif} — {_total_absences_etudiant_justif} absence(s) comptabilisée(s) — {len(_demandes_dossier_justif)} demande(s) en attente",
+                                expanded=(len(_groupes_dossiers_justif) == 1)
+                            ):
+                                st.markdown(f"**Étudiant :** {_nom_dossier_justif}\n\n**Promotion :** {_promo_dossier_justif or 'Non renseignée'}\n\n**Total des absences enregistrées :** `{_total_absences_etudiant_justif}`")
+                                st.markdown("#### 📊 Absences par matière")
+                                if _compteurs_etudiant_justif:
+                                    _lignes_compteur_justif = []
+                                    for _matiere_comptee_justif, _nb_compte_justif in sorted(_compteurs_etudiant_justif.items(), key=lambda x: (-x[1], x[0].casefold())):
+                                        _cles_charge_candidates = [
+                                            (_matiere_comptee_justif.casefold(), _promo_dossier_justif.casefold()),
+                                            (_matiere_comptee_justif.casefold(), ""),
+                                        ]
+                                        _charges_trouvees = set()
+                                        for _cle_c in _cles_charge_candidates:
+                                            _charges_trouvees.update(_charges_matieres_justif.get(_cle_c, set()))
+                                        _lignes_compteur_justif.append({
+                                            "Matière": _matiere_comptee_justif,
+                                            "Nombre d'absences": _nb_compte_justif,
+                                            "Chargé de matière": " / ".join(sorted(_charges_trouvees)) or "Non identifié dans le fichier EDT",
+                                            "Seuil": "⚠️ 5 absences et plus" if _nb_compte_justif >= 5 else "—",
+                                        })
+                                    st.dataframe(pd.DataFrame(_lignes_compteur_justif), use_container_width=True, hide_index=True)
+                                    _matieres_seuil_justif = [x for x in _lignes_compteur_justif if x["Nombre d'absences"] >= 5]
+                                    if _matieres_seuil_justif:
+                                        st.warning("Matière(s) ayant atteint au moins 5 absences : " + "; ".join("{} ({} absences) — Chargé : {}".format(x.get("Matière"), x.get("Nombre d'absences"), x.get("Chargé de matière")) for x in _matieres_seuil_justif))
                                     else:
-                                        for r in st.session_state.requetes:
-                                            if r["id"] == req["id"]:
-                                                r["statut"] = "Favorable"
-                                                r["date_decision"] = datetime.now().strftime("%d/%m/%Y %H:%M")
-                                                r["decide_par"] = "Administration"
-                                        for a in st.session_state.absences:
-                                            if (a.get("etud_non_eligible") == req['nom_etudiant']
-                                                    and a.get("matiere") == req['matiere']):
-                                                if d_abs and a.get("date_absence") != d_abs: continue
-                                                if j_abs and a.get("jour_absence") != j_abs: continue
-                                                if h_abs and a.get("horaire_absence") != h_abs: continue
-                                                a["justifie"] = True
-                                                a["cause_non_eligibilite"] = "justifiee - " + str(a.get("cause_non_eligibilite", ""))
+                                        st.success("Aucune matière n'a encore atteint 5 absences pour cet étudiant.")
+                                else:
+                                    st.info("Aucune absence comptabilisée trouvée pour cet étudiant.")
 
-                                    st.success(f"✔️ Justificatif de {req['nom_etudiant']} pour {req['matiere']} accepté.")
-                                    time.sleep(0.5)
-                                    st.rerun()
-
-                                if col_rej.button("❌ REJETER", key=f"rej_{req['id']}", use_container_width=True):
-                                    _rejet_ok = False
-                                    if MODE_SUPABASE:
+                                for req in _demandes_dossier_justif:
+                                    with st.container(border=True):
+                                        st.markdown(f"### 📄 {req.get('matiere', 'Matière non renseignée')} — {req.get('date_absence', '')}")
+                                        st.write(f"**Promotion :** {req.get('promotion', '')}")
+                                        st.write(f"**Séance concernée :** {req.get('jour_absence','')} {req.get('horaire_absence','')} — {req.get('date_absence','')}")
+                                        st.write(f"**Motif :** {req['motif']}")
+                                        st.write(f"**Date de dépôt :** {req['date_demande']}")
+        
+                                        # Aperçu du justificatif PDF : rendu de chaque page en image.
+                                        # Cette méthode ne dépend pas du lecteur PDF du navigateur.
                                         try:
-                                            supabase.table("requetes_absences").update({
-                                                "statut": "Defavorable",
-                                                "motif_rejet": motif_rejet_selectionne,
-                                                "date_decision": datetime.now().isoformat(),
-                                                "decide_par": "Administration",
-                                            }).eq("id", req["id"]).execute()
-                                            _rejet_ok = True
-                                        except Exception as _err_rejet:
-                                            st.error(
-                                                "❌ Impossible d'enregistrer le rejet. Vérifiez que la colonne "
-                                                "motif_rejet a été créée dans Supabase. Détail : "
-                                                f"{_err_rejet}"
+                                            _pdf_b64 = str(charger_pdf_requete_supabase(req) or "").strip()
+                                            if _pdf_b64.startswith("data:application/pdf;base64,"):
+                                                _pdf_b64 = _pdf_b64.split(",", 1)[1]
+                                            pdf_decoded = base64.b64decode(_pdf_b64, validate=True)
+                                            if not pdf_decoded.startswith(b"%PDF"):
+                                                raise ValueError("Le fichier stocké n'est pas un PDF valide.")
+        
+                                            st.markdown("**👁️ Aperçu du justificatif (lecture directe)**")
+                                            if fitz is None:
+                                                raise RuntimeError(
+                                                    "Le module PyMuPDF n'est pas installé. Ajoutez `PyMuPDF` dans requirements.txt puis redéployez l'application."
+                                                )
+        
+                                            _doc_pdf = fitz.open(stream=pdf_decoded, filetype="pdf")
+                                            if _doc_pdf.page_count == 0:
+                                                raise ValueError("Le PDF ne contient aucune page.")
+                                            st.caption(f"Document de {_doc_pdf.page_count} page(s) — aperçu agrandi haute résolution.")
+                                            for _num_page, _page_pdf in enumerate(_doc_pdf, start=1):
+                                                st.markdown(f"**Page {_num_page} / {_doc_pdf.page_count}**")
+                                                _pix_pdf = _page_pdf.get_pixmap(matrix=fitz.Matrix(2.6, 2.6), alpha=False)
+                                                st.image(_pix_pdf.tobytes("png"), use_container_width=True)
+                                            _doc_pdf.close()
+        
+                                            st.download_button(
+                                                label="📥 Télécharger le justificatif PDF",
+                                                data=pdf_decoded,
+                                                file_name=f"Justif_{req.get('nom_etudiant','Etudiant')}_{req.get('matiere','Justificatif')}.pdf",
+                                                mime="application/pdf",
+                                                key=f"dl_{req['id']}"
                                             )
-                                    else:
-                                        for r in st.session_state.requetes:
-                                            if r["id"] == req["id"]:
-                                                r["statut"] = "Defavorable"
-                                                r["motif_rejet"] = motif_rejet_selectionne
-                                                r["date_decision"] = datetime.now().strftime("%d/%m/%Y %H:%M")
-                                                r["decide_par"] = "Administration"
-                                                _rejet_ok = True
-
-                                    if _rejet_ok:
-                                        st.warning(
-                                            f"❌ Dossier de {req['nom_etudiant']} rejeté. "
-                                            f"Motif : {motif_rejet_selectionne}"
+                                        except Exception as _err_pdf_preview:
+                                            st.error(f"⚠️ Aperçu PDF impossible : {_err_pdf_preview}")
+                                            st.info("Le fichier original reste disponible en téléchargement si son contenu est lisible.")
+                                            try:
+                                                _pdf_secours_b64 = str(charger_pdf_requete_supabase(req) or "").strip()
+                                                if _pdf_secours_b64.startswith("data:application/pdf;base64,"):
+                                                    _pdf_secours_b64 = _pdf_secours_b64.split(",", 1)[1]
+                                                _pdf_secours = base64.b64decode(_pdf_secours_b64, validate=True)
+                                                if not _pdf_secours.startswith(b"%PDF"):
+                                                    raise ValueError("PDF invalide")
+                                                st.download_button(
+                                                    label="📥 Télécharger le justificatif PDF",
+                                                    data=_pdf_secours,
+                                                    file_name=f"Justif_{req.get('nom_etudiant','Etudiant')}_{req.get('matiere','Justificatif')}.pdf",
+                                                    mime="application/pdf",
+                                                    key=f"dl_secours_{req['id']}"
+                                                )
+                                            except Exception:
+                                                st.error("Le fichier justificatif est absent ou illisible dans la base.")
+        
+                                        # Le motif de rejet est obligatoire et distinct du motif d'absence choisi par l'étudiant.
+                                        MOTIFS_REJET_JUSTIFICATIF = [
+                                            "1- Justificatif non compatible avec le motif d'absence signalé",
+                                            "2- Certificat médical ou rapport non visé par le médecin de l'université",
+                                            "3- Justificatif non visible",
+                                            "4- Justificatif téléversé hors délai requis",
+                                        ]
+                                        motif_rejet_selectionne = st.selectbox(
+                                            "Motif du rejet (à sélectionner avant de rejeter) :",
+                                            options=MOTIFS_REJET_JUSTIFICATIF,
+                                            key=f"motif_rejet_justif_{req['id']}"
                                         )
-                                        time.sleep(0.5)
-                                        st.rerun()
-
+        
+                                        col_acc, col_rej = st.columns(2)
+                                        if col_acc.button("✅ ACCORDER", key=f"acc_{req['id']}", use_container_width=True):
+                                            d_abs = req.get("date_absence")
+                                            j_abs = req.get("jour_absence")
+                                            h_abs = req.get("horaire_absence")
+                                            if MODE_SUPABASE:
+                                                mettre_a_jour_statut_requete_supabase(req["id"], "Favorable")
+                                                rehabiliter_absences_etudiant_supabase(req['nom_etudiant'], req['matiere'], d_abs, j_abs, h_abs)
+                                            else:
+                                                for r in st.session_state.requetes:
+                                                    if r["id"] == req["id"]:
+                                                        r["statut"] = "Favorable"
+                                                        r["date_decision"] = datetime.now().strftime("%d/%m/%Y %H:%M")
+                                                        r["decide_par"] = "Administration"
+                                                for a in st.session_state.absences:
+                                                    if (a.get("etud_non_eligible") == req['nom_etudiant']
+                                                            and a.get("matiere") == req['matiere']):
+                                                        if d_abs and a.get("date_absence") != d_abs: continue
+                                                        if j_abs and a.get("jour_absence") != j_abs: continue
+                                                        if h_abs and a.get("horaire_absence") != h_abs: continue
+                                                        a["justifie"] = True
+                                                        a["cause_non_eligibilite"] = "justifiee - " + str(a.get("cause_non_eligibilite", ""))
+        
+                                            st.success(f"✔️ Justificatif de {req['nom_etudiant']} pour {req['matiere']} accepté.")
+                                            time.sleep(0.5)
+                                            st.rerun()
+        
+                                        if col_rej.button("❌ REJETER", key=f"rej_{req['id']}", use_container_width=True):
+                                            _rejet_ok = False
+                                            if MODE_SUPABASE:
+                                                try:
+                                                    supabase.table("requetes_absences").update({
+                                                        "statut": "Defavorable",
+                                                        "motif_rejet": motif_rejet_selectionne,
+                                                        "date_decision": datetime.now().isoformat(),
+                                                        "decide_par": "Administration",
+                                                    }).eq("id", req["id"]).execute()
+                                                    _rejet_ok = True
+                                                except Exception as _err_rejet:
+                                                    st.error(
+                                                        "❌ Impossible d'enregistrer le rejet. Vérifiez que la colonne "
+                                                        "motif_rejet a été créée dans Supabase. Détail : "
+                                                        f"{_err_rejet}"
+                                                    )
+                                            else:
+                                                for r in st.session_state.requetes:
+                                                    if r["id"] == req["id"]:
+                                                        r["statut"] = "Defavorable"
+                                                        r["motif_rejet"] = motif_rejet_selectionne
+                                                        r["date_decision"] = datetime.now().strftime("%d/%m/%Y %H:%M")
+                                                        r["decide_par"] = "Administration"
+                                                        _rejet_ok = True
+        
+                                            if _rejet_ok:
+                                                st.warning(
+                                                    f"❌ Dossier de {req['nom_etudiant']} rejeté. "
+                                                    f"Motif : {motif_rejet_selectionne}"
+                                                )
+                                                time.sleep(0.5)
+                                                st.rerun()
+        
                     with st.expander("🛠️ Zone maintenance"):
                         st.write("Effacer toutes les requêtes de justificatifs.")
                         if st.button("🔄 RÉINITIALISER", type="primary", disabled=preview_teacher is not None):
@@ -9493,140 +9572,219 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
                     if not resultats:
                         st.info("📭 Aucun dossier en attente.")
                     else:
-                        for req in resultats:
-                            with st.expander(f"📄 {req['nom_etudiant']} — {req['matiere']} ({req.get('date_absence','')} | {req.get('jour_absence','')} {req.get('horaire_absence','')})"):
-                                st.write(f"**Promotion :** {req['promotion']}")
-                                st.write(f"**Séance concernée :** {req.get('jour_absence','')} {req.get('horaire_absence','')} — {req.get('date_absence','')}")
-                                st.write(f"**Motif :** {req['motif']}")
-                                st.write(f"**Date de dépôt :** {req['date_demande']}")
-
-                                # Aperçu du justificatif PDF : rendu de chaque page en image.
-                                # Cette méthode ne dépend pas du lecteur PDF du navigateur.
-                                try:
-                                    _pdf_b64 = str(charger_pdf_requete_supabase(req) or "").strip()
-                                    if _pdf_b64.startswith("data:application/pdf;base64,"):
-                                        _pdf_b64 = _pdf_b64.split(",", 1)[1]
-                                    pdf_decoded = base64.b64decode(_pdf_b64, validate=True)
-                                    if not pdf_decoded.startswith(b"%PDF"):
-                                        raise ValueError("Le fichier stocké n'est pas un PDF valide.")
-
-                                    st.markdown("**👁️ Aperçu du justificatif (lecture directe)**")
-                                    if fitz is None:
-                                        raise RuntimeError(
-                                            "Le module PyMuPDF n'est pas installé. Ajoutez `PyMuPDF` dans requirements.txt puis redéployez l'application."
-                                        )
-
-                                    _doc_pdf = fitz.open(stream=pdf_decoded, filetype="pdf")
-                                    if _doc_pdf.page_count == 0:
-                                        raise ValueError("Le PDF ne contient aucune page.")
-                                    st.caption(f"Document de {_doc_pdf.page_count} page(s).")
-                                    for _num_page, _page_pdf in enumerate(_doc_pdf, start=1):
-                                        st.markdown(f"**Page {_num_page} / {_doc_pdf.page_count}**")
-                                        _pix_pdf = _page_pdf.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
-                                        st.image(_pix_pdf.tobytes("png"), use_container_width=True)
-                                    _doc_pdf.close()
-
-                                    st.download_button(
-                                        label="📥 Télécharger le justificatif PDF",
-                                        data=pdf_decoded,
-                                        file_name=f"Justif_{req.get('nom_etudiant','Etudiant')}_{req.get('matiere','Justificatif')}.pdf",
-                                        mime="application/pdf",
-                                        key=f"dl_{req['id']}"
-                                    )
-                                except Exception as _err_pdf_preview:
-                                    st.error(f"⚠️ Aperçu PDF impossible : {_err_pdf_preview}")
-                                    st.info("Le fichier original reste disponible en téléchargement si son contenu est lisible.")
-                                    try:
-                                        _pdf_secours_b64 = str(charger_pdf_requete_supabase(req) or "").strip()
-                                        if _pdf_secours_b64.startswith("data:application/pdf;base64,"):
-                                            _pdf_secours_b64 = _pdf_secours_b64.split(",", 1)[1]
-                                        _pdf_secours = base64.b64decode(_pdf_secours_b64, validate=True)
-                                        if not _pdf_secours.startswith(b"%PDF"):
-                                            raise ValueError("PDF invalide")
-                                        st.download_button(
-                                            label="📥 Télécharger le justificatif PDF",
-                                            data=_pdf_secours,
-                                            file_name=f"Justif_{req.get('nom_etudiant','Etudiant')}_{req.get('matiere','Justificatif')}.pdf",
-                                            mime="application/pdf",
-                                            key=f"dl_secours_{req['id']}"
-                                        )
-                                    except Exception:
-                                        st.error("Le fichier justificatif est absent ou illisible dans la base.")
-
-                                # Le motif de rejet est obligatoire et distinct du motif d'absence choisi par l'étudiant.
-                                MOTIFS_REJET_JUSTIFICATIF = [
-                                    "1- Justificatif non compatible avec le motif d'absence signalé",
-                                    "2- Certificat médical ou rapport non visé par le médecin de l'université",
-                                    "3- Justificatif non visible",
-                                    "4- Justificatif téléversé hors délai requis",
-                                ]
-                                motif_rejet_selectionne = st.selectbox(
-                                    "Motif du rejet (à sélectionner avant de rejeter) :",
-                                    options=MOTIFS_REJET_JUSTIFICATIF,
-                                    key=f"motif_rejet_justif_{req['id']}"
+                        # Un dossier administratif par étudiant : toutes ses demandes
+                        # en attente sont regroupées dans le même espace.
+                        _absences_comptage_justif = (
+                            charger_absences_supabase() if MODE_SUPABASE
+                            else list(st.session_state.absences)
+                        )
+                        _absences_par_etudiant_justif = {}
+                        for _abs_j in _absences_comptage_justif:
+                            _nom_j = str(_abs_j.get("etud_non_eligible", "")).strip()
+                            _mat_j = str(_abs_j.get("matiere", "")).strip()
+                            if _nom_j and _mat_j:
+                                _absences_par_etudiant_justif.setdefault(_nom_j, {})
+                                _absences_par_etudiant_justif[_nom_j][_mat_j] = (
+                                    _absences_par_etudiant_justif[_nom_j].get(_mat_j, 0) + 1
                                 )
 
-                                col_acc, col_rej = st.columns(2)
-                                if col_acc.button("✅ ACCORDER", key=f"acc_{req['id']}", use_container_width=True):
-                                    d_abs = req.get("date_absence")
-                                    j_abs = req.get("jour_absence")
-                                    h_abs = req.get("horaire_absence")
-                                    if MODE_SUPABASE:
-                                        mettre_a_jour_statut_requete_supabase(req["id"], "Favorable")
-                                        rehabiliter_absences_etudiant_supabase(req['nom_etudiant'], req['matiere'], d_abs, j_abs, h_abs)
+                        # Correspondance matière / chargé de matière depuis le fichier EDT.
+                        _charges_matieres_justif = {}
+                        try:
+                            _df_edt_charges_justif = pd.read_excel(NOM_FICHIER_FIXE)
+                            _cols_matieres_justif = [c for c in ["Code", "Enseignements", "Matière", "Matiere"] if c in _df_edt_charges_justif.columns]
+                            _col_charge_justif = next((c for c in ["Enseignants", "Enseignant", "Chargé de matière", "Charge de matiere"] if c in _df_edt_charges_justif.columns), None)
+                            _col_promo_charge_justif = next((c for c in ["Promotion", "Promotions"] if c in _df_edt_charges_justif.columns), None)
+                            if _cols_matieres_justif and _col_charge_justif:
+                                for _, _ligne_charge_justif in _df_edt_charges_justif.iterrows():
+                                    _e_charge = str(_ligne_charge_justif.get(_col_charge_justif, "") or "").strip()
+                                    _p_charge = str(_ligne_charge_justif.get(_col_promo_charge_justif, "") or "").strip() if _col_promo_charge_justif else ""
+                                    if not _e_charge or _e_charge.lower() == "nan":
+                                        continue
+                                    for _col_m_charge in _cols_matieres_justif:
+                                        _m_charge = str(_ligne_charge_justif.get(_col_m_charge, "") or "").strip()
+                                        if _m_charge and _m_charge.lower() != "nan":
+                                            _cle_charge = (_m_charge.casefold(), _p_charge.casefold())
+                                            _charges_matieres_justif.setdefault(_cle_charge, set()).add(_e_charge)
+                        except Exception as _err_charge_justif:
+                            st.warning(f"Chargés de matière non disponibles depuis le fichier EDT : {_err_charge_justif}")
+
+                        _groupes_dossiers_justif = {}
+                        for _req_groupe in resultats:
+                            _nom_groupe = str(_req_groupe.get("nom_etudiant", "Étudiant non identifié")).strip()
+                            _groupes_dossiers_justif.setdefault(_nom_groupe, []).append(_req_groupe)
+
+                        st.caption(f"{len(_groupes_dossiers_justif)} étudiant(s) — {len(resultats)} demande(s) en attente")
+                        for _nom_dossier_justif, _demandes_dossier_justif in sorted(_groupes_dossiers_justif.items(), key=lambda x: x[0].casefold()):
+                            _compteurs_etudiant_justif = _absences_par_etudiant_justif.get(_nom_dossier_justif, {})
+                            _total_absences_etudiant_justif = sum(_compteurs_etudiant_justif.values())
+                            _promo_dossier_justif = next((str(x.get("promotion", "")) for x in _demandes_dossier_justif if x.get("promotion")), "")
+                            with st.expander(
+                                f"📁 {_nom_dossier_justif} — {_total_absences_etudiant_justif} absence(s) comptabilisée(s) — {len(_demandes_dossier_justif)} demande(s) en attente",
+                                expanded=(len(_groupes_dossiers_justif) == 1)
+                            ):
+                                st.markdown(f"**Étudiant :** {_nom_dossier_justif}\n\n**Promotion :** {_promo_dossier_justif or 'Non renseignée'}\n\n**Total des absences enregistrées :** `{_total_absences_etudiant_justif}`")
+                                st.markdown("#### 📊 Absences par matière")
+                                if _compteurs_etudiant_justif:
+                                    _lignes_compteur_justif = []
+                                    for _matiere_comptee_justif, _nb_compte_justif in sorted(_compteurs_etudiant_justif.items(), key=lambda x: (-x[1], x[0].casefold())):
+                                        _cles_charge_candidates = [
+                                            (_matiere_comptee_justif.casefold(), _promo_dossier_justif.casefold()),
+                                            (_matiere_comptee_justif.casefold(), ""),
+                                        ]
+                                        _charges_trouvees = set()
+                                        for _cle_c in _cles_charge_candidates:
+                                            _charges_trouvees.update(_charges_matieres_justif.get(_cle_c, set()))
+                                        _lignes_compteur_justif.append({
+                                            "Matière": _matiere_comptee_justif,
+                                            "Nombre d'absences": _nb_compte_justif,
+                                            "Chargé de matière": " / ".join(sorted(_charges_trouvees)) or "Non identifié dans le fichier EDT",
+                                            "Seuil": "⚠️ 5 absences et plus" if _nb_compte_justif >= 5 else "—",
+                                        })
+                                    st.dataframe(pd.DataFrame(_lignes_compteur_justif), use_container_width=True, hide_index=True)
+                                    _matieres_seuil_justif = [x for x in _lignes_compteur_justif if x["Nombre d'absences"] >= 5]
+                                    if _matieres_seuil_justif:
+                                        st.warning("Matière(s) ayant atteint au moins 5 absences : " + "; ".join("{} ({} absences) — Chargé : {}".format(x.get("Matière"), x.get("Nombre d'absences"), x.get("Chargé de matière")) for x in _matieres_seuil_justif))
                                     else:
-                                        for r in st.session_state.requetes:
-                                            if r["id"] == req["id"]:
-                                                r["statut"] = "Favorable"
-                                                r["date_decision"] = datetime.now().strftime("%d/%m/%Y %H:%M")
-                                                r["decide_par"] = "Administration"
-                                        for a in st.session_state.absences:
-                                            if (a.get("etud_non_eligible") == req['nom_etudiant']
-                                                    and a.get("matiere") == req['matiere']):
-                                                if d_abs and a.get("date_absence") != d_abs: continue
-                                                if j_abs and a.get("jour_absence") != j_abs: continue
-                                                if h_abs and a.get("horaire_absence") != h_abs: continue
-                                                a["justifie"] = True
-                                                a["cause_non_eligibilite"] = "justifiee - " + str(a.get("cause_non_eligibilite", ""))
+                                        st.success("Aucune matière n'a encore atteint 5 absences pour cet étudiant.")
+                                else:
+                                    st.info("Aucune absence comptabilisée trouvée pour cet étudiant.")
 
-                                    st.success(f"✔️ Justificatif de {req['nom_etudiant']} pour {req['matiere']} accepté.")
-                                    time.sleep(0.5)
-                                    st.rerun()
-
-                                if col_rej.button("❌ REJETER", key=f"rej_{req['id']}", use_container_width=True):
-                                    _rejet_ok = False
-                                    if MODE_SUPABASE:
+                                for req in _demandes_dossier_justif:
+                                    with st.container(border=True):
+                                        st.markdown(f"### 📄 {req.get('matiere', 'Matière non renseignée')} — {req.get('date_absence', '')}")
+                                        st.write(f"**Promotion :** {req.get('promotion', '')}")
+                                        st.write(f"**Séance concernée :** {req.get('jour_absence','')} {req.get('horaire_absence','')} — {req.get('date_absence','')}")
+                                        st.write(f"**Motif :** {req['motif']}")
+                                        st.write(f"**Date de dépôt :** {req['date_demande']}")
+        
+                                        # Aperçu du justificatif PDF : rendu de chaque page en image.
+                                        # Cette méthode ne dépend pas du lecteur PDF du navigateur.
                                         try:
-                                            supabase.table("requetes_absences").update({
-                                                "statut": "Defavorable",
-                                                "motif_rejet": motif_rejet_selectionne,
-                                                "date_decision": datetime.now().isoformat(),
-                                                "decide_par": "Administration",
-                                            }).eq("id", req["id"]).execute()
-                                            _rejet_ok = True
-                                        except Exception as _err_rejet:
-                                            st.error(
-                                                "❌ Impossible d'enregistrer le rejet. Vérifiez que la colonne "
-                                                "motif_rejet a été créée dans Supabase. Détail : "
-                                                f"{_err_rejet}"
+                                            _pdf_b64 = str(charger_pdf_requete_supabase(req) or "").strip()
+                                            if _pdf_b64.startswith("data:application/pdf;base64,"):
+                                                _pdf_b64 = _pdf_b64.split(",", 1)[1]
+                                            pdf_decoded = base64.b64decode(_pdf_b64, validate=True)
+                                            if not pdf_decoded.startswith(b"%PDF"):
+                                                raise ValueError("Le fichier stocké n'est pas un PDF valide.")
+        
+                                            st.markdown("**👁️ Aperçu du justificatif (lecture directe)**")
+                                            if fitz is None:
+                                                raise RuntimeError(
+                                                    "Le module PyMuPDF n'est pas installé. Ajoutez `PyMuPDF` dans requirements.txt puis redéployez l'application."
+                                                )
+        
+                                            _doc_pdf = fitz.open(stream=pdf_decoded, filetype="pdf")
+                                            if _doc_pdf.page_count == 0:
+                                                raise ValueError("Le PDF ne contient aucune page.")
+                                            st.caption(f"Document de {_doc_pdf.page_count} page(s) — aperçu agrandi haute résolution.")
+                                            for _num_page, _page_pdf in enumerate(_doc_pdf, start=1):
+                                                st.markdown(f"**Page {_num_page} / {_doc_pdf.page_count}**")
+                                                _pix_pdf = _page_pdf.get_pixmap(matrix=fitz.Matrix(2.6, 2.6), alpha=False)
+                                                st.image(_pix_pdf.tobytes("png"), use_container_width=True)
+                                            _doc_pdf.close()
+        
+                                            st.download_button(
+                                                label="📥 Télécharger le justificatif PDF",
+                                                data=pdf_decoded,
+                                                file_name=f"Justif_{req.get('nom_etudiant','Etudiant')}_{req.get('matiere','Justificatif')}.pdf",
+                                                mime="application/pdf",
+                                                key=f"dl_{req['id']}"
                                             )
-                                    else:
-                                        for r in st.session_state.requetes:
-                                            if r["id"] == req["id"]:
-                                                r["statut"] = "Defavorable"
-                                                r["motif_rejet"] = motif_rejet_selectionne
-                                                r["date_decision"] = datetime.now().strftime("%d/%m/%Y %H:%M")
-                                                r["decide_par"] = "Administration"
-                                                _rejet_ok = True
-
-                                    if _rejet_ok:
-                                        st.warning(
-                                            f"❌ Dossier de {req['nom_etudiant']} rejeté. "
-                                            f"Motif : {motif_rejet_selectionne}"
+                                        except Exception as _err_pdf_preview:
+                                            st.error(f"⚠️ Aperçu PDF impossible : {_err_pdf_preview}")
+                                            st.info("Le fichier original reste disponible en téléchargement si son contenu est lisible.")
+                                            try:
+                                                _pdf_secours_b64 = str(charger_pdf_requete_supabase(req) or "").strip()
+                                                if _pdf_secours_b64.startswith("data:application/pdf;base64,"):
+                                                    _pdf_secours_b64 = _pdf_secours_b64.split(",", 1)[1]
+                                                _pdf_secours = base64.b64decode(_pdf_secours_b64, validate=True)
+                                                if not _pdf_secours.startswith(b"%PDF"):
+                                                    raise ValueError("PDF invalide")
+                                                st.download_button(
+                                                    label="📥 Télécharger le justificatif PDF",
+                                                    data=_pdf_secours,
+                                                    file_name=f"Justif_{req.get('nom_etudiant','Etudiant')}_{req.get('matiere','Justificatif')}.pdf",
+                                                    mime="application/pdf",
+                                                    key=f"dl_secours_{req['id']}"
+                                                )
+                                            except Exception:
+                                                st.error("Le fichier justificatif est absent ou illisible dans la base.")
+        
+                                        # Le motif de rejet est obligatoire et distinct du motif d'absence choisi par l'étudiant.
+                                        MOTIFS_REJET_JUSTIFICATIF = [
+                                            "1- Justificatif non compatible avec le motif d'absence signalé",
+                                            "2- Certificat médical ou rapport non visé par le médecin de l'université",
+                                            "3- Justificatif non visible",
+                                            "4- Justificatif téléversé hors délai requis",
+                                        ]
+                                        motif_rejet_selectionne = st.selectbox(
+                                            "Motif du rejet (à sélectionner avant de rejeter) :",
+                                            options=MOTIFS_REJET_JUSTIFICATIF,
+                                            key=f"motif_rejet_justif_{req['id']}"
                                         )
-                                        time.sleep(0.5)
-                                        st.rerun()
-
+        
+                                        col_acc, col_rej = st.columns(2)
+                                        if col_acc.button("✅ ACCORDER", key=f"acc_{req['id']}", use_container_width=True):
+                                            d_abs = req.get("date_absence")
+                                            j_abs = req.get("jour_absence")
+                                            h_abs = req.get("horaire_absence")
+                                            if MODE_SUPABASE:
+                                                mettre_a_jour_statut_requete_supabase(req["id"], "Favorable")
+                                                rehabiliter_absences_etudiant_supabase(req['nom_etudiant'], req['matiere'], d_abs, j_abs, h_abs)
+                                            else:
+                                                for r in st.session_state.requetes:
+                                                    if r["id"] == req["id"]:
+                                                        r["statut"] = "Favorable"
+                                                        r["date_decision"] = datetime.now().strftime("%d/%m/%Y %H:%M")
+                                                        r["decide_par"] = "Administration"
+                                                for a in st.session_state.absences:
+                                                    if (a.get("etud_non_eligible") == req['nom_etudiant']
+                                                            and a.get("matiere") == req['matiere']):
+                                                        if d_abs and a.get("date_absence") != d_abs: continue
+                                                        if j_abs and a.get("jour_absence") != j_abs: continue
+                                                        if h_abs and a.get("horaire_absence") != h_abs: continue
+                                                        a["justifie"] = True
+                                                        a["cause_non_eligibilite"] = "justifiee - " + str(a.get("cause_non_eligibilite", ""))
+        
+                                            st.success(f"✔️ Justificatif de {req['nom_etudiant']} pour {req['matiere']} accepté.")
+                                            time.sleep(0.5)
+                                            st.rerun()
+        
+                                        if col_rej.button("❌ REJETER", key=f"rej_{req['id']}", use_container_width=True):
+                                            _rejet_ok = False
+                                            if MODE_SUPABASE:
+                                                try:
+                                                    supabase.table("requetes_absences").update({
+                                                        "statut": "Defavorable",
+                                                        "motif_rejet": motif_rejet_selectionne,
+                                                        "date_decision": datetime.now().isoformat(),
+                                                        "decide_par": "Administration",
+                                                    }).eq("id", req["id"]).execute()
+                                                    _rejet_ok = True
+                                                except Exception as _err_rejet:
+                                                    st.error(
+                                                        "❌ Impossible d'enregistrer le rejet. Vérifiez que la colonne "
+                                                        "motif_rejet a été créée dans Supabase. Détail : "
+                                                        f"{_err_rejet}"
+                                                    )
+                                            else:
+                                                for r in st.session_state.requetes:
+                                                    if r["id"] == req["id"]:
+                                                        r["statut"] = "Defavorable"
+                                                        r["motif_rejet"] = motif_rejet_selectionne
+                                                        r["date_decision"] = datetime.now().strftime("%d/%m/%Y %H:%M")
+                                                        r["decide_par"] = "Administration"
+                                                        _rejet_ok = True
+        
+                                            if _rejet_ok:
+                                                st.warning(
+                                                    f"❌ Dossier de {req['nom_etudiant']} rejeté. "
+                                                    f"Motif : {motif_rejet_selectionne}"
+                                                )
+                                                time.sleep(0.5)
+                                                st.rerun()
+        
                     with st.expander("🛠️ Zone maintenance"):
                         st.write("Effacer toutes les requêtes de justificatifs.")
                         if st.button("🔄 RÉINITIALISER", type="primary"):
