@@ -6063,11 +6063,29 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
                                             _doc_pdf = fitz.open(stream=pdf_decoded, filetype="pdf")
                                             if _doc_pdf.page_count == 0:
                                                 raise ValueError("Le PDF ne contient aucune page.")
-                                            st.caption(f"Document de {_doc_pdf.page_count} page(s) — aperçu agrandi haute résolution.")
-                                            for _num_page, _page_pdf in enumerate(_doc_pdf, start=1):
-                                                st.markdown(f"**Page {_num_page} / {_doc_pdf.page_count}**")
-                                                _pix_pdf = _page_pdf.get_pixmap(matrix=fitz.Matrix(2.6, 2.6), alpha=False)
-                                                st.image(_pix_pdf.tobytes("png"), use_container_width=True)
+                                            st.caption(
+                                                f"Document de {_doc_pdf.page_count} page(s) — aperçu optimisé. "
+                                                "La première page est affichée directement."
+                                            )
+                                            _premiere_page_pdf = _doc_pdf.load_page(0)
+                                            _pix_pdf = _premiere_page_pdf.get_pixmap(
+                                                matrix=fitz.Matrix(1.35, 1.35), alpha=False
+                                            )
+                                            st.image(_pix_pdf.tobytes("jpeg"), use_container_width=True)
+
+                                            # Les pages supplémentaires ne sont rendues que sur demande.
+                                            if _doc_pdf.page_count > 1:
+                                                with st.expander(
+                                                    f"Afficher les { _doc_pdf.page_count - 1 } page(s) supplémentaire(s)",
+                                                    expanded=False
+                                                ):
+                                                    for _num_page in range(1, _doc_pdf.page_count):
+                                                        _page_pdf = _doc_pdf.load_page(_num_page)
+                                                        st.markdown(f"**Page {_num_page + 1} / {_doc_pdf.page_count}**")
+                                                        _pix_pdf = _page_pdf.get_pixmap(
+                                                            matrix=fitz.Matrix(1.35, 1.35), alpha=False
+                                                        )
+                                                        st.image(_pix_pdf.tobytes("jpeg"), use_container_width=True)
                                             _doc_pdf.close()
         
                                             st.download_button(
@@ -9677,11 +9695,29 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
                                             _doc_pdf = fitz.open(stream=pdf_decoded, filetype="pdf")
                                             if _doc_pdf.page_count == 0:
                                                 raise ValueError("Le PDF ne contient aucune page.")
-                                            st.caption(f"Document de {_doc_pdf.page_count} page(s) — aperçu agrandi haute résolution.")
-                                            for _num_page, _page_pdf in enumerate(_doc_pdf, start=1):
-                                                st.markdown(f"**Page {_num_page} / {_doc_pdf.page_count}**")
-                                                _pix_pdf = _page_pdf.get_pixmap(matrix=fitz.Matrix(2.6, 2.6), alpha=False)
-                                                st.image(_pix_pdf.tobytes("png"), use_container_width=True)
+                                            st.caption(
+                                                f"Document de {_doc_pdf.page_count} page(s) — aperçu optimisé. "
+                                                "La première page est affichée directement."
+                                            )
+                                            _premiere_page_pdf = _doc_pdf.load_page(0)
+                                            _pix_pdf = _premiere_page_pdf.get_pixmap(
+                                                matrix=fitz.Matrix(1.35, 1.35), alpha=False
+                                            )
+                                            st.image(_pix_pdf.tobytes("jpeg"), use_container_width=True)
+
+                                            # Les pages supplémentaires ne sont rendues que sur demande.
+                                            if _doc_pdf.page_count > 1:
+                                                with st.expander(
+                                                    f"Afficher les { _doc_pdf.page_count - 1 } page(s) supplémentaire(s)",
+                                                    expanded=False
+                                                ):
+                                                    for _num_page in range(1, _doc_pdf.page_count):
+                                                        _page_pdf = _doc_pdf.load_page(_num_page)
+                                                        st.markdown(f"**Page {_num_page + 1} / {_doc_pdf.page_count}**")
+                                                        _pix_pdf = _page_pdf.get_pixmap(
+                                                            matrix=fitz.Matrix(1.35, 1.35), alpha=False
+                                                        )
+                                                        st.image(_pix_pdf.tobytes("jpeg"), use_container_width=True)
                                             _doc_pdf.close()
         
                                             st.download_button(
@@ -10688,6 +10724,13 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
                                         f"📧 **Email enregistré dans le fichier étudiant :** "
                                         f"`{email_excel}`"
                                     )
+
+    # Le module Assiduité est appelé depuis le portail central. Lorsqu'il est
+    # ouvert normalement (sans portail forcé), on s'arrête après ses quatre
+    # onglets. Cela évite de réafficher une seconde navigation et l'ancien
+    # portail EDT complet sous la page des justificatifs.
+    if forced_portal is None:
+        return
 
     # --- CONNEXION BASE DE DONNÉES ---
     try:
