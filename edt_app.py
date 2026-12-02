@@ -31857,8 +31857,14 @@ if df is not None:
 
                                 est_sup = _cle_enseignant_poste(p) in _cles_sup
                                 s_oblig = SEUIL_POSTE_SUP_EQUIVALENT if est_sup else CHARGE_STATUTAIRE_EQUIVALENT
-                                c_eq = (n_co * 1.5) + (n_td + n_tp)
-                                b_h = c_eq - s_oblig
+                                # Le total équivalent reste calculé selon la règle statutaire,
+                                # mais le supplément/déficit exporté doit être exprimé en
+                                # durée réelle : après satisfaction du seuil, chaque séance
+                                # TD/TP excédentaire représente 1h30 réelle (comme un cours).
+                                c_eq, _delta_equivalent, _detail_charge_global = _calculer_charge_prioritaire(
+                                    n_co, n_td, n_tp, s_oblig
+                                )
+                                b_h = _detail_charge_global["delta_reel"]
                                 c_eff = (n_co + n_td + n_tp) * 1.5
 
                                 depts_intervention = sorted({str(v).strip() for v in df_p.get("Département", pd.Series(dtype=str)).dropna().tolist() if str(v).strip() and str(v).strip().casefold() not in {"nan", "none"}}, key=str.casefold)
