@@ -32359,12 +32359,13 @@ if df is not None:
                     </html>
                     """
 
-                    col_dl2.download_button(
+                    st.download_button(
                         label="🌐 Télécharger la Charge HTML",
                         data=html_final_doc,
                         file_name=f"EDT_{nom_affiche.replace(' ', '_')}.html",
                         mime="text/html",
-                        use_container_width=True
+                        use_container_width=True,
+                        key="btn_telecharger_charge_html_enseignant"
                     )
         
             
