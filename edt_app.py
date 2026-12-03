@@ -1128,30 +1128,27 @@ st.set_page_config(
 # =============================================================================
 st.markdown("""
 <style>
-/* Image de la page d'accueil : format bannière, centrée et limitée en hauteur. */
-div[data-testid="stImage"] {
-    max-width: 1200px;
-    width: 100%;
-    margin-left: auto;
-    margin-right: auto;
+/* Image de la faculté : pleine largeur disponible, proportions originales conservées. */
+.st-key-banniere-faculte-login,
+.st-key-banniere-faculte-portail {
+    width: 100% !important;
+    max-width: none !important;
 }
-div[data-testid="stImage"] img {
+.st-key-banniere-faculte-login [data-testid="stImage"],
+.st-key-banniere-faculte-portail [data-testid="stImage"] {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+}
+.st-key-banniere-faculte-login [data-testid="stImage"] img,
+.st-key-banniere-faculte-portail [data-testid="stImage"] img {
     display: block;
-    width: 100%;
-    max-height: 210px;
-    height: 210px;
-    object-fit: contain;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    object-fit: contain !important;
     object-position: center center;
-    margin-left: auto;
-    margin-right: auto;
-}
-
-/* Adaptation aux petits écrans : la bannière devient moins haute. */
-@media (max-width: 768px) {
-    div[data-testid="stImage"] img {
-        max-height: 135px;
-        height: 135px;
-    }
+    margin: 0 auto !important;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -25224,7 +25221,8 @@ if not st.session_state["user_data"]:
     # Bannière de la page d'accueil / connexion, chargée depuis le dépôt GitHub.
     _IMAGE_ACCUEIL_GE_LOGIN = _BASE_DIR / "GE.jpg"
     if _IMAGE_ACCUEIL_GE_LOGIN.is_file():
-        st.image(str(_IMAGE_ACCUEIL_GE_LOGIN), use_container_width=True)
+        with st.container(key="banniere-faculte-login"):
+            st.image(str(_IMAGE_ACCUEIL_GE_LOGIN), use_container_width=True)
     st.markdown("<h1 class='main-title'>🏛️ Espace enseignant & Administration</h1>", unsafe_allow_html=True)
     t_conn, t_ins, t_adm, t_etu = st.tabs(["🔑 Connexion", "📝 Inscription", "🛡️ Admin", "🎓 Étudiant"])
 
@@ -27472,7 +27470,8 @@ _NAV_MODE_BY_LABEL = {
 # afin que Streamlit Cloud charge l'image directement depuis le dépôt déployé.
 _IMAGE_ACCUEIL_GE = _BASE_DIR / "GE.jpg"
 if _IMAGE_ACCUEIL_GE.is_file():
-    st.image(str(_IMAGE_ACCUEIL_GE), use_container_width=True)
+    with st.container(key="banniere-faculte-portail"):
+        st.image(str(_IMAGE_ACCUEIL_GE), use_container_width=True)
 
 with st.container():
     st.markdown(f"""<div class="elt-hero" style="background:linear-gradient(118deg,#14213d 0%,#1e40af 58%,#4f46e5 100%);">
