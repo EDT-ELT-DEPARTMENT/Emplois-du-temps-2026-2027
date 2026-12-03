@@ -25971,6 +25971,192 @@ def _pfe_etudiant_connecte(preview_student=None):
         return None
 
 
+
+def _portail_afficher_compte_etudiant(preview_student=None):
+    """Affiche la fiche personnelle officielle de l'étudiant connecté/sélectionné."""
+    fiche = _pfe_etudiant_connecte(preview_student=preview_student)
+    st.markdown("## 👤 Mon compte étudiant")
+    if not fiche:
+        st.error("La fiche officielle de cet étudiant est introuvable. Vérifiez le matricule et le fichier source des étudiants.")
+        return
+    st.success(f"Compte étudiant identifié : **{fiche.get('nom_complet', 'Étudiant')}**")
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Matricule étudiant", fiche.get("matricule") or "—")
+    c2.metric("Promotion", fiche.get("promotion") or "—")
+    c3.metric("Groupe", fiche.get("groupe") or "—")
+    st.markdown("### Informations personnelles")
+    donnees = [
+        ("Nom et prénom", fiche.get("nom_complet")),
+        ("Nom en arabe", fiche.get("nom_complet_arabe")),
+        ("Date de naissance", fiche.get("date_naissance")),
+        ("Sexe", fiche.get("sexe")),
+        ("Téléphone", fiche.get("telephone")),
+        ("E-mail institutionnel", fiche.get("email_institutionnel")),
+        ("E-mail personnel", fiche.get("email")),
+        ("Département", fiche.get("departement")),
+        ("Promotion", fiche.get("promotion")),
+        ("Groupe", fiche.get("groupe")),
+        ("Sous-groupe", fiche.get("sous_groupe")),
+        ("Congé académique", fiche.get("conge_academique")),
+    ]
+    lignes = [{"Information": libelle, "Valeur": (str(valeur).strip() if valeur not in (None, "") else "Non renseigné")}
+              for libelle, valeur in donnees if valeur not in (None, "") or libelle not in {"Date de naissance", "Sexe"}]
+    st.dataframe(pd.DataFrame(lignes), use_container_width=True, hide_index=True)
+    if preview_student is not None:
+        st.info("Mode aperçu administrateur : consultation en lecture seule. Le compte administrateur reste actif.")
+
+
+def _portail_afficher_edt_etudiant(preview_student=None, df_edt_source=None):
+    """Construit l'emploi du temps individuel à partir de la promotion, du groupe et du sous-groupe officiels."""
+    st.markdown("## 🗓️ Mon emploi du temps")
+    fiche = _pfe_etudiant_connecte(preview_student=preview_student)
+    if not fiche:
+        st.error("La fiche officielle de l'étudiant est introuvable. Impossible de déterminer son emploi du temps individuel.")
+        return
+    if not isinstance(df_edt_source, pd.DataFrame) or df_edt_source.empty:
+        st.error("Le fichier source de l'emploi du temps est indisponible ou vide.")
+        return
+
+    def _norm_col_etu_edt(v):
+        import unicodedata
+        t = unicodedata.normalize("NFKD", str(v or ""))
+        t = "".join(ch for ch in t if not unicodedata.combining(ch))
+        return re.sub(r"[^a-z0-9]", "", t.casefold())
+
+    colonnes = {_norm_col_etu_edt(c): c for c in df_edt_source.columns}
+    aliases = {
+        "matiere": ("enseignements", "enseignement", "matiere"),
+        "code": ("code", "type", "typeenseignement"),
+        "enseignant": ("enseignants", "enseignant", "charge dematiere"),
+        "horaire": ("horaire", "heures", "creneau"),
+        "jour": ("jours", "jour"),
+        "lieu": ("lieu", "salle", "local"),
+        "promotion": ("promotion", "promotions"),
+        "departement": ("departement", "department", "dept"),
+    }
+    cols = {k: next((colonnes[a] for a in opts if a in colonnes), None) for k, opts in aliases.items()}
+    indispensables = ["matiere", "horaire", "jour", "promotion"]
+    absentes = [k for k in indispensables if not cols[k]]
+    if absentes:
+        st.error("Colonnes indispensables absentes du fichier EDT : " + ", ".join(absentes))
+        return
+
+    promo = str(fiche.get("promotion", "")).strip()
+    groupe = re.sub(r"\s+", "", str(fiche.get("groupe", "")).strip().upper())
+    sous_groupe = re.sub(r"\s+", "", str(fiche.get("sous_groupe", "")).strip().upper())
+    departement = str(fiche.get("departement", "")).strip()
+    st.caption(f"{fiche.get('nom_complet', '')} · {promo} · Groupe {groupe or '—'} · Sous-groupe {sous_groupe or '—'}")
+
+    data = df_edt_source.copy()
+    data = data[data[cols["promotion"]].fillna("").astype(str).str.strip().str.casefold().eq(promo.casefold())]
+    if cols["departement"] and departement:
+        data = data[data[cols["departement"]].fillna("").astype(str).str.strip().str.casefold().eq(departement.casefold())]
+    if data.empty:
+        st.warning(f"Aucune séance EDT trouvée pour la promotion {promo}.")
+        return
+
+    def _val(row, key):
+        c = cols.get(key)
+        return str(row.get(c, "") if c else "").strip()
+
+    def _type(row):
+        code = _val(row, "code").upper()
+        mat = _val(row, "matiere").upper()
+        if "COURS" in code or mat.startswith("COURS") or mat.startswith("COUR "):
+            return "COURS"
+        if "TD" in code or re.search(r"\bTD\b", mat):
+            return "TD"
+        if "TP" in code or re.search(r"\bTP\b", mat):
+            return "TP"
+        return "AUTRE"
+
+    def _groupes_cours(matiere):
+        m = re.search(r"\(([^)]*)\)\s*$", str(matiere).upper())
+        if not m:
+            return set()
+        return {f"G{x}" for x in re.findall(r"G\s*(\d+)", m.group(1))}
+
+    def _groupe_td(matiere):
+        m = re.search(r"(?:-|\s)G\s*(\d+)\s*$", str(matiere).upper())
+        return f"G{m.group(1)}" if m else ""
+
+    def _sous_groupes_tp(matiere):
+        return {f"SG{x}" for x in re.findall(r"SG\s*(\d+)", str(matiere).upper())}
+
+    retenues = []
+    for _, row in data.iterrows():
+        matiere = _val(row, "matiere")
+        nature = _type(row)
+        if nature == "COURS":
+            groupes_cours = _groupes_cours(matiere)
+            if groupes_cours and (not groupe or groupe not in groupes_cours):
+                continue
+        elif nature == "TD":
+            groupe_ligne = _groupe_td(matiere)
+            if groupe_ligne and (not groupe or groupe_ligne != groupe):
+                continue
+        elif nature == "TP":
+            sous_groupes = _sous_groupes_tp(matiere)
+            if sous_groupes and (not sous_groupe or sous_groupe not in sous_groupes):
+                continue
+        retenues.append({
+            "Jour": _val(row, "jour"),
+            "Horaire": _val(row, "horaire"),
+            "Type": nature,
+            "Enseignement": matiere,
+            "Enseignant": _val(row, "enseignant") or "Non renseigné",
+            "Lieu": _val(row, "lieu") or "Non renseigné",
+        })
+
+    if not retenues:
+        st.warning("Aucune séance ne correspond à votre promotion, groupe et sous-groupe dans le fichier EDT.")
+        return
+
+    resultat = pd.DataFrame(retenues)
+    ordre_jours = {j: i for i, j in enumerate(["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"])}
+    resultat["_jour_tri"] = resultat["Jour"].str.strip().str.casefold().map(ordre_jours).fillna(99)
+    def _minutes(h):
+        m = re.search(r"(\d{1,2})\s*[h:]\s*(\d{0,2})", str(h).casefold())
+        return int(m.group(1))*60 + int(m.group(2) or 0) if m else 9999
+    resultat["_heure_tri"] = resultat["Horaire"].map(_minutes)
+    resultat = resultat.sort_values(["_jour_tri", "_heure_tri", "Enseignement"], kind="stable")
+    st.success(f"{len(resultat)} séance(s) trouvée(s) pour votre profil étudiant.")
+    resultat["_bloc_edt"] = resultat.apply(
+        lambda r: f"{r['Type']} · {r['Enseignement']}\n👤 {r['Enseignant']}\n📍 {r['Lieu']}", axis=1
+    )
+    grille = resultat.pivot_table(
+        index=["_jour_tri", "Jour"], columns="Horaire", values="_bloc_edt",
+        aggfunc=lambda valeurs: "\n\n────────────\n\n".join(str(x) for x in valeurs),
+        fill_value="", sort=False,
+    )
+    if not grille.empty:
+        grille = grille.sort_index(level=0).reset_index(level=0, drop=True)
+        grille.index.name = "Jour"
+        st.markdown("### 📅 Grille hebdomadaire")
+        st.dataframe(grille, use_container_width=True, hide_index=False, height=420)
+    st.markdown("### 📋 Détail des séances")
+    st.dataframe(resultat.drop(columns=["_jour_tri", "_heure_tri", "_bloc_edt"]), use_container_width=True, hide_index=True)
+    try:
+        import io as _io_etu_edt
+        buffer = _io_etu_edt.BytesIO()
+        with pd.ExcelWriter(buffer, engine="xlsxwriter") as writer:
+            resultat.drop(columns=["_jour_tri", "_heure_tri", "_bloc_edt"]).to_excel(writer, index=False, sheet_name="Mon EDT")
+            ws = writer.sheets["Mon EDT"]
+            ws.freeze_panes(1, 0)
+            ws.set_column("A:A", 16)
+            ws.set_column("B:B", 20)
+            ws.set_column("C:C", 12)
+            ws.set_column("D:D", 42)
+            ws.set_column("E:F", 28)
+            ws.set_default_row(24)
+        st.download_button("📥 Télécharger mon emploi du temps (Excel)", buffer.getvalue(),
+                           f"EDT_{fiche.get('matricule', 'Etudiant')}.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                           use_container_width=True, key="dl_edt_etudiant_portail_v1")
+    except Exception as exc:
+        st.warning(f"L'export Excel de l'EDT n'a pas pu être préparé : {exc}")
+
+
 # =============================================================================
 # RESSOURCES PÉDAGOGIQUES : COURS / TD / TP / INFORMATIONS / TRAVAUX
 # Les métadonnées sont conservées dans Supabase et les fichiers dans un bucket
@@ -27017,13 +27203,13 @@ TEACHER_NAV = {
 }
 STUDENT_NAV = {
     "Mon parcours universitaire": [
-        ("Mon compte étudiant", "🔐 Portail Étudiant"),
+        ("Mon compte étudiant", "👤 Mon compte étudiant"),
     ],
     "Mon emploi du temps": [
-        ("Consulter mon emploi du temps", "🔐 Portail Étudiant"),
+        ("Consulter mon emploi du temps", "📅 Mon emploi du temps étudiant"),
     ],
     "Mes absences et justificatifs": [
-        ("Consulter mes absences et justificatifs", "🔐 Portail Étudiant"),
+        ("Consulter mes absences et justificatifs", "📝 Suivi d'Assiduité"),
     ],
 }
 
@@ -27122,6 +27308,7 @@ with st.container():
             _pv_col_promo = next((_pv_cols[k] for k in ("promotion", "promotions") if k in _pv_cols), None)
             _pv_col_groupe = next((_pv_cols[k] for k in ("groupe", "groupetd") if k in _pv_cols), None)
             _pv_col_sg = next((_pv_cols[k] for k in ("sousgroupe", "sousgroupetp") if k in _pv_cols), None)
+            _pv_col_dept = next((_pv_cols[k] for k in ("departement", "department", "dept", "structure") if k in _pv_cols), None)
             _pv_col_email = next((_pv_cols[k] for k in ("email", "courriel", "mail") if k in _pv_cols), None)
             _pv_student_options = []
             _pv_student_map = {}
@@ -27244,7 +27431,8 @@ if _is_admin_auth and espace_choisi == "Enseignant" and _preview_teacher:
 elif _is_admin_auth and espace_choisi == "Étudiant" and _preview_student:
     user.update({"nom_officiel": _preview_student.get("nom", "Étudiant"), "role": "etudiant"})
     is_admin = False
-    portail = "🔐 Portail Étudiant"
+    # Ne pas écraser la fonctionnalité choisie dans la navigation centrale :
+    # Compte, EDT et Assiduité ont chacun leur propre route.
 else:
     is_admin = _is_admin_auth
 
@@ -39627,6 +39815,17 @@ if is_admin and portail == "👥 Portail Enseignants":
     
         
     # --- 2. ESPACE ADMINISTRATEUR (ÉDITION & AJOUT DE LIGNE) ---
+# Pages dédiées du portail étudiant : chaque entrée de navigation ouvre son propre contenu.
+if portail == "👤 Mon compte étudiant":
+    _portail_afficher_compte_etudiant(preview_student=_preview_student if _is_admin_auth else None)
+    st.stop()
+elif portail == "📅 Mon emploi du temps étudiant":
+    _portail_afficher_edt_etudiant(
+        preview_student=_preview_student if _is_admin_auth else None,
+        df_edt_source=df,
+    )
+    st.stop()
+
 # Route secondaire : modules qui ne relèvent pas du premier groupe de pages.
 if df is not None:
     if portail == "📝 Suivi d'Assiduité":
