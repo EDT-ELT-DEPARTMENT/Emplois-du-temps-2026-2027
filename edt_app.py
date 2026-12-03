@@ -7637,7 +7637,13 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
             @media(max-width:640px){div[data-testid="stTabs"] button[data-baseweb="tab"]{width:100%!important;justify-content:center!important;white-space:normal!important;padding:12px 10px!important;}}
             </style>
             """, unsafe_allow_html=True)
+        elif is_enseignant_connecte and not is_admin_edt:
+            # Compte enseignant : une seule rubrique visible sur PC et mobile.
+            # Le compte administrateur et son mode aperçu ne passent pas dans cette branche.
+            tab1 = st.tabs(["📝 Suivi d'Assiduité"])[0]
+            tab2 = tab3 = tab4 = None
         else:
+            # Administration : conserver strictement les quatre onglets historiques.
             tab1, tab2, tab3, tab4 = st.tabs(["📝 Suivi d'Assiduité", "📩 Justificatifs", "📊 Bilans & Exports", "👤 Infos Étudiant"])
         if not (étudiant_connecte and not (is_admin_edt or is_enseignant_connecte)):
             with tab1:
@@ -10445,7 +10451,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
         # MODULE 2 : GESTION DES EDTs & ADMINISTRATION
         # =============================================================================
  
-            if not (étudiant_connecte and not (is_admin_edt or is_enseignant_connecte)):
+            if not (étudiant_connecte and not (is_admin_edt or is_enseignant_connecte)) and not (is_enseignant_connecte and not is_admin_edt):
                 with tab4:
                     st.header("👤 Informations détaillées d'un étudiant")
                     st.caption("Recherche par Mat. Étudiant = N° inscription des comptes institutionnels.")
