@@ -27697,6 +27697,13 @@ poste_sup = False
 if portail == "👤 Mon Espace Enseignant":
     poste_sup = _est_poste_superieur(user.get("nom_officiel", ""))
 
+# Routage direct vers le module historique de recherche étudiant.
+# Cette rubrique est rendue par run_Assiduité_complet ; elle doit donc être
+# appelée explicitement après le choix effectué dans la navigation globale.
+if portail == "🎓 Recherche Étudiant" and (is_admin or _role_auth == "enseignant"):
+    run_Assiduité_complet(forced_portal="🎓 Recherche Étudiant")
+    st.stop()
+
 # La vue avancée de chevauchements par lieu est conservée depuis le module complet historique.
 if _page_choisie == "🔴 Chevauchements par lieu" and is_admin:
     if not st.session_state.get("_assiduite_rendered_this_run", False):
