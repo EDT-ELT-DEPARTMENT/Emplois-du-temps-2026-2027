@@ -6230,7 +6230,9 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
     # =============================================================================
     # ONGLET 3 : BILANS ET EXPORTS
     # =============================================================================
-    if not is_enseignant_connecte:
+    # Un étudiant connecté ne possède pas tab3 : ne jamais exécuter ce bloc.
+    # L'accès reste inchangé pour l'administration et les enseignants autorisés.
+    if not is_enseignant_connecte and not (étudiant_connecte and not (is_admin_edt or is_enseignant_connecte)):
         with tab3:
             st.header("📊 bilans d'assiduité")
 
