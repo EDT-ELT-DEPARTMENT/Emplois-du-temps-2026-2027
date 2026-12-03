@@ -1128,17 +1128,24 @@ st.set_page_config(
 # =============================================================================
 st.markdown("""
 <style>
-/* Image de la faculté : pleine largeur disponible, proportions originales conservées. */
+/* Photo de la faculté : largeur réduite de moitié, sans déformation.
+   La bannière est centrée et collée en haut de la page, sans marge verticale. */
+[data-testid="stMainBlockContainer"] {
+    padding-top: 0 !important;
+}
 .st-key-banniere-faculte-login,
 .st-key-banniere-faculte-portail {
-    width: 100% !important;
-    max-width: none !important;
+    width: 50% !important;
+    max-width: 50% !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
 }
 .st-key-banniere-faculte-login [data-testid="stImage"],
 .st-key-banniere-faculte-portail [data-testid="stImage"] {
     width: 100% !important;
-    max-width: none !important;
+    max-width: 100% !important;
     margin: 0 !important;
+    padding: 0 !important;
 }
 .st-key-banniere-faculte-login [data-testid="stImage"] img,
 .st-key-banniere-faculte-portail [data-testid="stImage"] img {
@@ -1147,8 +1154,16 @@ st.markdown("""
     height: auto !important;
     max-height: none !important;
     object-fit: contain !important;
-    object-position: center center;
+    object-position: center top;
     margin: 0 auto !important;
+}
+/* Sur petit écran, utiliser toute la largeur disponible pour garder une image lisible. */
+@media (max-width: 700px) {
+    .st-key-banniere-faculte-login,
+    .st-key-banniere-faculte-portail {
+        width: 100% !important;
+        max-width: 100% !important;
+    }
 }
 </style>
 """, unsafe_allow_html=True)
@@ -25830,7 +25845,7 @@ st.markdown(r"""
 .stApp { background: radial-gradient(ellipse at 8% 0%, rgba(37,99,235,.075), transparent 32%),
                          radial-gradient(ellipse at 95% 8%, rgba(116,86,216,.07), transparent 28%), #f4f7fb; color:var(--elt-ink); }
 [data-testid="stHeader"] { background:rgba(244,247,251,.82); }
-[data-testid="stMainBlockContainer"] { padding-top:1.35rem; padding-bottom:3rem; max-width:1500px; }
+[data-testid="stMainBlockContainer"] { padding-top:0 !important; padding-bottom:3rem; max-width:1500px; }
 [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"] { min-width:0; }
 [data-testid="stSidebar"] { background:linear-gradient(180deg,#14213d 0%,#1e3a5f 100%); }
 [data-testid="stSidebar"] * { color:#f8fafc; }
