@@ -26553,23 +26553,55 @@ def afficher_ressources_pedagogiques(user_data, df_edt, role="enseignant", previ
                                  else f"Groupe {groupe_cible}" if groupe_cible else "Toute la promotion")
                 st.success(f"Destinataires autorisés : **{libelle_cible}** — **{len(candidats)} étudiant(s)**.")
 
-            with st.form("form_depot_ressource_pedagogique_v2", clear_on_submit=True):
-                type_pub = st.selectbox("Type de publication", ["Cours", "Fiche TD", "Fiche TP", "Corrigé", "Information", "Travail à effectuer", "Autre"], key="ped_type_depot_v2")
+            # Le choix des destinataires est volontairement placé HORS du formulaire :
+            # les widgets Streamlit d'un st.form ne déclenchent pas de rerun immédiat.
+            # C'était la cause de la liste individuelle qui ne s'affichait pas.
+            mode_dest = st.radio(
+                "Destinataires",
+                ["Tous les étudiants autorisés", "Un ou plusieurs étudiants"],
+                horizontal=True,
+                key="ped_mode_dest_v3",
+                disabled=not autorisation_ok,
+            )
+            labels_candidats = [
+                f"{f.get('nom_complet', 'Étudiant')} — {f.get('matricule', '')}"
+                for f in candidats
+            ]
+            correspondance_dest = {labels_candidats[i]: candidats[i] for i in range(len(candidats))}
+            fiches_dest_selectionnees = []
+            if autorisation_ok and mode_dest == "Un ou plusieurs étudiants":
+                tout_selectionner = st.checkbox(
+                    f"Sélectionner tous les étudiants autorisés ({len(candidats)})",
+                    value=False,
+                    key="ped_dest_tous_v3",
+                )
+                choix_destinataires = st.multiselect(
+                    "Étudiant(s) destinataire(s) — sélection multiple",
+                    options=labels_candidats,
+                    default=labels_candidats if tout_selectionner else [],
+                    key="ped_dest_multi_v3",
+                    placeholder="Rechercher et sélectionner un ou plusieurs étudiants…",
+                    disabled=tout_selectionner,
+                )
+                if tout_selectionner:
+                    fiches_dest_selectionnees = list(candidats)
+                else:
+                    fiches_dest_selectionnees = [correspondance_dest[x] for x in choix_destinataires if x in correspondance_dest]
+                st.caption(
+                    f"{len(fiches_dest_selectionnees)} étudiant(s) sélectionné(s) sur {len(candidats)} autorisé(s)."
+                )
+
+            with st.form("form_depot_ressource_pedagogique_v3", clear_on_submit=True):
+                type_pub = st.selectbox("Type de publication", ["Cours", "Fiche TD", "Fiche TP", "Corrigé", "Information", "Travail à effectuer", "Autre"], key="ped_type_depot_v3")
                 titre = st.text_input("Titre", placeholder="Ex. Chapitre 2 — Machines électriques")
                 contenu = st.text_area("Message destiné aux étudiants", placeholder="Consignes, informations, travail à préparer, date limite…", height=140)
-                mode_dest = st.radio("Destinataires", ["Tout le groupe / sous-groupe autorisé", "Un étudiant de ce groupe uniquement"], horizontal=True, key="ped_mode_dest_v2")
-                fiche_dest = None
-                if mode_dest == "Un étudiant de ce groupe uniquement" and candidats:
-                    labels = [f"{f['nom_complet']} — {f['matricule']}" for f in candidats]
-                    choix_dest = st.selectbox("Étudiant destinataire", labels, key="ped_dest_etu_v2")
-                    fiche_dest = candidats[labels.index(choix_dest)]
                 fichiers = st.file_uploader(
                     "Joindre des fichiers (PDF, Word, Excel, PowerPoint ou images)",
                     type=["pdf", "doc", "docx", "odt", "xls", "xlsx", "ppt", "pptx", "jpg", "jpeg", "png", "zip"],
-                    accept_multiple_files=True, key="ped_fichiers_depot_v2",
+                    accept_multiple_files=True, key="ped_fichiers_depot_v3",
                     help=f"Taille maximale : {PEDAGOGIE_MAX_FILE_MB} Mo par fichier.",
                 )
-                publier = st.form_submit_button("📤 Publier uniquement aux étudiants sélectionnés", type="primary", use_container_width=True, disabled=not autorisation_ok)
+                publier = st.form_submit_button("📤 Publier aux destinataires sélectionnés", type="primary", use_container_width=True, disabled=not autorisation_ok)
 
             if publier:
                 if not autorisation_ok:
@@ -26578,49 +26610,61 @@ def afficher_ressources_pedagogiques(user_data, df_edt, role="enseignant", previ
                     st.error("Veuillez saisir un titre.")
                 elif not contenu.strip() and not fichiers:
                     st.error("Ajoutez un message ou au moins un fichier.")
-                elif mode_dest == "Un étudiant de ce groupe uniquement" and fiche_dest is None:
-                    st.error("Sélectionnez un étudiant appartenant au groupe/sous-groupe autorisé.")
+                elif mode_dest == "Un ou plusieurs étudiants" and not fiches_dest_selectionnees:
+                    st.error("Sélectionnez au moins un étudiant appartenant au groupe/sous-groupe autorisé.")
                 elif any(getattr(f, "size", 0) > PEDAGOGIE_MAX_FILE_MB * 1024 * 1024 for f in (fichiers or [])):
                     st.error(f"Un fichier dépasse la limite de {PEDAGOGIE_MAX_FILE_MB} Mo.")
                 else:
-                    publication_id = str(_uuid_ped.uuid4())
-                    fichiers_meta, chemins_uploades = [], []
+                    # Compatibilité avec la table Supabase actuelle : une ligne par
+                    # destinataire individuel, sans exiger l'ajout d'une nouvelle colonne.
+                    # Chaque ligne possède son propre dossier Storage afin que la suppression
+                    # d'une publication ne supprime jamais les fichiers des autres étudiants.
+                    cibles_publication = fiches_dest_selectionnees if mode_dest == "Un ou plusieurs étudiants" else [None]
+                    chemins_uploades_total = []
                     try:
-                        for fichier in (fichiers or []):
-                            nom_original = _Path_ped(fichier.name).name
-                            extension = _Path_ped(nom_original).suffix.lower()
-                            nom_stockage = f"{publication_id}/{_uuid_ped.uuid4().hex}{extension}"
-                            mime = fichier.type or _mimetypes_ped.guess_type(nom_original)[0] or "application/octet-stream"
-                            contenu_fichier = fichier.getvalue()
-                            supabase.storage.from_(PEDAGOGIE_BUCKET).upload(nom_stockage, contenu_fichier,
-                                file_options={"content-type": mime, "upsert": "false"})
-                            chemins_uploades.append(nom_stockage)
-                            fichiers_meta.append({"nom": nom_original, "chemin": nom_stockage, "mime": mime, "taille": len(contenu_fichier)})
+                        for fiche_dest in cibles_publication:
+                            publication_id = str(_uuid_ped.uuid4())
+                            fichiers_meta, chemins_uploades = [], []
+                            for fichier in (fichiers or []):
+                                nom_original = _Path_ped(fichier.name).name
+                                extension = _Path_ped(nom_original).suffix.lower()
+                                nom_stockage = f"{publication_id}/{_uuid_ped.uuid4().hex}{extension}"
+                                mime = fichier.type or _mimetypes_ped.guess_type(nom_original)[0] or "application/octet-stream"
+                                contenu_fichier = fichier.getvalue()
+                                supabase.storage.from_(PEDAGOGIE_BUCKET).upload(
+                                    nom_stockage, contenu_fichier,
+                                    file_options={"content-type": mime, "upsert": "false"}
+                                )
+                                chemins_uploades.append(nom_stockage)
+                                chemins_uploades_total.append(nom_stockage)
+                                fichiers_meta.append({"nom": nom_original, "chemin": nom_stockage, "mime": mime, "taille": len(contenu_fichier)})
 
-                        payload = {
-                            "id": publication_id,
-                            "type_publication": type_pub,
-                            "titre": titre.strip(),
-                            "contenu": contenu.strip(),
-                            "promotion": promotion,
-                            "matiere": matiere,
-                            "enseignant": nom_enseignant,
-                            "enseignant_email": email_enseignant,
-                            "portee": portee,
-                            "groupe_cible": groupe_cible or None,
-                            "sous_groupe_cible": sous_groupe_cible or None,
-                            "destinataire_matricule": fiche_dest.get("matricule") if fiche_dest else None,
-                            "destinataire_nom": fiche_dest.get("nom_complet") if fiche_dest else None,
-                            "fichiers": fichiers_meta,
-                            "created_at": _datetime_ped.now().astimezone().isoformat(),
-                        }
-                        supabase.table(PEDAGOGIE_TABLE).insert(payload).execute()
-                        st.success(f"Publication envoyée à {1 if fiche_dest else len(candidats)} étudiant(s) de {libelle_cible}.")
+                            payload = {
+                                "id": publication_id,
+                                "type_publication": type_pub,
+                                "titre": titre.strip(),
+                                "contenu": contenu.strip(),
+                                "promotion": promotion,
+                                "matiere": matiere,
+                                "enseignant": nom_enseignant,
+                                "enseignant_email": email_enseignant,
+                                "portee": portee,
+                                "groupe_cible": groupe_cible or None,
+                                "sous_groupe_cible": sous_groupe_cible or None,
+                                "destinataire_matricule": fiche_dest.get("matricule") if fiche_dest else None,
+                                "destinataire_nom": fiche_dest.get("nom_complet") if fiche_dest else None,
+                                "fichiers": fichiers_meta,
+                                "created_at": _datetime_ped.now().astimezone().isoformat(),
+                            }
+                            supabase.table(PEDAGOGIE_TABLE).insert(payload).execute()
+
+                        nb_destinataires = len(candidats) if mode_dest == "Tous les étudiants autorisés" else len(fiches_dest_selectionnees)
+                        st.success(f"Publication envoyée à {nb_destinataires} étudiant(s) de {libelle_cible}.")
                         st.rerun()
                     except Exception as exc:
-                        if chemins_uploades:
+                        if chemins_uploades_total:
                             try:
-                                supabase.storage.from_(PEDAGOGIE_BUCKET).remove(chemins_uploades)
+                                supabase.storage.from_(PEDAGOGIE_BUCKET).remove(chemins_uploades_total)
                             except Exception:
                                 pass
                         st.error(f"La publication n'a pas pu être enregistrée : {exc}. Vérifiez la migration SQL de partage pédagogique.")
