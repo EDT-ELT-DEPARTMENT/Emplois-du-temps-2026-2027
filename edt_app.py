@@ -23184,7 +23184,7 @@ def generate_edt_individuel_pdf_classique(df_source, nom_enseignant):
                 "Code : PPER.03",
                 "Révision : 00",
                 "Date : 16/05/2026",
-                "Pages : {nb}/{nb}"
+                f"Pages : {pdf.page_no()}/{{nb}}"
             ]
             for i, info in enumerate(infos):
                 self.set_xy(X_INFO + 1.5, Y0 + 0.5 + i * line_h)
@@ -31745,210 +31745,620 @@ def _edt_preparer_grille_export(df_source, jours_ordre=None):
     return pd.DataFrame(resultat, columns=["Horaire"] + jours_present)
 
 
-def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None):
-    """Génère un classeur Excel en grille, avec cellules ajustées et séances exhaustives."""
-    import io
+
+def _edt_donnees_entete_document(df_source, nom_enseignant, grade="", qualite=""):
+    """Prépare les informations communes à l'en-tête officiel PPER.03."""
+    import os
+    import pandas as pd
+
+    def premiere(colonnes, defaut=""):
+        for colonne in colonnes:
+            if colonne in df_source.columns:
+                valeurs = [
+                    str(v).strip() for v in df_source[colonne].dropna().tolist()
+                    if str(v).strip() and str(v).strip().casefold() not in ("nan", "none")
+                ]
+                if valeurs:
+                    return " / ".join(dict.fromkeys(valeurs))
+        return defaut
+
+    departement = premiere(["Département", "Departement"], "Département non renseigné")
+    semestre = premiere(["Semestre", "semestre", "Session"], "Semestre 01")
+    if "S1" in semestre.upper() and "SEMESTRE" not in semestre.upper():
+        semestre = "Semestre 01"
+    elif "S2" in semestre.upper() and "SEMESTRE" not in semestre.upper():
+        semestre = "Semestre 02"
+    logo = None
+    try:
+        base = globals().get("_BASE_DIR")
+        if base is not None:
+            candidat = os.path.join(str(base), "logo.PNG")
+            if os.path.exists(candidat):
+                logo = candidat
+    except Exception:
+        pass
+    if not logo and os.path.exists("logo.PNG"):
+        logo = "logo.PNG"
+    return {
+        "nom": str(nom_enseignant or ""),
+        "grade": str(grade or "Non renseigné"),
+        "qualite": str(qualite or "Non renseignée"),
+        "departement": departement,
+        "semestre": semestre,
+        "logo": logo,
+    }
+
+
+def _edt_grille_jours_lignes(df_source, jours_ordre=None):
+    """Construit la grille officielle : jours en lignes, créneaux horaires en colonnes."""
     import pandas as pd
     grille = _edt_preparer_grille_export(df_source, jours_ordre)
+    if grille.empty:
+        return pd.DataFrame(columns=["JOUR"])
+    grille = grille.set_index("Horaire").T
+    grille.index.name = "JOUR"
+    grille.columns.name = None
+    grille = grille.reset_index()
+    return grille
+
+
+
+def _edt_donnees_entete_document(df_source, nom_enseignant, grade="", qualite=""):
+    """Prépare les informations communes à l'en-tête officiel PPER.03."""
+    import os
+    import pandas as pd
+
+    def premiere(colonnes, defaut=""):
+        for colonne in colonnes:
+            if colonne in df_source.columns:
+                valeurs = [
+                    str(v).strip() for v in df_source[colonne].dropna().tolist()
+                    if str(v).strip() and str(v).strip().casefold() not in ("nan", "none")
+                ]
+                if valeurs:
+                    return " / ".join(dict.fromkeys(valeurs))
+        return defaut
+
+    departement = premiere(["Département", "Departement"], "Département non renseigné")
+    semestre = premiere(["Semestre", "semestre", "Session"], "Semestre 01")
+    if "S1" in semestre.upper() and "SEMESTRE" not in semestre.upper():
+        semestre = "Semestre 01"
+    elif "S2" in semestre.upper() and "SEMESTRE" not in semestre.upper():
+        semestre = "Semestre 02"
+    logo = None
+    try:
+        base = globals().get("_BASE_DIR")
+        if base is not None:
+            candidat = os.path.join(str(base), "logo.PNG")
+            if os.path.exists(candidat):
+                logo = candidat
+    except Exception:
+        pass
+    if not logo and os.path.exists("logo.PNG"):
+        logo = "logo.PNG"
+    return {
+        "nom": str(nom_enseignant or ""),
+        "grade": str(grade or "Non renseigné"),
+        "qualite": str(qualite or "Non renseignée"),
+        "departement": departement,
+        "semestre": semestre,
+        "logo": logo,
+    }
+
+
+def _edt_grille_jours_lignes(df_source, jours_ordre=None):
+    """Construit la grille officielle : jours en lignes, créneaux horaires en colonnes."""
+    import pandas as pd
+    grille = _edt_preparer_grille_export(df_source, jours_ordre)
+    if grille.empty:
+        return pd.DataFrame(columns=["JOUR"])
+    grille = grille.set_index("Horaire").T
+    grille.index.name = "JOUR"
+    grille.columns.name = None
+    grille = grille.reset_index()
+    return grille
+
+
+
+
+def _edt_creer_image_cadre_pper03(infos):
+    """Dessine le cadre PPER.03 aux dimensions exactes (159,766 x 26,416 mm)."""
+    import io
+    import os
+    from PIL import Image, ImageDraw, ImageFont
+
+    # 96 dpi : conversion directe des dimensions du gabarit historique en pixels.
+    largeur = round((1.19 + 3.70 + 1.40) * 25.4 * 96 / 25.4)
+    hauteur = round(1.04 * 25.4 * 96 / 25.4)
+    w_logo = round(1.19 * 25.4 * 96 / 25.4)
+    w_centre = round(3.70 * 25.4 * 96 / 25.4)
+    h_haut = round(0.60 * 25.4 * 96 / 25.4)
+    w_info = largeur - w_logo - w_centre
+    image = Image.new("RGB", (largeur + 2, hauteur + 2), "white")
+    draw = ImageDraw.Draw(image)
+    noir = (0, 0, 0)
+    x0, y0 = 1, 1
+    xm, xi = x0 + w_logo, x0 + w_logo + w_centre
+    ysep = y0 + h_haut
+    draw.rectangle((x0, y0, x0 + largeur, y0 + hauteur), outline=noir, width=1)
+    draw.line((xm, y0, xm, y0 + hauteur), fill=noir, width=1)
+    draw.line((xi, y0, xi, y0 + hauteur), fill=noir, width=1)
+    draw.line((xm, ysep, xi, ysep), fill=noir, width=1)
+
+    def police(taille, gras=False):
+        candidats = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if gras else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "C:/Windows/Fonts/arialbd.ttf" if gras else "C:/Windows/Fonts/arial.ttf",
+        ]
+        for chemin in candidats:
+            if os.path.exists(chemin):
+                try:
+                    return ImageFont.truetype(chemin, taille)
+                except Exception:
+                    pass
+        return ImageFont.load_default()
+
+    if infos.get("logo") and os.path.exists(infos["logo"]):
+        try:
+            logo = Image.open(infos["logo"]).convert("RGBA")
+            logo.thumbnail((w_logo - 14, hauteur - 14))
+            px = x0 + (w_logo - logo.width) // 2
+            py = y0 + (hauteur - logo.height) // 2
+            image.paste(logo, (px, py), logo)
+        except Exception:
+            pass
+
+    def centrer(texte, y, font, zone_gauche=xm, zone_droite=xi):
+        boite = draw.textbbox((0, 0), texte, font=font)
+        tw = boite[2] - boite[0]
+        th = boite[3] - boite[1]
+        draw.text((zone_gauche + (zone_droite-zone_gauche-tw)//2, y-th//2-boite[1]),
+                  texte, fill=noir, font=font)
+
+    centrer("Universite Djillali Liabes", y0 + 20, police(15, True))
+    centrer("Sidi Bel Abbes", y0 + 42, police(13))
+    centrer("EMPLOI DU TEMPS", ysep + (hauteur-h_haut)//2, police(16, True))
+
+    infos_lignes = ["Code : PPER.03", "Revision : 00", "Date : 16/05/2026", "Pages : 1/1"]
+    font_info = police(12)
+    for i, texte in enumerate(infos_lignes):
+        yy = y0 + round((i + 0.5) * hauteur / 4)
+        draw.text((xi + 7, yy - 7), texte, fill=noir, font=font_info)
+
+    tampon = io.BytesIO()
+    image.save(tampon, format="PNG", dpi=(96, 96))
+    tampon.seek(0)
+    return tampon
+
+
+def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None):
+    """Génère un Excel avec le cadre officiel PPER.03 et la grille hebdomadaire."""
+    import io
+    import os
+    import pandas as pd
+
+    grille = _edt_grille_jours_lignes(df_source, jours_ordre)
+    infos = _edt_donnees_entete_document(df_source, nom_enseignant, grade, qualite)
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
-        grille.to_excel(writer, sheet_name="EDT individuel", index=False, startrow=5)
+        grille.to_excel(writer, sheet_name="EDT individuel", index=False, startrow=8)
         wb = writer.book
         ws = writer.sheets["EDT individuel"]
-        titre = wb.add_format({"bold": True, "font_size": 16, "align": "center", "valign": "vcenter", "font_color": "#17365D"})
-        infos = wb.add_format({"font_size": 10, "bold": True, "valign": "vcenter"})
-        entete = wb.add_format({"bold": True, "bg_color": "#D9EAF7", "border": 1, "align": "center", "valign": "vcenter", "text_wrap": True})
-        horaire_fmt = wb.add_format({"bold": True, "bg_color": "#F1F5F9", "border": 1, "align": "center", "valign": "vcenter", "text_wrap": True})
-        cellule = wb.add_format({"border": 1, "valign": "top", "text_wrap": True, "font_size": 9})
-        ws.merge_range(0, 0, 0, max(0, len(grille.columns)-1), "EMPLOI DU TEMPS INDIVIDUEL", titre)
-        ws.merge_range(1, 0, 1, max(0, len(grille.columns)-1), str(nom_enseignant), infos)
-        ws.write(2, 0, f"Grade : {grade or 'Non renseigné'}", infos)
-        if len(grille.columns) > 1:
-            ws.merge_range(2, 1, 2, len(grille.columns)-1, f"Qualité : {qualite or 'Non renseignée'}", infos)
-        ws.set_row(0, 28); ws.set_row(1, 22); ws.set_row(2, 20); ws.set_row(5, 25)
-        for c, nom_col in enumerate(grille.columns):
-            ws.write(5, c, nom_col, entete)
-            ws.set_column(c, c, 19 if c == 0 else 34)
-        for ri, (_, ligne) in enumerate(grille.iterrows(), start=6):
+
+        # Le cadre est inséré comme image à ses dimensions physiques exactes,
+        # indépendamment de la largeur des colonnes de la grille située dessous.
+        cadre = _edt_creer_image_cadre_pper03(infos)
+        for ligne_cadre in range(4):
+            ws.set_row(ligne_cadre, 19)
+        ws.insert_image("A1", "cadre_PPER03.png", {
+            "image_data": cadre, "x_scale": 1.0, "y_scale": 1.0,
+            "object_position": 1
+        })
+
+        fmt_titre = wb.add_format({
+            "bold": True, "font_name": "Arial", "font_size": 11,
+            "font_color": "#1E3A8A", "align": "center", "valign": "vcenter"
+        })
+        fmt_sous_titre = wb.add_format({
+            "font_name": "Arial", "font_size": 8, "italic": True,
+            "font_color": "#666666", "align": "center", "valign": "vcenter"
+        })
+        fmt_qualite = wb.add_format({
+            "font_name": "Arial", "font_size": 8, "bold": True,
+            "font_color": "#666666", "align": "center", "valign": "vcenter"
+        })
+        fmt_jour = wb.add_format({
+            "bold": True, "font_name": "Arial", "font_size": 9,
+            "font_color": "#FFFFFF", "bg_color": "#203F8A",
+            "border": 1, "align": "center", "valign": "vcenter",
+            "text_wrap": True
+        })
+        fmt_cell = wb.add_format({
+            "font_name": "Arial", "font_size": 8, "border": 1,
+            "border_color": "#B7B7B7", "align": "left",
+            "valign": "vcenter", "text_wrap": True
+        })
+        fmt_cell_cours = wb.add_format({"font_name":"Arial","font_size":8,"border":1,"border_color":"#B7B7B7","align":"left","valign":"vcenter","text_wrap":True,"bg_color":"#E1EEFF"})
+        fmt_cell_td = wb.add_format({"font_name":"Arial","font_size":8,"border":1,"border_color":"#B7B7B7","align":"left","valign":"vcenter","text_wrap":True,"bg_color":"#E8FCEB"})
+        fmt_cell_tp = wb.add_format({"font_name":"Arial","font_size":8,"border":1,"border_color":"#B7B7B7","align":"left","valign":"vcenter","text_wrap":True,"bg_color":"#FFEBEB"})
+
+        nb_cols = max(1, len(grille.columns))
+        ws.merge_range(4, 0, 4, nb_cols - 1,
+                       f"EMPLOI DU TEMPS INDIVIDUEL - {infos['nom'].upper()}", fmt_titre)
+        ws.merge_range(5, 0, 5, nb_cols - 1,
+                       f"{infos['semestre']} - departement de {infos['departement']} - FGE/UDL-SBA",
+                       fmt_sous_titre)
+        ws.merge_range(6, 0, 6, nb_cols - 1,
+                       f"Qualite : {infos['qualite']}", fmt_qualite)
+
+        # Réécrire les titres de colonnes avec le style du modèle.
+        for ci, col in enumerate(grille.columns):
+            ws.write(8, ci, str(col), fmt_jour)
+            ws.set_column(ci, ci, 22 if ci == 0 else max(24, min(38, 34)))
+        ws.set_row(8, 25)
+        for ri, (_, ligne) in enumerate(grille.iterrows(), start=9):
             max_lines = 1
-            for ci, nom_col in enumerate(grille.columns):
-                val = str(ligne.get(nom_col, "") or "")
-                ws.write(ri, ci, val, horaire_fmt if ci == 0 else cellule)
-                if ci:
-                    max_lines = max(max_lines, len(val.splitlines()))
-            ws.set_row(ri, min(180, max(30, 15 * max_lines)))
-        ws.freeze_panes(6, 1)
-        ws.autofilter(5, 0, max(5, 5 + len(grille)), max(0, len(grille.columns)-1))
-        ws.set_landscape(); ws.fit_to_pages(1, 0); ws.repeat_rows(5)
-        ws.set_margins(0.25, 0.25, 0.4, 0.4)
+            for ci, col in enumerate(grille.columns):
+                valeur = str(ligne.get(col, "") or "")
+                if ci == 0:
+                    ws.write(ri, ci, valeur, fmt_jour)
+                else:
+                    haut = valeur.upper()
+                    fmt = fmt_cell_cours if "COURS" in haut else (fmt_cell_td if "TD-" in haut or haut.startswith("TD") else (fmt_cell_tp if "TP-" in haut or haut.startswith("TP") else fmt_cell))
+                    ws.write(ri, ci, valeur, fmt)
+                    max_lines = max(max_lines, len(valeur.splitlines()))
+            ws.set_row(ri, min(150, max(48, 13 * max_lines)))
+        ws.freeze_panes(9, 1)
+        ws.set_landscape()
+        ws.fit_to_pages(1, 1)
+        ws.set_margins(0.25, 0.25, 0.35, 0.35)
+        ws.center_horizontally()
+        ws.print_area(0, 0, max(8, 8 + len(grille)), max(0, len(grille.columns)-1))
     return buf.getvalue()
 
 
 def _edt_generer_pdf_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None):
-    """PDF paysage en grille : cellules rectangulaires alignées et texte centré verticalement."""
+    """Génère un PDF A4 paysage avec cadre officiel PPER.03 et grille alignée."""
     from fpdf import FPDF
+    import os
 
-    grille = _edt_preparer_grille_export(df_source, jours_ordre)
-    pdf = FPDF(orientation="L", unit="mm", format="A3")
+    grille = _edt_grille_jours_lignes(df_source, jours_ordre)
+    infos = _edt_donnees_entete_document(df_source, nom_enseignant, grade, qualite)
+    pdf = FPDF(orientation="L", unit="mm", format="A4")
+    pdf.set_margins(8, 8, 8)
     pdf.set_auto_page_break(auto=False)
-
-    jours = list(grille.columns[1:])
-    marge = 8
-    largeur_h = 34
-    largeur_j = (420 - 2 * marge - largeur_h) / max(1, len(jours))
-    interligne = 4.0
-    largeur_utile = 420 - 2 * marge
+    W_LOGO = 1.19 * 25.4
+    W_MILIEU = 3.70 * 25.4
+    W_INFO = 1.40 * 25.4
+    H_ENTETE = 1.04 * 25.4
+    H_HAUT_MILIEU = 0.60 * 25.4
+    H_BAS_MILIEU = H_ENTETE - H_HAUT_MILIEU
+    W_TOT = W_LOGO + W_MILIEU + W_INFO
+    X0 = (pdf.w - W_TOT) / 2
+    Y0 = 7.0
 
     def propre(v):
-        return str(v or "").replace("’", "'").replace("–", "-").encode("latin-1", "replace").decode("latin-1")
+        return str(v or "").replace("’", "'").replace("–", "-").replace("—", "-").encode("latin-1", "replace").decode("latin-1")
 
-    def wrap(txt, largeur):
-        lignes = []
-        for para in str(txt or "").split("\n"):
-            if not para:
-                lignes.append("")
-                continue
-            courant = ""
-            for mot in para.split():
-                test = (courant + " " + mot).strip()
-                if pdf.get_string_width(test) <= largeur - 3:
-                    courant = test
-                    continue
+    def dessiner_cadre():
+        xm = X0 + W_LOGO
+        xi = xm + W_MILIEU
+        ys = Y0 + H_HAUT_MILIEU
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.3)
+        pdf.rect(X0, Y0, W_TOT, H_ENTETE)
+        pdf.line(xm, Y0, xm, Y0 + H_ENTETE)
+        pdf.line(xi, Y0, xi, Y0 + H_ENTETE)
+        pdf.line(xm, ys, xi, ys)
+        if infos["logo"] and os.path.exists(infos["logo"]):
+            pdf.image(infos["logo"], x=X0 + 2, y=Y0 + 2, w=W_LOGO - 4, h=H_ENTETE - 4)
+        pdf.set_xy(xm, Y0 + 1.5)
+        pdf.set_font("Arial", "B", 11)
+        pdf.cell(W_MILIEU, 5.5, propre("Universite Djillali Liabes"), 0, 2, "C")
+        pdf.set_font("Arial", "", 10)
+        pdf.cell(W_MILIEU, 5, propre("Sidi Bel Abbes"), 0, 2, "C")
+        pdf.set_xy(xm, ys + 0.5)
+        pdf.set_font("Arial", "B", 12)
+        pdf.cell(W_MILIEU, H_BAS_MILIEU - 1, "EMPLOI DU TEMPS", 0, 0, "C")
+        pdf.set_font("Arial", "", 9)
+        infos_lignes = ["Code : PPER.03", "Revision : 00", "Date : 16/05/2026", "Pages : {nb}/{nb}"]
+        hauteur_info = H_ENTETE / 4
+        for i, texte in enumerate(infos_lignes):
+            pdf.set_xy(xi + 1.5, Y0 + 0.5 + i * hauteur_info)
+            pdf.cell(W_INFO - 3, hauteur_info, propre(texte), 0, 0, "L")
+
+    def ajouter_page():
+        pdf.add_page()
+        dessiner_cadre()
+        y = Y0 + H_ENTETE + 6
+        pdf.set_y(y)
+        pdf.set_font("Arial", "B", 11)
+        pdf.set_text_color(30, 58, 138)
+        pdf.cell(0, 7, propre(f"EMPLOI DU TEMPS INDIVIDUEL - {infos['nom'].upper()}"), 0, 1, "C")
+        pdf.set_font("Arial", "I", 8)
+        pdf.set_text_color(100, 100, 100)
+        pdf.cell(0, 5, propre(f"{infos['semestre']} - departement de {infos['departement']} - FGE/UDL-SBA"), 0, 1, "C")
+        pdf.set_font("Arial", "B", 8)
+        pdf.cell(0, 5, propre(f"Qualite : {infos['qualite']}"), 0, 1, "C")
+        return pdf.get_y() + 3
+
+    jours = list(grille.columns[1:])
+    largeur_jour = 24.0
+    x0 = 8.0
+    largeur_utile = pdf.w - 16.0
+    largeur_horaire = (largeur_utile - largeur_jour) / max(1, len(jours))
+    y = ajouter_page()
+    h_entete = 8.0
+    pdf.set_font("Arial", "B", 7.5)
+    pdf.set_fill_color(32, 63, 138)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_xy(x0, y)
+    pdf.cell(largeur_jour, h_entete, "JOUR", 1, 0, "C", True)
+    for j in jours:
+        pdf.cell(largeur_horaire, h_entete, propre(j), 1, 0, "C", True)
+    pdf.ln(h_entete)
+    pdf.set_text_color(0, 0, 0)
+
+    for _, ligne in grille.iterrows():
+        cellules = [propre(ligne.get(j, "")) for j in jours]
+        lignes_par_cellule = []
+        pdf.set_font("Arial", "", 6.4)
+        for contenu in cellules:
+            lignes = []
+            for paragraphe in contenu.split("\n"):
+                courant = ""
+                for mot in paragraphe.split():
+                    essai = (courant + " " + mot).strip()
+                    if pdf.get_string_width(essai) <= largeur_horaire - 3:
+                        courant = essai
+                    else:
+                        if courant:
+                            lignes.append(courant)
+                        courant = mot
                 if courant:
                     lignes.append(courant)
-                courant = ""
-                for ch in mot:
-                    if pdf.get_string_width(courant + ch) > largeur - 3 and courant:
-                        lignes.append(courant)
-                        courant = ch
-                    else:
-                        courant += ch
-            lignes.append(courant)
-        return lignes or [""]
-
-    def page_entete():
-        pdf.add_page()
-        pdf.set_xy(marge, 7)
-        pdf.set_font("Arial", "B", 15)
-        pdf.cell(largeur_utile, 8, propre("EMPLOI DU TEMPS INDIVIDUEL"), 0, 1, "C")
-        pdf.set_font("Arial", "B", 12)
-        pdf.cell(largeur_utile, 7, propre(nom_enseignant), 0, 1, "C")
-        pdf.set_font("Arial", "", 9)
-        pdf.cell(
-            largeur_utile, 6,
-            propre(f"Grade : {grade or 'Non renseigné'}     |     Qualité : {qualite or 'Non renseignée'}"),
-            0, 1, "C"
-        )
-        pdf.ln(2)
-        x = marge
-        y = pdf.get_y()
-        pdf.set_font("Arial", "B", 8)
-        pdf.set_fill_color(217, 234, 247)
-        pdf.rect(x, y, largeur_h, 9, "DF")
-        pdf.set_xy(x, y)
-        pdf.cell(largeur_h, 9, "HORAIRE", 0, 0, "C")
-        x += largeur_h
-        for j in jours:
-            pdf.set_fill_color(217, 234, 247)
-            pdf.rect(x, y, largeur_j, 9, "DF")
-            pdf.set_xy(x, y)
-            pdf.cell(largeur_j, 9, propre(j), 0, 0, "C")
-            x += largeur_j
-        pdf.set_xy(marge, y + 9)
-
-    page_entete()
-    for _, ligne in grille.iterrows():
-        textes = [propre(ligne.get(j, "")) for j in jours]
-        wraps = [wrap(t, largeur_j) for t in textes]
-        nb_lignes = max([len(w) for w in wraps] or [1])
-        hauteur = max(12, nb_lignes * interligne + 5)
-
-        # Un grand créneau ne doit jamais être coupé ni dessiné hors page.
-        if pdf.get_y() + hauteur > 285:
-            page_entete()
-
-        y0 = pdf.get_y()
-        x = marge
-
-        # Colonne horaire : même géométrie et mêmes coordonnées de référence
-        # que les cellules des jours, afin d'éviter tout décalage de bordure.
-        pdf.set_fill_color(241, 245, 249)
-        pdf.rect(x, y0, largeur_h, hauteur, "DF")
-        pdf.set_font("Arial", "B", 8)
-        pdf.set_xy(x + 1, y0 + (hauteur - 4) / 2)
-        pdf.cell(largeur_h - 2, 4, propre(ligne.get("Horaire", "")), 0, 0, "C")
-        x += largeur_h
-
-        for idx, j in enumerate(jours):
-            raw = str(ligne.get(j, "") or "").upper()
-            if "COURS" in raw:
+            lignes_par_cellule.append(lignes or [""])
+        max_lines = max([len(x) for x in lignes_par_cellule] or [1])
+        hauteur = max(18.0, max_lines * 3.2 + 8)
+        if pdf.get_y() + hauteur > pdf.h - 8:
+            y = ajouter_page()
+            pdf.set_xy(x0, y)
+            pdf.set_font("Arial", "B", 7.5)
+            pdf.set_fill_color(32, 63, 138)
+            pdf.set_text_color(255, 255, 255)
+            pdf.cell(largeur_jour, h_entete, "JOUR", 1, 0, "C", True)
+            for j in jours:
+                pdf.cell(largeur_horaire, h_entete, propre(j), 1, 0, "C", True)
+            pdf.ln(h_entete)
+            pdf.set_text_color(0, 0, 0)
+        y_ligne = pdf.get_y()
+        pdf.set_fill_color(248, 249, 251)
+        pdf.rect(x0, y_ligne, largeur_jour, hauteur, "DF")
+        pdf.set_font("Arial", "B", 7)
+        pdf.set_xy(x0 + 1, y_ligne + (hauteur - 4) / 2)
+        pdf.cell(largeur_jour - 2, 4, propre(ligne.get("JOUR", "")), 0, 0, "C")
+        x = x0 + largeur_jour
+        for k, contenu in enumerate(cellules):
+            up = contenu.upper()
+            if "COURS" in up:
                 pdf.set_fill_color(225, 238, 255)
-            elif "TD" in raw:
+            elif "TD" in up:
                 pdf.set_fill_color(232, 252, 235)
-            elif "TP" in raw:
+            elif "TP" in up:
                 pdf.set_fill_color(255, 235, 235)
             else:
                 pdf.set_fill_color(255, 255, 255)
-
-            pdf.rect(x, y0, largeur_j, hauteur, "DF")
-            lignes = wraps[idx]
-            bloc_hauteur = len(lignes) * interligne
-            y_texte = y0 + max(1.5, (hauteur - bloc_hauteur) / 2)
-            pdf.set_font("Arial", "", 7.2)
+            pdf.rect(x, y_ligne, largeur_horaire, hauteur, "DF")
+            lignes = lignes_par_cellule[k]
+            htxt = len(lignes) * 3.2
+            ytxt = y_ligne + max(2, (hauteur - htxt) / 2)
+            pdf.set_font("Arial", "", 6.4)
             for n, texte in enumerate(lignes):
-                pdf.set_xy(x + 1.5, y_texte + n * interligne)
-                pdf.cell(largeur_j - 3, interligne, texte, 0, 0, "C")
-            x += largeur_j
+                pdf.set_xy(x + 1.5, ytxt + n * 3.2)
+                pdf.cell(largeur_horaire - 3, 3.2, texte, 0, 0, "L")
+            x += largeur_horaire
+        pdf.set_xy(x0, y_ligne + hauteur)
 
-        pdf.set_xy(marge, y0 + hauteur)
-
+    pdf.alias_nb_pages()
     return bytes(pdf.output())
 
 
-def _edt_generer_zip_tous_enseignants(df_source, repertoire_noms=None, grades=None, qualites=None, jours_ordre=None):
-    """Archive ZIP Excel+PDF de chaque enseignant, avec index HTML, CSV et Excel."""
-    import io, zipfile, csv
-    repertoire_noms = repertoire_noms or {}; grades=grades or {}; qualites=qualites or {}
-    enseignants=sorted([str(x).strip() for x in df_source.get("Enseignants", []).dropna().unique() if str(x).strip()], key=str.casefold)
-    mem=io.BytesIO(); index=[]
-    with zipfile.ZipFile(mem, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for numero, brut in enumerate(enseignants, start=1):
-            sous=df_source[_masque_enseignant(df_source["Enseignants"], brut)].copy()
-            nom=repertoire_noms.get(brut.strip().upper(), brut)
-            cle=re.sub(r"[^A-Za-z0-9_-]+", "_", nom).strip("_") or f"Enseignant_{numero:03d}"
-            prefix=f"EDT_Individuels/{numero:03d}_{cle}"
-            grade=grades.get(brut.strip().upper(), "")
-            qualite=qualites.get(brut.strip().upper(), "")
-            xlsx=_edt_generer_excel_grille(sous, nom, grade, qualite, jours_ordre)
-            pdf=_edt_generer_pdf_grille(sous, nom, grade, qualite, jours_ordre)
-            fx=f"{prefix}/EDT_{numero:03d}_{cle}.xlsx"; fp=f"{prefix}/EDT_{numero:03d}_{cle}.pdf"
-            zf.writestr(fx,xlsx); zf.writestr(fp,pdf)
-            index.append({"N°":numero,"Enseignant":nom,"Séances":len(sous),"Excel":fx,"PDF":fp})
-        # Index CSV lisible dans tous les tableurs
-        csvbuf=io.StringIO(); writer=csv.DictWriter(csvbuf,fieldnames=["N°","Enseignant","Séances","Excel","PDF"])
-        writer.writeheader(); writer.writerows(index)
-        zf.writestr("INDEX_EDT_ENSEIGNANTS.csv", "\ufeff"+csvbuf.getvalue())
-        # Index Excel avec liens internes relatifs dans l'archive
-        ib=io.BytesIO()
-        import pandas as pd
-        di=pd.DataFrame(index)
-        with pd.ExcelWriter(ib,engine="xlsxwriter") as w:
-            di.to_excel(w,index=False,sheet_name="Index")
-            sh=w.sheets["Index"]; wb=w.book
-            link=wb.add_format({"font_color":"blue","underline":1})
-            sh.set_column(0,0,8); sh.set_column(1,1,34); sh.set_column(2,2,12); sh.set_column(3,4,65)
-            for row_i, item in enumerate(index, start=1):
-                sh.write_url(row_i,3,"external:"+item["Excel"],link,string="Ouvrir Excel")
-                sh.write_url(row_i,4,"external:"+item["PDF"],link,string="Ouvrir PDF")
-            sh.freeze_panes(1,0); sh.autofilter(0,0,len(index),4)
-        zf.writestr("INDEX_EDT_ENSEIGNANTS.xlsx",ib.getvalue())
-        # Index HTML pratique pour cliquer directement après extraction
-        lignes_html=[]
-        for item in index:
-            lignes_html.append(f"<tr><td>{item['N°']}</td><td>{_html_grp.escape(item['Enseignant'])}</td><td>{item['Séances']}</td><td><a href='{_html_grp.escape(item['Excel'])}'>Excel</a></td><td><a href='{_html_grp.escape(item['PDF'])}'>PDF</a></td></tr>")
-        html_index="<!doctype html><html lang='fr'><meta charset='utf-8'><title>Index EDT enseignants</title><h1>Index des EDT individuels</h1><table border='1' cellpadding='6'><tr><th>N°</th><th>Enseignant</th><th>Séances</th><th>Excel</th><th>PDF</th></tr>"+"".join(lignes_html)+"</table></html>"
-        zf.writestr("INDEX_EDT_ENSEIGNANTS.html",html_index)
-    return mem.getvalue(), len(enseignants)
+def _edt_generer_html_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None):
+    """Génère une version HTML imprimable reprenant le cadre et les couleurs PPER.03."""
+    import base64
+    import html
+    import os
+
+    grille = _edt_grille_jours_lignes(df_source, jours_ordre)
+    infos = _edt_donnees_entete_document(df_source, nom_enseignant, grade, qualite)
+    logo_html = ""
+    if infos["logo"] and os.path.exists(infos["logo"]):
+        with open(infos["logo"], "rb") as f:
+            logo_html = "data:image/png;base64," + base64.b64encode(f.read()).decode("ascii")
+    def esc(v):
+        return html.escape(str(v or ""), quote=True)
+    headers = "".join(f"<th>{esc(c)}</th>" for c in grille.columns)
+    rows = []
+    for _, ligne in grille.iterrows():
+        cells = []
+        for c in grille.columns:
+            val = str(ligne.get(c, "") or "")
+            if c == "JOUR":
+                cells.append(f"<th class='jour'>{esc(val)}</th>")
+            else:
+                up = val.upper()
+                classe = "cours" if "COURS" in up else ("td" if "TD" in up else ("tp" if "TP" in up else "vide"))
+                cells.append(f"<td class='{classe}'>{esc(val).replace(chr(10), '<br>')}</td>")
+        rows.append("<tr>" + "".join(cells) + "</tr>")
+    return f"""<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>EDT individuel - {esc(infos['nom'])}</title>
+<style>
+@page{{size:A4 landscape;margin:8mm}}
+*{{box-sizing:border-box}}body{{font-family:Arial,sans-serif;color:#222;margin:0;padding:8mm}}
+.entete{{width:{(1.19+3.70+1.40)*25.4:.2f}mm;height:{1.04*25.4:.2f}mm;margin:0 auto 6mm;border:0.3mm solid #000;display:grid;grid-template-columns:{1.19*25.4:.2f}mm {3.70*25.4:.2f}mm {1.40*25.4:.2f}mm;grid-template-rows:{.60*25.4:.2f}mm {(.44)*25.4:.2f}mm}}
+.logo{{grid-row:1/3;border-right:.3mm solid #000;display:flex;align-items:center;justify-content:center;padding:2mm}}.logo img{{max-width:100%;max-height:100%;object-fit:contain}}
+.centre-haut{{grid-column:2;grid-row:1;border-right:.3mm solid #000;border-bottom:.3mm solid #000;text-align:center;display:flex;flex-direction:column;justify-content:center;font-size:11pt;font-weight:bold}}
+.centre-bas{{grid-column:2;grid-row:2;border-right:.3mm solid #000;text-align:center;display:flex;align-items:center;justify-content:center;font-size:12pt;font-weight:bold}}
+.meta{{grid-column:3;grid-row:1/3;display:grid;grid-template-rows:repeat(4,1fr);font-size:9pt;padding:1mm}}
+.meta div{{display:flex;align-items:center}}
+h2{{text-align:center;color:#203f8a;font-size:11pt;margin:0 0 2mm}}.sous{{text-align:center;font-size:8pt;font-style:italic;color:#666;margin-bottom:1mm}}.qualite{{text-align:center;font-size:8pt;font-weight:bold;color:#666;margin-bottom:3mm}}
+table{{width:100%;border-collapse:collapse;table-layout:fixed;font-size:7.5pt}}th,td{{border:.25mm solid #aaa;padding:3mm 2mm;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:middle}}thead th{{background:#203f8a;color:#fff;text-align:center;height:9mm}}th.jour{{background:#f1f5f9;color:#222;width:24mm;text-align:center}}td.cours{{background:#e1eeff}}td.td{{background:#e8fceb}}td.tp{{background:#ffebeb}}td.vide{{background:#fff}}
+@media print{{body{{padding:0}}}}
+</style></head><body>
+<div class="entete"><div class="logo">{f'<img src="{logo_html}" alt="Logo UDL">' if logo_html else ''}</div>
+<div class="centre-haut">Universite Djillali Liabes<br>Sidi Bel Abbes</div><div class="centre-bas">EMPLOI DU TEMPS</div>
+<div class="meta"><div>Code : PPER.03</div><div>Revision : 00</div><div>Date : 16/05/2026</div><div>Pages : 1/1</div></div></div>
+<h2>EMPLOI DU TEMPS INDIVIDUEL - {esc(infos['nom'].upper())}</h2>
+<div class="sous">{esc(infos['semestre'])} - departement de {esc(infos['departement'])} - FGE/UDL-SBA</div>
+<div class="qualite">Qualite : {esc(infos['qualite'])}</div>
+<table><thead><tr>{headers}</tr></thead><tbody>{''.join(rows)}</tbody></table>
+</body></html>"""
+
+
+def _edt_generer_zip_tous_enseignants(
+    df_source,
+    repertoire_noms=None,
+    grades=None,
+    qualites=None,
+    jours_ordre=None,
+    departement=None,
+):
+    """Crée une archive ZIP des EDT individuels, filtrable par département."""
+    import io
+    import zipfile
+    import csv
+    import re
+    import pandas as pd
+
+    repertoire_noms = repertoire_noms or {}
+    grades = grades or {}
+    qualites = qualites or {}
+
+    if df_source is None or df_source.empty:
+        raise ValueError("Aucune donnée EDT disponible pour préparer l'archive.")
+    if "Enseignants" not in df_source.columns:
+        raise ValueError("La colonne 'Enseignants' est absente du fichier EDT.")
+
+    donnees = df_source.copy()
+    departement_demande = str(departement or "Tous les départements").strip()
+    if departement_demande.casefold() not in ("tous les départements", "tous", ""):
+        if "Département" not in donnees.columns:
+            raise ValueError("La colonne 'Département' est absente du fichier EDT.")
+        valeurs_departement = donnees["Département"].fillna("").astype(str).str.strip()
+        if departement_demande.casefold() in ("non renseigné", "non renseigne"):
+            masque_departement = valeurs_departement.str.casefold().isin(("", "nan", "none", "non renseigné", "non renseigne"))
+        else:
+            masque_departement = valeurs_departement.str.casefold() == departement_demande.casefold()
+        donnees = donnees.loc[masque_departement].copy()
+
+    enseignants = sorted(
+        [str(valeur).strip() for valeur in donnees["Enseignants"].dropna().unique() if str(valeur).strip()],
+        key=str.casefold,
+    )
+    if not enseignants:
+        raise ValueError(f"Aucun enseignant trouvé pour : {departement_demande}.")
+
+    memoire = io.BytesIO()
+    index = []
+    nom_departement_dossier = re.sub(r"[^A-Za-z0-9_-]+", "_", departement_demande).strip("_") or "Tous_les_departements"
+    racine_archive = f"EDT_Individuels_{nom_departement_dossier}"
+
+    with zipfile.ZipFile(memoire, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for numero, enseignant_brut in enumerate(enseignants, start=1):
+            sous_ensemble = donnees[
+                donnees["Enseignants"].fillna("").astype(str).str.strip().str.casefold()
+                == enseignant_brut.casefold()
+            ].copy()
+            if sous_ensemble.empty:
+                continue
+
+            nom_affiche = repertoire_noms.get(enseignant_brut.strip().upper(), enseignant_brut)
+            nom_fichier = re.sub(r"[^A-Za-z0-9_-]+", "_", str(nom_affiche)).strip("_") or f"Enseignant_{numero:03d}"
+            departements_enseignant = []
+            if "Département" in sous_ensemble.columns:
+                departements_enseignant = sorted({
+                    str(valeur).strip()
+                    for valeur in sous_ensemble["Département"].dropna().tolist()
+                    if str(valeur).strip() and str(valeur).strip().casefold() not in ("nan", "none")
+                })
+            departement_affiche = " / ".join(departements_enseignant) or "Non renseigné"
+
+            grade = grades.get(enseignant_brut.strip().upper(), "")
+            qualite = qualites.get(enseignant_brut.strip().upper(), "")
+            fichier_excel = _edt_generer_excel_grille(sous_ensemble, nom_affiche, grade, qualite, jours_ordre)
+            fichier_pdf = _edt_generer_pdf_grille(sous_ensemble, nom_affiche, grade, qualite, jours_ordre)
+            fichier_html = _edt_generer_html_grille(sous_ensemble, nom_affiche, grade, qualite, jours_ordre)
+
+            prefixe = f"{racine_archive}/{numero:03d}_{nom_fichier}"
+            chemin_excel = f"{prefixe}/EDT_{numero:03d}_{nom_fichier}.xlsx"
+            chemin_pdf = f"{prefixe}/EDT_{numero:03d}_{nom_fichier}.pdf"
+            chemin_html = f"{prefixe}/EDT_{numero:03d}_{nom_fichier}.html"
+            archive.writestr(chemin_excel, fichier_excel)
+            archive.writestr(chemin_pdf, fichier_pdf)
+            archive.writestr(chemin_html, fichier_html)
+            index.append({
+                "N°": numero,
+                "Enseignant": nom_affiche,
+                "Département": departement_affiche,
+                "Séances": len(sous_ensemble),
+                "Excel": chemin_excel,
+                "PDF": chemin_pdf,
+                "HTML": chemin_html,
+            })
+
+        colonnes_index = ["N°", "Enseignant", "Département", "Séances", "Excel", "PDF", "HTML"]
+        tampon_csv = io.StringIO()
+        redacteur = csv.DictWriter(tampon_csv, fieldnames=colonnes_index)
+        redacteur.writeheader()
+        redacteur.writerows(index)
+        archive.writestr(f"{racine_archive}/INDEX_EDT_ENSEIGNANTS.csv", "\ufeff" + tampon_csv.getvalue())
+
+        tampon_excel = io.BytesIO()
+        tableau_index = pd.DataFrame(index, columns=colonnes_index)
+        with pd.ExcelWriter(tampon_excel, engine="xlsxwriter") as writer:
+            tableau_index.to_excel(writer, index=False, sheet_name="Index")
+            feuille = writer.sheets["Index"]
+            classeur = writer.book
+            format_lien = classeur.add_format({"font_color": "blue", "underline": 1})
+            feuille.set_column(0, 0, 8)
+            feuille.set_column(1, 1, 34)
+            feuille.set_column(2, 2, 28)
+            feuille.set_column(3, 3, 12)
+            feuille.set_column(4, 6, 65)
+            for ligne_excel, element in enumerate(index, start=1):
+                feuille.write_url(ligne_excel, 4, "external:" + element["Excel"], format_lien, string="Ouvrir Excel")
+                feuille.write_url(ligne_excel, 5, "external:" + element["PDF"], format_lien, string="Ouvrir PDF")
+                feuille.write_url(ligne_excel, 6, "external:" + element["HTML"], format_lien, string="Ouvrir HTML")
+            feuille.freeze_panes(1, 0)
+            if index:
+                feuille.autofilter(0, 0, len(index), len(colonnes_index) - 1)
+        archive.writestr(f"{racine_archive}/INDEX_EDT_ENSEIGNANTS.xlsx", tampon_excel.getvalue())
+
+        lignes_html = []
+        for element in index:
+            lignes_html.append(
+                "<tr>"
+                f"<td>{element['N°']}</td>"
+                f"<td>{_html_grp.escape(str(element['Enseignant']))}</td>"
+                f"<td>{_html_grp.escape(str(element['Département']))}</td>"
+                f"<td>{element['Séances']}</td>"
+                f"<td><a href='{_html_grp.escape(element['Excel'])}'>Excel</a></td>"
+                f"<td><a href='{_html_grp.escape(element['PDF'])}'>PDF</a></td>"
+                f"<td><a href='{_html_grp.escape(element['HTML'])}'>HTML</a></td>"
+                "</tr>"
+            )
+        titre_index = f"Index des EDT individuels - {departement_demande}"
+        html_index = (
+            "<!doctype html><html lang='fr'><head><meta charset='utf-8'>"
+            f"<title>{_html_grp.escape(titre_index)}</title></head><body>"
+            f"<h1>{_html_grp.escape(titre_index)}</h1>"
+            "<table border='1' cellpadding='6'><tr><th>N°</th><th>Enseignant</th>"
+            "<th>Département</th><th>Séances</th><th>Excel</th><th>PDF</th><th>HTML</th></tr>"
+            + "".join(lignes_html) + "</table></body></html>"
+        )
+        archive.writestr(f"{racine_archive}/INDEX_EDT_ENSEIGNANTS.html", html_index)
+
+    return memoire.getvalue(), len(index)
 
 
 # --- LOGIQUE PRINCIPALE ---
@@ -32261,18 +32671,26 @@ if df is not None:
                     _pdf_grille = _edt_generer_pdf_grille(
                         df_f, nom_complet_entete, _grade_export, _qualite_export, jours_list
                     )
-                    _c_excel, _c_pdf = st.columns(2)
+                    _html_grille = _edt_generer_html_grille(
+                        df_f, nom_complet_entete, _grade_export, _qualite_export, jours_list
+                    )
+                    _c_excel, _c_pdf, _c_html = st.columns(3)
                     _nom_fichier_export = re.sub(r"[^A-Za-z0-9_-]+", "_", str(nom_complet_entete)).strip("_") or "Enseignant"
                     _c_excel.download_button(
                         "📊 Télécharger EDT Excel (grille)", _excel_grille,
                         f"EDT_{_nom_fichier_export}_2027.xlsx",
                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        use_container_width=True, key="btn_indiv_xlsx_grille_v20"
+                        use_container_width=True, key="btn_indiv_xlsx_grille_v21"
                     )
                     _c_pdf.download_button(
                         "📄 Télécharger EDT PDF (grille complète)", _pdf_grille,
                         f"EDT_{_nom_fichier_export}_2027.pdf", "application/pdf",
-                        use_container_width=True, key="btn_indiv_pdf_grille_v20"
+                        use_container_width=True, key="btn_indiv_pdf_grille_v21"
+                    )
+                    _c_html.download_button(
+                        "🌐 Télécharger EDT HTML", _html_grille,
+                        f"EDT_{_nom_fichier_export}_2027.html", "text/html",
+                        use_container_width=True, key="btn_indiv_html_grille_v21"
                     )
                     st.caption("Les deux formats reprennent la même grille hebdomadaire. Toutes les séances sont conservées, même lorsque plusieurs enseignements occupent le même jour et le même créneau.")
                 except Exception as _err_export_indiv:
@@ -32281,27 +32699,67 @@ if df is not None:
                 # --- ARCHIVE ADMINISTRATEUR : TOUS LES EDT EN EXCEL ET PDF ---
                 if is_admin:
                     st.markdown("#### 🗂️ Téléchargement groupé des EDT individuels")
-                    st.caption("L'archive contient un Excel et un PDF par enseignant, ainsi que trois index (HTML, Excel et CSV) pour retrouver rapidement chaque fichier.")
-                    if st.button("📦 Préparer le ZIP de tous les EDT individuels", use_container_width=True, key="btn_preparer_zip_edt_enseignants"):
+                    st.caption("Choisissez un département pour préparer une archive ZIP contenant un fichier Excel et un PDF par enseignant, avec index HTML, Excel et CSV.")
+
+                    if "Département" in df.columns:
+                        _departements_zip = sorted({
+                            str(valeur).strip()
+                            for valeur in df["Département"].dropna().tolist()
+                            if str(valeur).strip() and str(valeur).strip().casefold() not in ("nan", "none")
+                        }, key=str.casefold)
+                    else:
+                        _departements_zip = []
+
+                    _options_departements_zip = ["Tous les départements"] + _departements_zip
+                    if "Département" in df.columns and df["Département"].fillna("").astype(str).str.strip().eq("").any():
+                        _options_departements_zip.append("Non renseigné")
+
+                    _departement_zip_choisi = st.selectbox(
+                        "🏢 Filtrer les EDT par département",
+                        options=_options_departements_zip,
+                        index=0,
+                        key="select_departement_zip_edt_enseignants",
+                        help="Tous les départements : inclut tous les enseignants. Un département précis : inclut uniquement les enseignants ayant des séances dans ce département."
+                    )
+                    _cle_departement_zip = re.sub(r"[^A-Za-z0-9_-]+", "_", _departement_zip_choisi).strip("_") or "tous"
+                    _cle_session_zip = f"zip_edt_enseignants_{_cle_departement_zip}"
+                    _cle_session_zip_nb = f"zip_edt_enseignants_nb_{_cle_departement_zip}"
+
+                    if st.button(
+                        "📦 Préparer le ZIP des EDT individuels",
+                        use_container_width=True,
+                        key=f"btn_preparer_zip_edt_enseignants_{_cle_departement_zip}"
+                    ):
                         try:
-                            with st.spinner("Génération des grilles Excel et PDF de tous les enseignants…"):
+                            with st.spinner(f"Génération des grilles Excel et PDF — {_departement_zip_choisi}…"):
                                 _zip_edt, _nb_edt_zip = _edt_generer_zip_tous_enseignants(
-                                    df, repertoire_noms_complets, repertoire_grades,
-                                    repertoire_qualites, jours_list
+                                    df,
+                                    repertoire_noms_complets,
+                                    repertoire_grades,
+                                    repertoire_qualites,
+                                    jours_list,
+                                    None if _departement_zip_choisi == "Tous les départements" else _departement_zip_choisi
                                 )
-                                st.session_state["zip_edt_enseignants_data"] = _zip_edt
-                                st.session_state["zip_edt_enseignants_nb"] = _nb_edt_zip
+                                st.session_state[_cle_session_zip] = _zip_edt
+                                st.session_state[_cle_session_zip_nb] = _nb_edt_zip
                         except Exception as _err_zip_edt:
-                            st.session_state.pop("zip_edt_enseignants_data", None)
+                            st.session_state.pop(_cle_session_zip, None)
+                            st.session_state.pop(_cle_session_zip_nb, None)
                             st.error(f"Impossible de préparer l'archive ZIP : {_err_zip_edt}")
-                    if st.session_state.get("zip_edt_enseignants_data"):
-                        st.success(f"Archive prête : {st.session_state.get('zip_edt_enseignants_nb', 0)} enseignants, avec Excel + PDF et index.")
+
+                    if st.session_state.get(_cle_session_zip):
+                        st.success(
+                            f"Archive prête : {st.session_state.get(_cle_session_zip_nb, 0)} enseignant(s) — "
+                            f"{_departement_zip_choisi}, avec Excel + PDF et index."
+                        )
+                        _nom_zip_departement = re.sub(r"[^A-Za-z0-9_-]+", "_", _departement_zip_choisi).strip("_") or "Tous_les_departements"
                         st.download_button(
-                            "📦 Télécharger le ZIP de tous les EDT individuels",
-                            st.session_state["zip_edt_enseignants_data"],
-                            "EDT_Individuels_Tous_Enseignants_2026_2027.zip",
-                            "application/zip", use_container_width=True,
-                            key="btn_telecharger_zip_edt_enseignants"
+                            "📦 Télécharger le ZIP des EDT individuels",
+                            st.session_state[_cle_session_zip],
+                            f"EDT_Individuels_{_nom_zip_departement}_2026_2027.zip",
+                            "application/zip",
+                            use_container_width=True,
+                            key=f"btn_telecharger_zip_edt_enseignants_{_cle_departement_zip}"
                         )
 
                     # --- LOGIQUE DE TRI CHRONOLOGIQUE (Ajoutée pour l'ordre) ---
