@@ -4050,1160 +4050,1172 @@ def run_Assiduité_apercu(preview_teacher=None, preview_student=None):
     # ONGLETS
     # =============================================================================
     # Création des onglets (toujours 4 pour éviter UnboundLocalError)
-    tab1, tab2, tab3, tab4 = st.tabs(["📝 Suivi d'Assiduité", "📩 Justificatifs", "📊 Bilans & Exports", "👤 Infos Étudiant"])
-    with tab1:
-        st.header("📝 Suivi de l'Assiduité et Compteur d'Absences")
+    if étudiant_connecte and not (is_admin_edt or is_enseignant_connecte):
+        tab2 = st.tabs(["📩 Justificatifs"])[0]
+        tab1 = tab3 = tab4 = None
+        st.markdown("""
+        <style>
+        div[data-testid="stTabs"] button[data-baseweb="tab"] {font-weight:900!important;font-size:clamp(16px,2.2vw,21px)!important;color:#fff!important;background:linear-gradient(110deg,#075985,#2563eb)!important;border:2px solid #0c4a6e!important;border-radius:12px 12px 0 0!important;padding:13px 24px!important;min-height:54px!important;box-shadow:0 3px 10px rgba(15,75,130,.22)!important;}
+        div[data-testid="stTabs"] button[data-baseweb="tab"] p {color:#fff!important;font-weight:900!important;}
+        @media(max-width:640px){div[data-testid="stTabs"] button[data-baseweb="tab"]{width:100%!important;justify-content:center!important;white-space:normal!important;padding:12px 10px!important;}}
+        </style>
+        """, unsafe_allow_html=True)
+    else:
+        tab1, tab2, tab3, tab4 = st.tabs(["📝 Suivi d'Assiduité", "📩 Justificatifs", "📊 Bilans & Exports", "👤 Infos Étudiant"])
+    if not (étudiant_connecte and not (is_admin_edt or is_enseignant_connecte)):
+        with tab1:
+            st.header("📝 Suivi de l'Assiduité et Compteur d'Absences")
 
-        # ---------------------------------------------------------------------
-        # ADMIN : LISTE GLOBALE DES ÉTUDIANTS SIGNALÉS ABSENTS + EXPORT EXCEL
-        # Les absences sont lues dans Supabase (table suivi_assiduite_2026) si
-        # activé, puis enrichies avec les coordonnées disponibles.
-        # ---------------------------------------------------------------------
-        if is_admin_edt:
-            with st.expander("📋 Liste globale des étudiants signalés absents — consulter et télécharger", expanded=True):
-                st.caption("Cette liste reprend les absences enregistrées par les enseignants. Les coordonnées sont complétées depuis la liste des étudiants et, si disponible, la table Supabase « étudiants_emails ».")
-                absences_admin = []
-                if MODE_SUPABASE:
-                    try:
-                        # Pagination afin de ne pas limiter la liste aux premières lignes.
-                        debut = 0
-                        taille_page = 1000
-                        while True:
-                            rep = supabase.table("suivi_assiduite_2026").select("*").range(debut, debut + taille_page - 1).execute()
-                            page = rep.data or []
-                            absences_admin.extend(page)
-                            if len(page) < taille_page:
-                                break
-                            debut += taille_page
-                    except Exception as e:
-                        st.error(f"Impossible de charger toutes les absences depuis Supabase : {e}")
-                else:
-                    absences_admin = list(st.session_state.get("absences", []))
-
-                if absences_admin:
-                    df_abs_admin = pd.DataFrame(absences_admin)
-                    # Import local explicite : évite un NameError si le fichier
-                    # déployé ne contient pas l'import global de unicodedata.
-                    import unicodedata as _unicodedata_abs_admin
-                    # Harmonisation des noms de colonnes, sans supposer que toutes
-                    # les versions de la base ont exactement les mêmes champs.
-                    def _cle_nom_abs_admin(valeur):
-                        texte = _unicodedata_abs_admin.normalize("NFKD", str(valeur or ""))
-                        texte = "".join(ch for ch in texte if not _unicodedata_abs_admin.combining(ch))
-                        return re.sub(r"\s+", " ", texte).strip().casefold()
-
-                    # Table de correspondance issue du fichier maître des étudiants.
-                    df_coord_admin = df_etu.copy() if isinstance(df_etu, pd.DataFrame) else pd.DataFrame()
-                    if not df_coord_admin.empty:
-                        if "Nom_Complet" not in df_coord_admin.columns and col_nom and col_prenom:
-                            df_coord_admin["Nom_Complet"] = df_coord_admin[col_nom].astype(str).str.strip() + " " + df_coord_admin[col_prenom].astype(str).str.strip()
-                        if "Nom_Complet" in df_coord_admin.columns:
-                            df_coord_admin["_cle_nom"] = df_coord_admin["Nom_Complet"].map(_cle_nom_abs_admin)
-
-                    # Les emails enregistrés lors de l'accès étudiant peuvent être
-                    # conservés dans la table dédiée Supabase.
-                    df_emails_admin = pd.DataFrame()
+            # ---------------------------------------------------------------------
+            # ADMIN : LISTE GLOBALE DES ÉTUDIANTS SIGNALÉS ABSENTS + EXPORT EXCEL
+            # Les absences sont lues dans Supabase (table suivi_assiduite_2026) si
+            # activé, puis enrichies avec les coordonnées disponibles.
+            # ---------------------------------------------------------------------
+            if is_admin_edt:
+                with st.expander("📋 Liste globale des étudiants signalés absents — consulter et télécharger", expanded=True):
+                    st.caption("Cette liste reprend les absences enregistrées par les enseignants. Les coordonnées sont complétées depuis la liste des étudiants et, si disponible, la table Supabase « étudiants_emails ».")
+                    absences_admin = []
                     if MODE_SUPABASE:
                         try:
-                            re_emails = supabase.table("étudiants_emails").select("*").execute()
-                            df_emails_admin = pd.DataFrame(re_emails.data or [])
-                        except Exception:
+                            # Pagination afin de ne pas limiter la liste aux premières lignes.
+                            debut = 0
+                            taille_page = 1000
+                            while True:
+                                rep = supabase.table("suivi_assiduite_2026").select("*").range(debut, debut + taille_page - 1).execute()
+                                page = rep.data or []
+                                absences_admin.extend(page)
+                                if len(page) < taille_page:
+                                    break
+                                debut += taille_page
+                        except Exception as e:
+                            st.error(f"Impossible de charger toutes les absences depuis Supabase : {e}")
+                    else:
+                        absences_admin = list(st.session_state.get("absences", []))
+
+                    if absences_admin:
+                        df_abs_admin = pd.DataFrame(absences_admin)
+                        # Import local explicite : évite un NameError si le fichier
+                        # déployé ne contient pas l'import global de unicodedata.
+                        import unicodedata as _unicodedata_abs_admin
+                        # Harmonisation des noms de colonnes, sans supposer que toutes
+                        # les versions de la base ont exactement les mêmes champs.
+                        def _cle_nom_abs_admin(valeur):
+                            texte = _unicodedata_abs_admin.normalize("NFKD", str(valeur or ""))
+                            texte = "".join(ch for ch in texte if not _unicodedata_abs_admin.combining(ch))
+                            return re.sub(r"\s+", " ", texte).strip().casefold()
+
+                        # Table de correspondance issue du fichier maître des étudiants.
+                        df_coord_admin = df_etu.copy() if isinstance(df_etu, pd.DataFrame) else pd.DataFrame()
+                        if not df_coord_admin.empty:
+                            if "Nom_Complet" not in df_coord_admin.columns and col_nom and col_prenom:
+                                df_coord_admin["Nom_Complet"] = df_coord_admin[col_nom].astype(str).str.strip() + " " + df_coord_admin[col_prenom].astype(str).str.strip()
+                            if "Nom_Complet" in df_coord_admin.columns:
+                                df_coord_admin["_cle_nom"] = df_coord_admin["Nom_Complet"].map(_cle_nom_abs_admin)
+
+                        # Les emails enregistrés lors de l'accès étudiant peuvent être
+                        # conservés dans la table dédiée Supabase.
+                        df_emails_admin = pd.DataFrame()
+                        if MODE_SUPABASE:
                             try:
-                                re_emails = supabase.table("etudiants_emails").select("*").execute()
+                                re_emails = supabase.table("étudiants_emails").select("*").execute()
                                 df_emails_admin = pd.DataFrame(re_emails.data or [])
                             except Exception:
-                                df_emails_admin = pd.DataFrame()
+                                try:
+                                    re_emails = supabase.table("etudiants_emails").select("*").execute()
+                                    df_emails_admin = pd.DataFrame(re_emails.data or [])
+                                except Exception:
+                                    df_emails_admin = pd.DataFrame()
 
-                    if not df_emails_admin.empty:
-                        nom_email_col = next((c for c in ["nom_complet", "Nom_Complet", "nom_etudiant", "nom"] if c in df_emails_admin.columns), None)
-                        if nom_email_col:
-                            df_emails_admin["_cle_nom"] = df_emails_admin[nom_email_col].map(_cle_nom_abs_admin)
+                        if not df_emails_admin.empty:
+                            nom_email_col = next((c for c in ["nom_complet", "Nom_Complet", "nom_etudiant", "nom"] if c in df_emails_admin.columns), None)
+                            if nom_email_col:
+                                df_emails_admin["_cle_nom"] = df_emails_admin[nom_email_col].map(_cle_nom_abs_admin)
 
-                    # Détection tolérante des colonnes de coordonnées.
-                    def _colonne_coord(df, candidats):
-                        if df.empty:
+                        # Détection tolérante des colonnes de coordonnées.
+                        def _colonne_coord(df, candidats):
+                            if df.empty:
+                                return None
+                            normalise = {re.sub(r"[^a-z0-9]", "", _unicodedata_abs_admin.normalize("NFKD", str(c)).encode("ascii", "ignore").decode().lower()): c for c in df.columns}
+                            for candidat in candidats:
+                                cle = re.sub(r"[^a-z0-9]", "", _unicodedata_abs_admin.normalize("NFKD", candidat).encode("ascii", "ignore").decode().lower())
+                                if cle in normalise:
+                                    return normalise[cle]
                             return None
-                        normalise = {re.sub(r"[^a-z0-9]", "", _unicodedata_abs_admin.normalize("NFKD", str(c)).encode("ascii", "ignore").decode().lower()): c for c in df.columns}
-                        for candidat in candidats:
-                            cle = re.sub(r"[^a-z0-9]", "", _unicodedata_abs_admin.normalize("NFKD", candidat).encode("ascii", "ignore").decode().lower())
-                            if cle in normalise:
-                                return normalise[cle]
-                        return None
 
-                    col_email_etu = _colonne_coord(df_coord_admin, ["email", "e-mail", "mail", "courriel", "adresse email"])
-                    col_tel_etu = _colonne_coord(df_coord_admin, ["N° de téléphone", "numero de telephone", "telephone", "téléphone", "tel", "phone", "mobile"])
-                    col_email_db = _colonne_coord(df_emails_admin, ["email", "e-mail", "mail", "courriel"])
-                    col_nom_abs = next((c for c in ["etud_non_eligible", "nom_etudiant", "nom_complet", "etudiant", "étudiant"] if c in df_abs_admin.columns), None)
+                        col_email_etu = _colonne_coord(df_coord_admin, ["email", "e-mail", "mail", "courriel", "adresse email"])
+                        col_tel_etu = _colonne_coord(df_coord_admin, ["N° de téléphone", "numero de telephone", "telephone", "téléphone", "tel", "phone", "mobile"])
+                        col_email_db = _colonne_coord(df_emails_admin, ["email", "e-mail", "mail", "courriel"])
+                        col_nom_abs = next((c for c in ["etud_non_eligible", "nom_etudiant", "nom_complet", "etudiant", "étudiant"] if c in df_abs_admin.columns), None)
 
-                    lignes_abs_admin = []
-                    for _, absence in df_abs_admin.iterrows():
-                        nom_abs = str(absence.get(col_nom_abs, "") if col_nom_abs else "").strip()
-                        cle_abs = _cle_nom_abs_admin(nom_abs)
-                        etu_match = pd.DataFrame()
-                        if not df_coord_admin.empty and "_cle_nom" in df_coord_admin.columns:
-                            etu_match = df_coord_admin[df_coord_admin["_cle_nom"] == cle_abs]
-                        email = ""
-                        telephone = ""
-                        promotion_etu = absence.get("promotion", "")
-                        if not etu_match.empty:
-                            etu = etu_match.iloc[0]
-                            if col_email_etu:
-                                email = str(etu.get(col_email_etu, "") or "").strip()
-                            if col_tel_etu:
-                                telephone = str(etu.get(col_tel_etu, "") or "").strip()
-                            if not promotion_etu:
-                                promotion_etu = etu.get("Promotion", etu.get("promotion", ""))
-                        if not email and not df_emails_admin.empty and "_cle_nom" in df_emails_admin.columns:
-                            email_match = df_emails_admin[df_emails_admin["_cle_nom"] == cle_abs]
-                            if not email_match.empty and col_email_db:
-                                email = str(email_match.iloc[-1].get(col_email_db, "") or "").strip()
-                        lignes_abs_admin.append({
-                            "Nom et prénom de l'étudiant": nom_abs,
-                            "Email": email,
-                            "N° de téléphone": telephone,
-                            "Promotion": promotion_etu or "",
-                            "Enseignant ayant signalé l'absence": absence.get("enseignant", absence.get("enseignant_nom", absence.get("professeur", absence.get("charge_matiere", "")))) or "",
-                            "Matière": absence.get("matiere", absence.get("enseignement", "")) or "",
-                            "Date de l'absence": absence.get("date_absence", absence.get("date", "")) or "",
-                            "Jour": absence.get("jour_absence", absence.get("jour", "")) or "",
-                            "Horaire": absence.get("horaire_absence", absence.get("horaire", "")) or "",
-                            "Motif enregistré": absence.get("cause_non_eligibilite", absence.get("motif", "")) or "",
-                            "Justifiée": "Oui" if absence.get("justifie") is True else ("Non" if absence.get("justifie") is False else "À vérifier"),
-                            "ID absence": absence.get("id", "")
-                        })
+                        lignes_abs_admin = []
+                        for _, absence in df_abs_admin.iterrows():
+                            nom_abs = str(absence.get(col_nom_abs, "") if col_nom_abs else "").strip()
+                            cle_abs = _cle_nom_abs_admin(nom_abs)
+                            etu_match = pd.DataFrame()
+                            if not df_coord_admin.empty and "_cle_nom" in df_coord_admin.columns:
+                                etu_match = df_coord_admin[df_coord_admin["_cle_nom"] == cle_abs]
+                            email = ""
+                            telephone = ""
+                            promotion_etu = absence.get("promotion", "")
+                            if not etu_match.empty:
+                                etu = etu_match.iloc[0]
+                                if col_email_etu:
+                                    email = str(etu.get(col_email_etu, "") or "").strip()
+                                if col_tel_etu:
+                                    telephone = str(etu.get(col_tel_etu, "") or "").strip()
+                                if not promotion_etu:
+                                    promotion_etu = etu.get("Promotion", etu.get("promotion", ""))
+                            if not email and not df_emails_admin.empty and "_cle_nom" in df_emails_admin.columns:
+                                email_match = df_emails_admin[df_emails_admin["_cle_nom"] == cle_abs]
+                                if not email_match.empty and col_email_db:
+                                    email = str(email_match.iloc[-1].get(col_email_db, "") or "").strip()
+                            lignes_abs_admin.append({
+                                "Nom et prénom de l'étudiant": nom_abs,
+                                "Email": email,
+                                "N° de téléphone": telephone,
+                                "Promotion": promotion_etu or "",
+                                "Enseignant ayant signalé l'absence": absence.get("enseignant", absence.get("enseignant_nom", absence.get("professeur", absence.get("charge_matiere", "")))) or "",
+                                "Matière": absence.get("matiere", absence.get("enseignement", "")) or "",
+                                "Date de l'absence": absence.get("date_absence", absence.get("date", "")) or "",
+                                "Jour": absence.get("jour_absence", absence.get("jour", "")) or "",
+                                "Horaire": absence.get("horaire_absence", absence.get("horaire", "")) or "",
+                                "Motif enregistré": absence.get("cause_non_eligibilite", absence.get("motif", "")) or "",
+                                "Justifiée": "Oui" if absence.get("justifie") is True else ("Non" if absence.get("justifie") is False else "À vérifier"),
+                                "ID absence": absence.get("id", "")
+                            })
 
-                    df_liste_abs_admin = pd.DataFrame(lignes_abs_admin)
-                    if not df_liste_abs_admin.empty:
-                        filtres_abs = st.columns(3)
-                        with filtres_abs[0]:
-                            choix_promo_abs = st.selectbox("Filtrer par promotion", ["Toutes"] + sorted([str(x) for x in df_liste_abs_admin["Promotion"].dropna().unique() if str(x).strip()]), key="admin_abs_promo")
-                        with filtres_abs[1]:
-                            choix_matiere_abs = st.selectbox("Filtrer par matière", ["Toutes"] + sorted([str(x) for x in df_liste_abs_admin["Matière"].dropna().unique() if str(x).strip()]), key="admin_abs_matiere")
-                        with filtres_abs[2]:
-                            choix_justif_abs = st.selectbox("Statut du justificatif", ["Tous", "Non", "Oui", "À vérifier"], key="admin_abs_justif")
-                        df_abs_affiche = df_liste_abs_admin.copy()
-                        if choix_promo_abs != "Toutes":
-                            df_abs_affiche = df_abs_affiche[df_abs_affiche["Promotion"].astype(str) == choix_promo_abs]
-                        if choix_matiere_abs != "Toutes":
-                            df_abs_affiche = df_abs_affiche[df_abs_affiche["Matière"].astype(str) == choix_matiere_abs]
-                        if choix_justif_abs != "Tous":
-                            df_abs_affiche = df_abs_affiche[df_abs_affiche["Justifiée"].astype(str) == choix_justif_abs]
+                        df_liste_abs_admin = pd.DataFrame(lignes_abs_admin)
+                        if not df_liste_abs_admin.empty:
+                            filtres_abs = st.columns(3)
+                            with filtres_abs[0]:
+                                choix_promo_abs = st.selectbox("Filtrer par promotion", ["Toutes"] + sorted([str(x) for x in df_liste_abs_admin["Promotion"].dropna().unique() if str(x).strip()]), key="admin_abs_promo")
+                            with filtres_abs[1]:
+                                choix_matiere_abs = st.selectbox("Filtrer par matière", ["Toutes"] + sorted([str(x) for x in df_liste_abs_admin["Matière"].dropna().unique() if str(x).strip()]), key="admin_abs_matiere")
+                            with filtres_abs[2]:
+                                choix_justif_abs = st.selectbox("Statut du justificatif", ["Tous", "Non", "Oui", "À vérifier"], key="admin_abs_justif")
+                            df_abs_affiche = df_liste_abs_admin.copy()
+                            if choix_promo_abs != "Toutes":
+                                df_abs_affiche = df_abs_affiche[df_abs_affiche["Promotion"].astype(str) == choix_promo_abs]
+                            if choix_matiere_abs != "Toutes":
+                                df_abs_affiche = df_abs_affiche[df_abs_affiche["Matière"].astype(str) == choix_matiere_abs]
+                            if choix_justif_abs != "Tous":
+                                df_abs_affiche = df_abs_affiche[df_abs_affiche["Justifiée"].astype(str) == choix_justif_abs]
 
-                        st.metric("Nombre de signalements affichés", len(df_abs_affiche))
-                        st.dataframe(df_abs_affiche, use_container_width=True, hide_index=True)
-                        excel_abs = io.BytesIO()
-                        try:
-                            with pd.ExcelWriter(excel_abs, engine="openpyxl") as writer:
-                                df_abs_affiche.to_excel(writer, sheet_name="Étudiants absents", index=False)
-                                ws_abs = writer.sheets["Étudiants absents"]
-                                from openpyxl.styles import Font, PatternFill, Alignment
-                                from openpyxl.utils import get_column_letter
-                                entete_abs = PatternFill(fill_type="solid", fgColor="1F4E78")
-                                for cell in ws_abs[1]:
-                                    cell.fill = entete_abs
-                                    cell.font = Font(color="FFFFFF", bold=True)
-                                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-                                for col_idx, nom_col in enumerate(df_abs_affiche.columns, start=1):
-                                    valeurs = [len(str(nom_col))] + [len(str(v)) for v in df_abs_affiche[nom_col].fillna("").head(300)]
-                                    ws_abs.column_dimensions[get_column_letter(col_idx)].width = min(max(max(valeurs, default=12) + 2, 12), 42)
-                                ws_abs.freeze_panes = "A2"
-                                ws_abs.auto_filter.ref = ws_abs.dimensions
-                                ws_abs.row_dimensions[1].height = 32
-                            excel_abs.seek(0)
-                            st.download_button(
-                                "📥 Télécharger la liste des étudiants absents (Excel)",
-                                data=excel_abs.getvalue(),
-                                file_name=f"Liste_etudiants_absents_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                use_container_width=True,
-                                key="download_liste_absents_admin"
-                            )
-                            csv_abs = df_abs_affiche.to_csv(index=False, sep=";", encoding="utf-8-sig")
-                            st.download_button("📄 Télécharger aussi en CSV", data=csv_abs, file_name="Liste_etudiants_absents.csv", mime="text/csv", use_container_width=True, key="download_liste_absents_csv_admin")
-                        except Exception as e:
-                            st.error(f"Erreur lors de la préparation du fichier Excel : {e}")
+                            st.metric("Nombre de signalements affichés", len(df_abs_affiche))
+                            st.dataframe(df_abs_affiche, use_container_width=True, hide_index=True)
+                            excel_abs = io.BytesIO()
+                            try:
+                                with pd.ExcelWriter(excel_abs, engine="openpyxl") as writer:
+                                    df_abs_affiche.to_excel(writer, sheet_name="Étudiants absents", index=False)
+                                    ws_abs = writer.sheets["Étudiants absents"]
+                                    from openpyxl.styles import Font, PatternFill, Alignment
+                                    from openpyxl.utils import get_column_letter
+                                    entete_abs = PatternFill(fill_type="solid", fgColor="1F4E78")
+                                    for cell in ws_abs[1]:
+                                        cell.fill = entete_abs
+                                        cell.font = Font(color="FFFFFF", bold=True)
+                                        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                                    for col_idx, nom_col in enumerate(df_abs_affiche.columns, start=1):
+                                        valeurs = [len(str(nom_col))] + [len(str(v)) for v in df_abs_affiche[nom_col].fillna("").head(300)]
+                                        ws_abs.column_dimensions[get_column_letter(col_idx)].width = min(max(max(valeurs, default=12) + 2, 12), 42)
+                                    ws_abs.freeze_panes = "A2"
+                                    ws_abs.auto_filter.ref = ws_abs.dimensions
+                                    ws_abs.row_dimensions[1].height = 32
+                                excel_abs.seek(0)
+                                st.download_button(
+                                    "📥 Télécharger la liste des étudiants absents (Excel)",
+                                    data=excel_abs.getvalue(),
+                                    file_name=f"Liste_etudiants_absents_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    use_container_width=True,
+                                    key="download_liste_absents_admin"
+                                )
+                                csv_abs = df_abs_affiche.to_csv(index=False, sep=";", encoding="utf-8-sig")
+                                st.download_button("📄 Télécharger aussi en CSV", data=csv_abs, file_name="Liste_etudiants_absents.csv", mime="text/csv", use_container_width=True, key="download_liste_absents_csv_admin")
+                            except Exception as e:
+                                st.error(f"Erreur lors de la préparation du fichier Excel : {e}")
+                        else:
+                            st.info("Aucun signalement d'absence disponible.")
                     else:
-                        st.info("Aucun signalement d'absence disponible.")
-                else:
-                    st.info("Aucune absence enregistrée dans la source de données actuelle.")
+                        st.info("Aucune absence enregistrée dans la source de données actuelle.")
 
-        sel_prof = ""
-        sel_mat = ""
-        promo_c = ""
-        df_matiere = pd.DataFrame()
+            sel_prof = ""
+            sel_mat = ""
+            promo_c = ""
+            df_matiere = pd.DataFrame()
 
-        if is_enseignant_connecte:
-            sel_prof = user['nom_officiel']
-            st.success(f"👤 Bienvenue **{sel_prof}** — Espace Suivi d'Assiduité")
-            c1, c2 = st.columns(2)
-            with c1:
-                st.markdown(f"**Enseignant :** `{sel_prof}`")
-            with c2:
-                st.markdown("*Accès direct — Aucun code requis*")
-        elif is_admin_edt:
-            st.success(f"👤 Mode Administrateur — Accès complet au suivi d'Assiduité")
-            c1, c2 = st.columns(2)
-            with c1:
-                sel_prof = st.selectbox("👤 Sélectionnez l'Enseignant :", [""] + LISTE_PROFS, key="ens_T1_admin")
-            with c2:
-                st.markdown("*Supervision complète — Toutes les promotions*")
-        else:
-            pwd = st.text_input("🔑 Code d'accès :", type="password", key="pwd_tab1")
-            if pwd == CODE_ADMIN:
+            if is_enseignant_connecte:
+                sel_prof = user['nom_officiel']
+                st.success(f"👤 Bienvenue **{sel_prof}** — Espace Suivi d'Assiduité")
                 c1, c2 = st.columns(2)
                 with c1:
-                    sel_prof = st.selectbox("👤 Sélectionnez l'Enseignant :", [""] + LISTE_PROFS, key="ens_T1")
-            elif pwd != "":
-                st.error("❌ Code incorrect.")
-
-        # ─── TOUS MES SIGNALEMENTS (indépendant de la matière / promotion choisies) ───
-        if is_enseignant_connecte and sel_prof:
-            with st.expander("📚 Tous mes signalements (toutes matières et promotions)", expanded=False):
-                import unicodedata as _ud2
-                def _nn2(x):
-                    t = _ud2.normalize("NFKD", str(x or "")).encode("ascii", "ignore").decode()
-                    return " ".join(t.upper().split())
-                _tous = charger_absences_supabase() if MODE_SUPABASE else list(st.session_state.absences)
-                _mes = [a for a in _tous if _nn2(a.get("enseignant")) == _nn2(sel_prof)]
-                if _mes:
-                    _df_mes = pd.DataFrame(_mes)
-                    _cols = [c for c in ["promotion", "matiere", "etud_non_eligible", "date_absence",
-                                         "jour_absence", "horaire_absence", "cause_non_eligibilite", "justifie"]
-                             if c in _df_mes.columns]
-                    _df_mes = _df_mes[_cols].rename(columns={
-                        "promotion": "Promotion", "matiere": "Matière", "etud_non_eligible": "Étudiant",
-                        "date_absence": "Date", "jour_absence": "Jour", "horaire_absence": "Horaire",
-                        "cause_non_eligibilite": "Motif", "justifie": "Justifiée"})
-                    if "Justifiée" in _df_mes.columns:
-                        _df_mes["Justifiée"] = _df_mes["Justifiée"].apply(lambda v: "Oui" if v is True else "Non")
-                    _df_mes = _df_mes.sort_values(by=[c for c in ["Promotion", "Matière", "Date"] if c in _df_mes.columns])
-                    st.metric("Signalements enregistrés à votre nom", len(_df_mes))
-                    st.dataframe(_df_mes, use_container_width=True, hide_index=True)
-                    import io as _io_mes
-                    from openpyxl.styles import Font as _F, PatternFill as _PF, Alignment as _AL
-                    from openpyxl.utils import get_column_letter as _gcl
-                    _buf_mes = _io_mes.BytesIO()
-                    with pd.ExcelWriter(_buf_mes, engine="openpyxl") as _w_mes:
-                        _df_mes.to_excel(_w_mes, sheet_name="Mes signalements", index=False)
-                        _ws_mes = _w_mes.sheets["Mes signalements"]
-                        for _c in _ws_mes[1]:
-                            _c.fill = _PF(fill_type="solid", fgColor="1F4E78")
-                            _c.font = _F(color="FFFFFF", bold=True)
-                            _c.alignment = _AL(horizontal="center", vertical="center", wrap_text=True)
-                        for _i, _nom in enumerate(_df_mes.columns, start=1):
-                            _larg = max([len(str(_nom))] + [len(str(v)) for v in _df_mes[_nom].head(300)]) + 2
-                            _ws_mes.column_dimensions[_gcl(_i)].width = min(max(_larg, 12), 45)
-                        _ws_mes.freeze_panes = "A2"
-                        _ws_mes.auto_filter.ref = _ws_mes.dimensions
-                    st.download_button("📥 Télécharger (Excel)",
-                                       data=_buf_mes.getvalue(),
-                                       file_name=f"Mes_signalements_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-                                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                       use_container_width=True,
-                                       key="dl_tous_mes_signalements")
-                else:
-                    st.info("Aucun signalement enregistré à votre nom.")
-
-        # SUITE COMMUNE
-        if sel_prof:
-            df_matiere = trouver_matiere_promo(sel_prof, df_edt)
-            if not df_matiere.empty:
-                # Une option distincte par couple MATIÈRE + PROMOTION.
-                # Ainsi, une même matière assurée par le même enseignant dans
-                # plusieurs promotions ne fusionne jamais les listes d'étudiants.
-                options_matiere_abs = {}
-                if "Promotion_Mappee" not in df_matiere.columns and "Promotion" in df_matiere.columns:
-                    df_matiere["Promotion_Mappee"] = df_matiere["Promotion"].apply(mapper_promotion)
-
-                df_etu_comptage_abs = df_etu.copy() if isinstance(df_etu, pd.DataFrame) else pd.DataFrame()
-                col_promo_etu_abs = next((c for c in df_etu_comptage_abs.columns
-                                          if str(c).strip().casefold() in {"promotion", "promo", "promotions"}), None)
-                if col_promo_etu_abs:
-                    df_etu_comptage_abs["_Promotion_Mappee_abs"] = df_etu_comptage_abs[col_promo_etu_abs].apply(mapper_promotion)
-
-                couples_matiere_promo_abs = (
-                    df_matiere[["Enseignements", "Promotion_Mappee"]]
-                    .dropna()
-                    .astype(str)
-                    .drop_duplicates()
-                ) if "Promotion_Mappee" in df_matiere.columns else pd.DataFrame(columns=["Enseignements", "Promotion_Mappee"])
-                # Les Cours ne sont pas obligatoires : aucune absence de Cours
-                # ne peut être signalée ni comptabilisée. Seuls TD et TP sont suivis.
-                if not couples_matiere_promo_abs.empty:
-                    _type_abs = couples_matiere_promo_abs["Enseignements"].str.strip().str.upper()
-                    couples_matiere_promo_abs = couples_matiere_promo_abs[
-                        _type_abs.str.match(r"^(TD|TP)\s*[-:]", na=False)
-                    ].copy()
-
-                for _, ligne_couple_abs in couples_matiere_promo_abs.iterrows():
-                    mat_abs_option = str(ligne_couple_abs["Enseignements"]).strip()
-                    promo_abs_option = str(ligne_couple_abs["Promotion_Mappee"]).strip()
-                    if not mat_abs_option or not promo_abs_option:
-                        continue
-                    if col_promo_etu_abs:
-                        df_compte_option_abs = df_etu_comptage_abs[
-                            df_etu_comptage_abs["_Promotion_Mappee_abs"] == promo_abs_option
-                        ]
-                        col_nom_compte_abs = next((c for c in df_compte_option_abs.columns
-                                                   if str(c).strip().casefold() in {"nom_complet", "nom complet", "etudiant", "étudiant"}), None)
-                        nb_abs_option = (int(df_compte_option_abs[col_nom_compte_abs].dropna().astype(str).str.strip().nunique())
-                                         if col_nom_compte_abs else len(df_compte_option_abs))
-                    else:
-                        nb_abs_option = 0
-                    libelle_abs_option = f"{mat_abs_option} — {promo_abs_option} ({nb_abs_option} étudiant(s))"
-                    # Le suffixe protège aussi contre deux intitulés identiques
-                    # dont les promotions auraient des libellés très proches.
-                    options_matiere_abs[libelle_abs_option] = (mat_abs_option, promo_abs_option, nb_abs_option)
-
-                if options_matiere_abs:
-                    libelles_matiere_abs = ["", *sorted(options_matiere_abs.keys(), key=lambda x: x.casefold())]
-                    with c2:
-                        choix_matiere_promo_abs = st.selectbox(
-                            "📚 Sélectionnez la matière et la promotion :",
-                            libelles_matiere_abs,
-                            key="mat_promo_T1"
-                        )
-                    if choix_matiere_promo_abs:
-                        sel_mat, promo_c, nb_etudiants_promo_option = options_matiere_abs[choix_matiere_promo_abs]
-                        # Charger exclusivement les étudiants de la promotion choisie.
-                        if col_promo_etu_abs:
-                            df_etudiants_tous = df_etu_comptage_abs[
-                                df_etu_comptage_abs["_Promotion_Mappee_abs"] == promo_c
-                            ].drop(columns=["_Promotion_Mappee_abs"], errors="ignore").copy()
-                            col_nom_unique_abs = next((c for c in df_etudiants_tous.columns
-                                                       if str(c).strip().casefold() in {"nom_complet", "nom complet", "etudiant", "étudiant"}), None)
-                            if col_nom_unique_abs:
-                                df_etudiants_tous = df_etudiants_tous.drop_duplicates(
-                                    subset=[col_nom_unique_abs], keep="first"
-                                )
-                        else:
-                            df_etudiants_tous = pd.DataFrame()
-                        if not df_etudiants_tous.empty:
-                            st.success(
-                                f"🎓 Promotion : **{promo_c}** — **{len(df_etudiants_tous)} étudiant(s)** recensé(s)"
-                            )
-                        else:
-                            st.warning(
-                                f"⚠️ La promotion **{promo_c}** est présente dans l'EDT, mais aucun étudiant correspondant n'a été trouvé dans le fichier des étudiants."
-                            )
-                else:
-                    st.warning("⚠️ Aucune matière avec promotion identifiable n'a été trouvée pour cet enseignant.")
-
-        # Filtrage pédagogique : un TD ne concerne que SON groupe (TD-...-G2), un TP que SON sous-groupe (TP-...-SG11).
-        if sel_mat and promo_c:
-            if not df_etudiants_tous.empty:
-                df_etudiants_promo = df_etudiants_tous.copy()
-                nb_etudiants_promo = len(df_etudiants_promo)
-                df_etudiants_selection = df_etudiants_promo.copy()
-                type_matiere_abs = "AUTRE"
-                groupe_matiere_abs = None
-                sous_groupes_matiere_abs = set()
-                matiere_abs_upper = str(sel_mat).strip().upper()
-
-                if re.match(r"^\s*TD\s*[-:]", matiere_abs_upper):
-                    type_matiere_abs = "TD"
-                    m_groupe_abs = re.search(r"(?:^|[-_\s(])G\s*[-_ ]?(\d+)\s*\)?\s*$", matiere_abs_upper)
-                    if m_groupe_abs:
-                        groupe_matiere_abs = f"G{int(m_groupe_abs.group(1))}"
-                elif re.match(r"^\s*TP\s*[-:]", matiere_abs_upper):
-                    type_matiere_abs = "TP"
-                    sous_groupes_matiere_abs = {
-                        f"SG{int(n)}" for n in re.findall(r"SG\s*[-_ ]?(\d+)", matiere_abs_upper)
-                    }
-
-                def _norm_nom_col_abs(nom):
-                    import unicodedata as _unicodedata_abs  # import local : le module n'est pas global dans cette fonction
-                    s = _unicodedata_abs.normalize("NFKD", str(nom).strip().lower()).encode("ASCII", "ignore").decode("ASCII")
-                    return re.sub(r"[\s_\-./]", "", s)
-
-                def _trouver_col_abs(df, noms_acceptes):
-                    for c in df.columns:
-                        if _norm_nom_col_abs(c) in noms_acceptes:
-                            return c
-                    return None
-
-                def _normaliser_code_groupe_abs(valeur, prefixe):
-                    """G2 / Groupe 2 / G02 / 2 -> « G2 » ; SG11 / SG 11 / G2-SG11 / 11 -> « SG11 »."""
-                    if pd.isna(valeur):
-                        return ""
-                    texte = str(valeur).strip().upper()
-                    if not texte or texte in {"NAN", "NONE", "NON DÉFINI", "NON DEFINI", "N/A"}:
-                        return ""
-                    if prefixe == "SG":
-                        trouve = re.search(r"SG\s*[-_ .]?\s*(\d+)", texte) or re.search(r"(\d+)", texte)
-                    else:
-                        trouve = (re.search(r"(?<![A-Z])G(?:ROUPE|RP)?\s*[-_ .]?\s*(\d+)", texte)
-                                  or re.search(r"(\d+)", texte))
-                    return f"{prefixe}{int(trouve.group(1))}" if trouve else ""
-
-                def _repartition_effectifs_abs(df_source, colonne, prefixe):
-                    """Effectif de chaque groupe (G1, G2…) ou sous-groupe (SG1, SG2…) de la promotion."""
-                    if not colonne or df_source.empty:
-                        return {}
-                    codes = df_source[colonne].map(lambda v: _normaliser_code_groupe_abs(v, prefixe))
-                    comptes = codes[codes != ""].value_counts()
-                    return dict(sorted(comptes.items(), key=lambda kv: int(re.sub(r"\D", "", kv[0]) or 0)))
-
-                def _est_conge_abs(valeur):
-                    if pd.isna(valeur):
-                        return False
-                    return str(valeur).strip().casefold() in {
-                        "oui", "o", "yes", "y", "true", "vrai", "1", "en conge", "en congé", "conge", "congé",
-                        "conge academique", "congé académique", "en conge academique", "en congé académique",
-                    }
-
-                # Les étudiants en congé académique ne sont pas pris en compte (liste, effectifs, absence collective).
-                nb_conge_exclus_abs = 0
-                col_conge_abs = _trouver_col_abs(df_etudiants_promo, {"congeacademique", "congeacad"})
-                if col_conge_abs:
-                    masque_conge_abs = df_etudiants_promo[col_conge_abs].map(_est_conge_abs)
-                    nb_conge_exclus_abs = int(masque_conge_abs.sum())
-                    if nb_conge_exclus_abs:
-                        df_etudiants_promo = df_etudiants_promo[~masque_conge_abs].copy()
-                        df_etudiants_selection = df_etudiants_promo.copy()
-                        nb_etudiants_promo = len(df_etudiants_promo)
-
-                col_groupe_abs = _trouver_col_abs(df_etudiants_promo, {"groupe", "grp", "group"})
-                col_sous_groupe_abs = _trouver_col_abs(df_etudiants_promo, {"sousgroupe", "sousgrp", "sg", "subgroup"})
-                filtre_groupe_applique = False
-
-                if type_matiere_abs == "TD" and groupe_matiere_abs:
-                    if col_groupe_abs:
-                        masque_groupe_abs = df_etudiants_promo[col_groupe_abs].map(
-                            lambda v: _normaliser_code_groupe_abs(v, "G") == groupe_matiere_abs
-                        )
-                        df_etudiants_selection = df_etudiants_promo[masque_groupe_abs].copy()
-                        filtre_groupe_applique = True
-                        st.info(f"👥 Matière TD du groupe **{groupe_matiere_abs}**")
-                    else:
-                        st.error("La colonne Groupe est introuvable dans le fichier des étudiants : impossible de filtrer correctement cette matière TD.")
-                elif type_matiere_abs == "TP" and sous_groupes_matiere_abs:
-                    if col_sous_groupe_abs:
-                        masque_sg_abs = df_etudiants_promo[col_sous_groupe_abs].map(
-                            lambda v: _normaliser_code_groupe_abs(v, "SG") in sous_groupes_matiere_abs
-                        )
-                        df_etudiants_selection = df_etudiants_promo[masque_sg_abs].copy()
-                        filtre_groupe_applique = True
-                        st.info("🔹 Matière TP — sous-groupe(s) : **" + ", ".join(sorted(sous_groupes_matiere_abs)) + "**")
-                    else:
-                        st.error("La colonne Sous groupe est introuvable dans le fichier des étudiants : impossible de filtrer correctement cette matière TP.")
-
-                # TD / TP SANS groupe (ou sous-groupe) mentionné dans le nom de la matière :
-                # il n'y a pas de groupe, toute la promotion est considérée comme un seul groupe.
-                sans_groupe_abs = (
-                    (type_matiere_abs == "TD" and not groupe_matiere_abs)
-                    or (type_matiere_abs == "TP" and not sous_groupes_matiere_abs)
-                )
-                if sans_groupe_abs:
-                    st.info(f"👥 Matière {type_matiere_abs} sans {'groupe' if type_matiere_abs == 'TD' else 'sous-groupe'} "
-                            "précisé dans son nom : toute la promotion est considérée comme un seul groupe.")
-                if type_matiere_abs in {"TD", "TP"} and not filtre_groupe_applique and not sans_groupe_abs:
-                    # Un groupe est bien indiqué dans le nom de la matière mais le fichier ne permet pas de filtrer.
-                    noms_e = []
-                    st.warning("La sélection des étudiants est bloquée pour éviter de signaler une absence à toute la promotion par erreur "
-                               "(colonne Groupe / Sous groupe absente du fichier des étudiants).")
-                else:
-                    noms_e = sorted(df_etudiants_selection["Nom_Complet"].dropna().astype(str).unique().tolist())
-
-                if type_matiere_abs in {"TD", "TP"}:
-                    est_td_abs = type_matiere_abs == "TD"
-                    codes_cibles_abs = ({groupe_matiere_abs} if (est_td_abs and groupe_matiere_abs)
-                                        else set(sous_groupes_matiere_abs))
-                    repartition_abs = _repartition_effectifs_abs(
-                        df_etudiants_promo,
-                        col_groupe_abs if est_td_abs else col_sous_groupe_abs,
-                        "G" if est_td_abs else "SG",
-                    )
-                    col_metric_promo, col_metric_cible = st.columns(2)
-                    with col_metric_promo:
-                        st.metric("🎓 Effectif total de la promotion", nb_etudiants_promo)
-                    with col_metric_cible:
-                        if codes_cibles_abs:
-                            libelle_effectif = (("👥 Effectif du groupe " if est_td_abs else "🔹 Effectif du sous-groupe ")
-                                                + ", ".join(sorted(codes_cibles_abs)))
-                        elif sans_groupe_abs:
-                            libelle_effectif = ("👥 Effectif du groupe (promotion entière)" if est_td_abs
-                                                else "🔹 Effectif du sous-groupe (promotion entière)")
-                        else:
-                            libelle_effectif = ("👥 Effectif du groupe (non détecté)" if est_td_abs
-                                                else "🔹 Effectif du sous-groupe (non détecté)")
-                        st.metric(libelle_effectif, len(noms_e))
-                    if repartition_abs and not sans_groupe_abs:
-                        titre_repartition = "Répartition par groupe de TD" if est_td_abs else "Répartition par sous-groupe de TP"
-                        morceaux_repartition = [
-                            f"**{code} : {nb} ◀**" if code in codes_cibles_abs else f"{code} : {nb}"
-                            for code, nb in repartition_abs.items()
-                        ]
-                        st.caption(f"📊 {titre_repartition} (promotion entière) — " + " · ".join(morceaux_repartition))
-                    if filtre_groupe_applique:
-                        st.caption(f"La liste de signalement ci-dessous est limitée à {len(noms_e)} étudiant(s) de cette sélection.")
-                else:
-                    st.info(f"📍 **{len(noms_e)}** étudiants total(es) des promotion(s) concernée(s)")
-                if nb_conge_exclus_abs:
-                    st.caption(f"🎓 {nb_conge_exclus_abs} étudiant(s) en congé académique non pris en compte dans cette liste.")
-
-                if MODE_SUPABASE:
-                    absences_filtrees = charger_absences_supabase(sel_mat, promo_c)
-                else:
-                    absences_filtrees = [
-                        a for a in st.session_state.absences
-                        if a.get("matiere") == sel_mat and a.get("promotion") == promo_c
-                    ]
-                df_db_full = pd.DataFrame(absences_filtrees)
-
-                # Détection automatique de la colonne Mat. BAC
-                col_mat_bac = None
-                for c in df_etudiants_tous.columns:
-                    c_up = str(c).strip().upper().replace(".", "").replace(" ", "").replace("_", "")
-                    if "MAT" in c_up and "BAC" in c_up:
-                        col_mat_bac = c
-                        break
-
-                st.markdown("#### 📥 Enregistrement d'une absence")
-                cn1, cn2, cn3 = st.columns(3)
-                with cn1:
-                    etud_non = st.selectbox(
-                        f"👤 Étudiant — promotion {promo_c} : {nb_etudiants_promo} étudiant(s) au total ; {len(noms_e)} dans cette sélection :",
-                        ["", "👥 ABSENCE COLLECTIVE — tous les étudiants"] + noms_e,
-                        key="ne_et_t1",
-                        help="Pour un TD/TP, l'absence collective concerne uniquement les étudiants du groupe/sous-groupe sélectionné. Pour un cours, elle concerne les étudiants de la promotion."
-                    )
-                    absence_collective = etud_non == "👥 ABSENCE COLLECTIVE — tous les étudiants"
-                    if etud_non and not absence_collective and col_mat_bac:
-                        mat_bac_val = df_etudiants_selection[df_etudiants_selection["Nom_Complet"] == etud_non][col_mat_bac]
-                        if not mat_bac_val.empty:
-                            mat_bac_str = str(mat_bac_val.iloc[0])
-                            st.markdown(f"<div style='background:linear-gradient(90deg,#1E3A8A,#3B82F6);color:white;padding:6px 12px;border-radius:6px;font-size:13px;font-weight:600;text-align:center;margin-top:4px;'>🎓 Mat. BAC : {mat_bac_str}</div>", unsafe_allow_html=True)
-                with cn2:
-                    status_assid = st.selectbox("📊 Statut :", ["", "Absent"], key="status_t1")
-                with cn3:
-                    cause_s = st.selectbox("❓ Motif :", CAUSES_ABSENCES, key="cause_t1")
-
-                c_d1, c_d2, c_d3 = st.columns(3)
-                with c_d1:
-                    date_abs = st.date_input("📅 Date :", key="date_t1")
-                with c_d2:
-                    jour_abs = st.selectbox("🗓️ Jour :", JOURS_SEMAINE, key="jour_t1")
-                with c_d3:
-                    horaire_abs = st.selectbox("🕒 Horaire :", HORAIRES_LIST, key="horaire_t1")
-
-                if absence_collective:
-                    st.warning(
-                        f"👥 **Absence collective sélectionnée** : l'absence sera enregistrée pour les **{len(noms_e)}** étudiant(s) de la sélection (groupe / sous-groupe pour un TD / TP, promotion pour un cours)."
-                    )
-
-                # ─── COMPTEUR NUMÉRIQUE D'ABSENCES ───
-                if etud_non and not absence_collective and status_assid == "Absent":
-                    if not df_db_full.empty and "etud_non_eligible" in df_db_full.columns:
-                        absences_etu_matiere = df_db_full[df_db_full["etud_non_eligible"] == etud_non]
-                        nb_abs_matiere = len(absences_etu_matiere)
-                        nb_abs_justif = len(absences_etu_matiere[absences_etu_matiere.get("justifie") == True]) if "justifie" in absences_etu_matiere.columns else 0
-                    else:
-                        nb_abs_matiere = 0
-                        nb_abs_justif = 0
-
-                    if MODE_SUPABASE:
-                        abs_global = [a for a in charger_absences_supabase() if a.get("etud_non_eligible") == etud_non]
-                    else:
-                        abs_global = [a for a in st.session_state.absences if a.get("etud_non_eligible") == etud_non]
-                    nb_abs_global = len(abs_global)
-
-                    # Afficheur numérique stylisé
-                    st.markdown("<div style='margin:10px 0;'>", unsafe_allow_html=True)
-                    c1, c2, c3, c4 = st.columns(4)
+                    st.markdown(f"**Enseignant :** `{sel_prof}`")
+                with c2:
+                    st.markdown("*Accès direct — Aucun code requis*")
+            elif is_admin_edt:
+                st.success(f"👤 Mode Administrateur — Accès complet au suivi d'Assiduité")
+                c1, c2 = st.columns(2)
+                with c1:
+                    sel_prof = st.selectbox("👤 Sélectionnez l'Enseignant :", [""] + LISTE_PROFS, key="ens_T1_admin")
+                with c2:
+                    st.markdown("*Supervision complète — Toutes les promotions*")
+            else:
+                pwd = st.text_input("🔑 Code d'accès :", type="password", key="pwd_tab1")
+                if pwd == CODE_ADMIN:
+                    c1, c2 = st.columns(2)
                     with c1:
-                        color = "#ef4444" if nb_abs_matiere >= 5 else "#f59e0b" if nb_abs_matiere >= 3 else "#22c55e"
-                        st.markdown(f"<div style='background:{color}15;border:2px solid {color};border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:{color};'>{nb_abs_matiere}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>🔢 Absences matiere</div></div>", unsafe_allow_html=True)
-                    with c2:
-                        st.markdown(f"<div style='background:#22c55e15;border:2px solid #22c55e;border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:#22c55e;'>{nb_abs_justif}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>✅ justifiees</div></div>", unsafe_allow_html=True)
-                    with c3:
-                        st.markdown(f"<div style='background:#3b82f615;border:2px solid #3b82f6;border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:#3b82f6;'>{nb_abs_global}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>🌍 Total global</div></div>", unsafe_allow_html=True)
-                    with c4:
-                        reste = max(0, 5 - nb_abs_matiere)
-                        color_r = "#ef4444" if reste == 0 else "#f59e0b" if reste <= 2 else "#22c55e"
-                        st.markdown(f"<div style='background:{color_r}15;border:2px solid {color_r};border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:{color_r};'>{reste}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>⏳ Avant exclusion</div></div>", unsafe_allow_html=True)
-                    st.markdown("</div>", unsafe_allow_html=True)
+                        sel_prof = st.selectbox("👤 Sélectionnez l'Enseignant :", [""] + LISTE_PROFS, key="ens_T1")
+                elif pwd != "":
+                    st.error("❌ Code incorrect.")
 
-                    if nb_abs_matiere >= 5:
-                        st.error(f"🚫 **EXCLU de la matiere {sel_mat}** — Seuil de 5 absences atteint.")
-                    elif nb_abs_matiere == 4:
-                        st.warning(f"⚠️ Attention : 4 absences dans {sel_mat}. Une prochaine absence = exclusion.")
+            # ─── TOUS MES SIGNALEMENTS (indépendant de la matière / promotion choisies) ───
+            if is_enseignant_connecte and sel_prof:
+                with st.expander("📚 Tous mes signalements (toutes matières et promotions)", expanded=False):
+                    import unicodedata as _ud2
+                    def _nn2(x):
+                        t = _ud2.normalize("NFKD", str(x or "")).encode("ascii", "ignore").decode()
+                        return " ".join(t.upper().split())
+                    _tous = charger_absences_supabase() if MODE_SUPABASE else list(st.session_state.absences)
+                    _mes = [a for a in _tous if _nn2(a.get("enseignant")) == _nn2(sel_prof)]
+                    if _mes:
+                        _df_mes = pd.DataFrame(_mes)
+                        _cols = [c for c in ["promotion", "matiere", "etud_non_eligible", "date_absence",
+                                             "jour_absence", "horaire_absence", "cause_non_eligibilite", "justifie"]
+                                 if c in _df_mes.columns]
+                        _df_mes = _df_mes[_cols].rename(columns={
+                            "promotion": "Promotion", "matiere": "Matière", "etud_non_eligible": "Étudiant",
+                            "date_absence": "Date", "jour_absence": "Jour", "horaire_absence": "Horaire",
+                            "cause_non_eligibilite": "Motif", "justifie": "Justifiée"})
+                        if "Justifiée" in _df_mes.columns:
+                            _df_mes["Justifiée"] = _df_mes["Justifiée"].apply(lambda v: "Oui" if v is True else "Non")
+                        _df_mes = _df_mes.sort_values(by=[c for c in ["Promotion", "Matière", "Date"] if c in _df_mes.columns])
+                        st.metric("Signalements enregistrés à votre nom", len(_df_mes))
+                        st.dataframe(_df_mes, use_container_width=True, hide_index=True)
+                        import io as _io_mes
+                        from openpyxl.styles import Font as _F, PatternFill as _PF, Alignment as _AL
+                        from openpyxl.utils import get_column_letter as _gcl
+                        _buf_mes = _io_mes.BytesIO()
+                        with pd.ExcelWriter(_buf_mes, engine="openpyxl") as _w_mes:
+                            _df_mes.to_excel(_w_mes, sheet_name="Mes signalements", index=False)
+                            _ws_mes = _w_mes.sheets["Mes signalements"]
+                            for _c in _ws_mes[1]:
+                                _c.fill = _PF(fill_type="solid", fgColor="1F4E78")
+                                _c.font = _F(color="FFFFFF", bold=True)
+                                _c.alignment = _AL(horizontal="center", vertical="center", wrap_text=True)
+                            for _i, _nom in enumerate(_df_mes.columns, start=1):
+                                _larg = max([len(str(_nom))] + [len(str(v)) for v in _df_mes[_nom].head(300)]) + 2
+                                _ws_mes.column_dimensions[_gcl(_i)].width = min(max(_larg, 12), 45)
+                            _ws_mes.freeze_panes = "A2"
+                            _ws_mes.auto_filter.ref = _ws_mes.dimensions
+                        st.download_button("📥 Télécharger (Excel)",
+                                           data=_buf_mes.getvalue(),
+                                           file_name=f"Mes_signalements_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+                                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                           use_container_width=True,
+                                           key="dl_tous_mes_signalements")
                     else:
-                        st.info(f"ℹ️ {nb_abs_matiere} absence(s) dans {sel_mat}. Seuil d'exclusion : 5.")
+                        st.info("Aucun signalement enregistré à votre nom.")
 
-                # ─── BOUTONS D'ACTION ───
-                # ─── SÉLECTION POUR ANNULATION CIBLÉE ───
-                options_annulation = {}
-                sel_abs_a_annuler = ""
-                
-                if etud_non:
+            # SUITE COMMUNE
+            if sel_prof:
+                df_matiere = trouver_matiere_promo(sel_prof, df_edt)
+                if not df_matiere.empty:
+                    # Une option distincte par couple MATIÈRE + PROMOTION.
+                    # Ainsi, une même matière assurée par le même enseignant dans
+                    # plusieurs promotions ne fusionne jamais les listes d'étudiants.
+                    options_matiere_abs = {}
+                    if "Promotion_Mappee" not in df_matiere.columns and "Promotion" in df_matiere.columns:
+                        df_matiere["Promotion_Mappee"] = df_matiere["Promotion"].apply(mapper_promotion)
+
+                    df_etu_comptage_abs = df_etu.copy() if isinstance(df_etu, pd.DataFrame) else pd.DataFrame()
+                    col_promo_etu_abs = next((c for c in df_etu_comptage_abs.columns
+                                              if str(c).strip().casefold() in {"promotion", "promo", "promotions"}), None)
+                    if col_promo_etu_abs:
+                        df_etu_comptage_abs["_Promotion_Mappee_abs"] = df_etu_comptage_abs[col_promo_etu_abs].apply(mapper_promotion)
+
+                    couples_matiere_promo_abs = (
+                        df_matiere[["Enseignements", "Promotion_Mappee"]]
+                        .dropna()
+                        .astype(str)
+                        .drop_duplicates()
+                    ) if "Promotion_Mappee" in df_matiere.columns else pd.DataFrame(columns=["Enseignements", "Promotion_Mappee"])
+                    # Les Cours ne sont pas obligatoires : aucune absence de Cours
+                    # ne peut être signalée ni comptabilisée. Seuls TD et TP sont suivis.
+                    if not couples_matiere_promo_abs.empty:
+                        _type_abs = couples_matiere_promo_abs["Enseignements"].str.strip().str.upper()
+                        couples_matiere_promo_abs = couples_matiere_promo_abs[
+                            _type_abs.str.match(r"^(TD|TP)\s*[-:]", na=False)
+                        ].copy()
+
+                    for _, ligne_couple_abs in couples_matiere_promo_abs.iterrows():
+                        mat_abs_option = str(ligne_couple_abs["Enseignements"]).strip()
+                        promo_abs_option = str(ligne_couple_abs["Promotion_Mappee"]).strip()
+                        if not mat_abs_option or not promo_abs_option:
+                            continue
+                        if col_promo_etu_abs:
+                            df_compte_option_abs = df_etu_comptage_abs[
+                                df_etu_comptage_abs["_Promotion_Mappee_abs"] == promo_abs_option
+                            ]
+                            col_nom_compte_abs = next((c for c in df_compte_option_abs.columns
+                                                       if str(c).strip().casefold() in {"nom_complet", "nom complet", "etudiant", "étudiant"}), None)
+                            nb_abs_option = (int(df_compte_option_abs[col_nom_compte_abs].dropna().astype(str).str.strip().nunique())
+                                             if col_nom_compte_abs else len(df_compte_option_abs))
+                        else:
+                            nb_abs_option = 0
+                        libelle_abs_option = f"{mat_abs_option} — {promo_abs_option} ({nb_abs_option} étudiant(s))"
+                        # Le suffixe protège aussi contre deux intitulés identiques
+                        # dont les promotions auraient des libellés très proches.
+                        options_matiere_abs[libelle_abs_option] = (mat_abs_option, promo_abs_option, nb_abs_option)
+
+                    if options_matiere_abs:
+                        libelles_matiere_abs = ["", *sorted(options_matiere_abs.keys(), key=lambda x: x.casefold())]
+                        with c2:
+                            choix_matiere_promo_abs = st.selectbox(
+                                "📚 Sélectionnez la matière et la promotion :",
+                                libelles_matiere_abs,
+                                key="mat_promo_T1"
+                            )
+                        if choix_matiere_promo_abs:
+                            sel_mat, promo_c, nb_etudiants_promo_option = options_matiere_abs[choix_matiere_promo_abs]
+                            # Charger exclusivement les étudiants de la promotion choisie.
+                            if col_promo_etu_abs:
+                                df_etudiants_tous = df_etu_comptage_abs[
+                                    df_etu_comptage_abs["_Promotion_Mappee_abs"] == promo_c
+                                ].drop(columns=["_Promotion_Mappee_abs"], errors="ignore").copy()
+                                col_nom_unique_abs = next((c for c in df_etudiants_tous.columns
+                                                           if str(c).strip().casefold() in {"nom_complet", "nom complet", "etudiant", "étudiant"}), None)
+                                if col_nom_unique_abs:
+                                    df_etudiants_tous = df_etudiants_tous.drop_duplicates(
+                                        subset=[col_nom_unique_abs], keep="first"
+                                    )
+                            else:
+                                df_etudiants_tous = pd.DataFrame()
+                            if not df_etudiants_tous.empty:
+                                st.success(
+                                    f"🎓 Promotion : **{promo_c}** — **{len(df_etudiants_tous)} étudiant(s)** recensé(s)"
+                                )
+                            else:
+                                st.warning(
+                                    f"⚠️ La promotion **{promo_c}** est présente dans l'EDT, mais aucun étudiant correspondant n'a été trouvé dans le fichier des étudiants."
+                                )
+                    else:
+                        st.warning("⚠️ Aucune matière avec promotion identifiable n'a été trouvée pour cet enseignant.")
+
+            # Filtrage pédagogique : un TD ne concerne que SON groupe (TD-...-G2), un TP que SON sous-groupe (TP-...-SG11).
+            if sel_mat and promo_c:
+                if not df_etudiants_tous.empty:
+                    df_etudiants_promo = df_etudiants_tous.copy()
+                    nb_etudiants_promo = len(df_etudiants_promo)
+                    df_etudiants_selection = df_etudiants_promo.copy()
+                    type_matiere_abs = "AUTRE"
+                    groupe_matiere_abs = None
+                    sous_groupes_matiere_abs = set()
+                    matiere_abs_upper = str(sel_mat).strip().upper()
+
+                    if re.match(r"^\s*TD\s*[-:]", matiere_abs_upper):
+                        type_matiere_abs = "TD"
+                        m_groupe_abs = re.search(r"(?:^|[-_\s(])G\s*[-_ ]?(\d+)\s*\)?\s*$", matiere_abs_upper)
+                        if m_groupe_abs:
+                            groupe_matiere_abs = f"G{int(m_groupe_abs.group(1))}"
+                    elif re.match(r"^\s*TP\s*[-:]", matiere_abs_upper):
+                        type_matiere_abs = "TP"
+                        sous_groupes_matiere_abs = {
+                            f"SG{int(n)}" for n in re.findall(r"SG\s*[-_ ]?(\d+)", matiere_abs_upper)
+                        }
+
+                    def _norm_nom_col_abs(nom):
+                        import unicodedata as _unicodedata_abs  # import local : le module n'est pas global dans cette fonction
+                        s = _unicodedata_abs.normalize("NFKD", str(nom).strip().lower()).encode("ASCII", "ignore").decode("ASCII")
+                        return re.sub(r"[\s_\-./]", "", s)
+
+                    def _trouver_col_abs(df, noms_acceptes):
+                        for c in df.columns:
+                            if _norm_nom_col_abs(c) in noms_acceptes:
+                                return c
+                        return None
+
+                    def _normaliser_code_groupe_abs(valeur, prefixe):
+                        """G2 / Groupe 2 / G02 / 2 -> « G2 » ; SG11 / SG 11 / G2-SG11 / 11 -> « SG11 »."""
+                        if pd.isna(valeur):
+                            return ""
+                        texte = str(valeur).strip().upper()
+                        if not texte or texte in {"NAN", "NONE", "NON DÉFINI", "NON DEFINI", "N/A"}:
+                            return ""
+                        if prefixe == "SG":
+                            trouve = re.search(r"SG\s*[-_ .]?\s*(\d+)", texte) or re.search(r"(\d+)", texte)
+                        else:
+                            trouve = (re.search(r"(?<![A-Z])G(?:ROUPE|RP)?\s*[-_ .]?\s*(\d+)", texte)
+                                      or re.search(r"(\d+)", texte))
+                        return f"{prefixe}{int(trouve.group(1))}" if trouve else ""
+
+                    def _repartition_effectifs_abs(df_source, colonne, prefixe):
+                        """Effectif de chaque groupe (G1, G2…) ou sous-groupe (SG1, SG2…) de la promotion."""
+                        if not colonne or df_source.empty:
+                            return {}
+                        codes = df_source[colonne].map(lambda v: _normaliser_code_groupe_abs(v, prefixe))
+                        comptes = codes[codes != ""].value_counts()
+                        return dict(sorted(comptes.items(), key=lambda kv: int(re.sub(r"\D", "", kv[0]) or 0)))
+
+                    def _est_conge_abs(valeur):
+                        if pd.isna(valeur):
+                            return False
+                        return str(valeur).strip().casefold() in {
+                            "oui", "o", "yes", "y", "true", "vrai", "1", "en conge", "en congé", "conge", "congé",
+                            "conge academique", "congé académique", "en conge academique", "en congé académique",
+                        }
+
+                    # Les étudiants en congé académique ne sont pas pris en compte (liste, effectifs, absence collective).
+                    nb_conge_exclus_abs = 0
+                    col_conge_abs = _trouver_col_abs(df_etudiants_promo, {"congeacademique", "congeacad"})
+                    if col_conge_abs:
+                        masque_conge_abs = df_etudiants_promo[col_conge_abs].map(_est_conge_abs)
+                        nb_conge_exclus_abs = int(masque_conge_abs.sum())
+                        if nb_conge_exclus_abs:
+                            df_etudiants_promo = df_etudiants_promo[~masque_conge_abs].copy()
+                            df_etudiants_selection = df_etudiants_promo.copy()
+                            nb_etudiants_promo = len(df_etudiants_promo)
+
+                    col_groupe_abs = _trouver_col_abs(df_etudiants_promo, {"groupe", "grp", "group"})
+                    col_sous_groupe_abs = _trouver_col_abs(df_etudiants_promo, {"sousgroupe", "sousgrp", "sg", "subgroup"})
+                    filtre_groupe_applique = False
+
+                    if type_matiere_abs == "TD" and groupe_matiere_abs:
+                        if col_groupe_abs:
+                            masque_groupe_abs = df_etudiants_promo[col_groupe_abs].map(
+                                lambda v: _normaliser_code_groupe_abs(v, "G") == groupe_matiere_abs
+                            )
+                            df_etudiants_selection = df_etudiants_promo[masque_groupe_abs].copy()
+                            filtre_groupe_applique = True
+                            st.info(f"👥 Matière TD du groupe **{groupe_matiere_abs}**")
+                        else:
+                            st.error("La colonne Groupe est introuvable dans le fichier des étudiants : impossible de filtrer correctement cette matière TD.")
+                    elif type_matiere_abs == "TP" and sous_groupes_matiere_abs:
+                        if col_sous_groupe_abs:
+                            masque_sg_abs = df_etudiants_promo[col_sous_groupe_abs].map(
+                                lambda v: _normaliser_code_groupe_abs(v, "SG") in sous_groupes_matiere_abs
+                            )
+                            df_etudiants_selection = df_etudiants_promo[masque_sg_abs].copy()
+                            filtre_groupe_applique = True
+                            st.info("🔹 Matière TP — sous-groupe(s) : **" + ", ".join(sorted(sous_groupes_matiere_abs)) + "**")
+                        else:
+                            st.error("La colonne Sous groupe est introuvable dans le fichier des étudiants : impossible de filtrer correctement cette matière TP.")
+
+                    # TD / TP SANS groupe (ou sous-groupe) mentionné dans le nom de la matière :
+                    # il n'y a pas de groupe, toute la promotion est considérée comme un seul groupe.
+                    sans_groupe_abs = (
+                        (type_matiere_abs == "TD" and not groupe_matiere_abs)
+                        or (type_matiere_abs == "TP" and not sous_groupes_matiere_abs)
+                    )
+                    if sans_groupe_abs:
+                        st.info(f"👥 Matière {type_matiere_abs} sans {'groupe' if type_matiere_abs == 'TD' else 'sous-groupe'} "
+                                "précisé dans son nom : toute la promotion est considérée comme un seul groupe.")
+                    if type_matiere_abs in {"TD", "TP"} and not filtre_groupe_applique and not sans_groupe_abs:
+                        # Un groupe est bien indiqué dans le nom de la matière mais le fichier ne permet pas de filtrer.
+                        noms_e = []
+                        st.warning("La sélection des étudiants est bloquée pour éviter de signaler une absence à toute la promotion par erreur "
+                                   "(colonne Groupe / Sous groupe absente du fichier des étudiants).")
+                    else:
+                        noms_e = sorted(df_etudiants_selection["Nom_Complet"].dropna().astype(str).unique().tolist())
+
+                    if type_matiere_abs in {"TD", "TP"}:
+                        est_td_abs = type_matiere_abs == "TD"
+                        codes_cibles_abs = ({groupe_matiere_abs} if (est_td_abs and groupe_matiere_abs)
+                                            else set(sous_groupes_matiere_abs))
+                        repartition_abs = _repartition_effectifs_abs(
+                            df_etudiants_promo,
+                            col_groupe_abs if est_td_abs else col_sous_groupe_abs,
+                            "G" if est_td_abs else "SG",
+                        )
+                        col_metric_promo, col_metric_cible = st.columns(2)
+                        with col_metric_promo:
+                            st.metric("🎓 Effectif total de la promotion", nb_etudiants_promo)
+                        with col_metric_cible:
+                            if codes_cibles_abs:
+                                libelle_effectif = (("👥 Effectif du groupe " if est_td_abs else "🔹 Effectif du sous-groupe ")
+                                                    + ", ".join(sorted(codes_cibles_abs)))
+                            elif sans_groupe_abs:
+                                libelle_effectif = ("👥 Effectif du groupe (promotion entière)" if est_td_abs
+                                                    else "🔹 Effectif du sous-groupe (promotion entière)")
+                            else:
+                                libelle_effectif = ("👥 Effectif du groupe (non détecté)" if est_td_abs
+                                                    else "🔹 Effectif du sous-groupe (non détecté)")
+                            st.metric(libelle_effectif, len(noms_e))
+                        if repartition_abs and not sans_groupe_abs:
+                            titre_repartition = "Répartition par groupe de TD" if est_td_abs else "Répartition par sous-groupe de TP"
+                            morceaux_repartition = [
+                                f"**{code} : {nb} ◀**" if code in codes_cibles_abs else f"{code} : {nb}"
+                                for code, nb in repartition_abs.items()
+                            ]
+                            st.caption(f"📊 {titre_repartition} (promotion entière) — " + " · ".join(morceaux_repartition))
+                        if filtre_groupe_applique:
+                            st.caption(f"La liste de signalement ci-dessous est limitée à {len(noms_e)} étudiant(s) de cette sélection.")
+                    else:
+                        st.info(f"📍 **{len(noms_e)}** étudiants total(es) des promotion(s) concernée(s)")
+                    if nb_conge_exclus_abs:
+                        st.caption(f"🎓 {nb_conge_exclus_abs} étudiant(s) en congé académique non pris en compte dans cette liste.")
+
                     if MODE_SUPABASE:
-                        abs_etudiant_cible = [
-                            a for a in charger_absences_supabase(sel_mat, promo_c)
-                            if a.get("etud_non_eligible") == etud_non
-                        ]
+                        absences_filtrees = charger_absences_supabase(sel_mat, promo_c)
                     else:
-                        abs_etudiant_cible = [
+                        absences_filtrees = [
                             a for a in st.session_state.absences
-                            if a.get("etud_non_eligible") == etud_non
-                            and a.get("matiere") == sel_mat
-                            and a.get("promotion") == promo_c
+                            if a.get("matiere") == sel_mat and a.get("promotion") == promo_c
                         ]
-                    
-                    if abs_etudiant_cible:
-                        for a in abs_etudiant_cible:
-                            label = f"{a.get('date_absence','')} | {a.get('jour_absence','')} {a.get('horaire_absence','')} — {a.get('cause_non_eligibilite','Non justifie')}"
-                            options_annulation[label] = a
-                        
-                        sel_abs_a_annuler = st.selectbox(
-                            "🗑️ Choisir une absence à annuler :",
-                            options=[""] + list(options_annulation.keys()),
-                            key="sel_abs_annuler"
+                    df_db_full = pd.DataFrame(absences_filtrees)
+
+                    # Détection automatique de la colonne Mat. BAC
+                    col_mat_bac = None
+                    for c in df_etudiants_tous.columns:
+                        c_up = str(c).strip().upper().replace(".", "").replace(" ", "").replace("_", "")
+                        if "MAT" in c_up and "BAC" in c_up:
+                            col_mat_bac = c
+                            break
+
+                    st.markdown("#### 📥 Enregistrement d'une absence")
+                    cn1, cn2, cn3 = st.columns(3)
+                    with cn1:
+                        etud_non = st.selectbox(
+                            f"👤 Étudiant — promotion {promo_c} : {nb_etudiants_promo} étudiant(s) au total ; {len(noms_e)} dans cette sélection :",
+                            ["", "👥 ABSENCE COLLECTIVE — tous les étudiants"] + noms_e,
+                            key="ne_et_t1",
+                            help="Pour un TD/TP, l'absence collective concerne uniquement les étudiants du groupe/sous-groupe sélectionné. Pour un cours, elle concerne les étudiants de la promotion."
+                        )
+                        absence_collective = etud_non == "👥 ABSENCE COLLECTIVE — tous les étudiants"
+                        if etud_non and not absence_collective and col_mat_bac:
+                            mat_bac_val = df_etudiants_selection[df_etudiants_selection["Nom_Complet"] == etud_non][col_mat_bac]
+                            if not mat_bac_val.empty:
+                                mat_bac_str = str(mat_bac_val.iloc[0])
+                                st.markdown(f"<div style='background:linear-gradient(90deg,#1E3A8A,#3B82F6);color:white;padding:6px 12px;border-radius:6px;font-size:13px;font-weight:600;text-align:center;margin-top:4px;'>🎓 Mat. BAC : {mat_bac_str}</div>", unsafe_allow_html=True)
+                    with cn2:
+                        status_assid = st.selectbox("📊 Statut :", ["", "Absent"], key="status_t1")
+                    with cn3:
+                        cause_s = st.selectbox("❓ Motif :", CAUSES_ABSENCES, key="cause_t1")
+
+                    c_d1, c_d2, c_d3 = st.columns(3)
+                    with c_d1:
+                        date_abs = st.date_input("📅 Date :", key="date_t1")
+                    with c_d2:
+                        jour_abs = st.selectbox("🗓️ Jour :", JOURS_SEMAINE, key="jour_t1")
+                    with c_d3:
+                        horaire_abs = st.selectbox("🕒 Horaire :", HORAIRES_LIST, key="horaire_t1")
+
+                    if absence_collective:
+                        st.warning(
+                            f"👥 **Absence collective sélectionnée** : l'absence sera enregistrée pour les **{len(noms_e)}** étudiant(s) de la sélection (groupe / sous-groupe pour un TD / TP, promotion pour un cours)."
                         )
 
-                # ─── BOUTONS D'ACTION ───
-                col_btn1, col_btn2, col_btn3 = st.columns(3)
+                    # ─── COMPTEUR NUMÉRIQUE D'ABSENCES ───
+                    if etud_non and not absence_collective and status_assid == "Absent":
+                        if not df_db_full.empty and "etud_non_eligible" in df_db_full.columns:
+                            absences_etu_matiere = df_db_full[df_db_full["etud_non_eligible"] == etud_non]
+                            nb_abs_matiere = len(absences_etu_matiere)
+                            nb_abs_justif = len(absences_etu_matiere[absences_etu_matiere.get("justifie") == True]) if "justifie" in absences_etu_matiere.columns else 0
+                        else:
+                            nb_abs_matiere = 0
+                            nb_abs_justif = 0
+
+                        if MODE_SUPABASE:
+                            abs_global = [a for a in charger_absences_supabase() if a.get("etud_non_eligible") == etud_non]
+                        else:
+                            abs_global = [a for a in st.session_state.absences if a.get("etud_non_eligible") == etud_non]
+                        nb_abs_global = len(abs_global)
+
+                        # Afficheur numérique stylisé
+                        st.markdown("<div style='margin:10px 0;'>", unsafe_allow_html=True)
+                        c1, c2, c3, c4 = st.columns(4)
+                        with c1:
+                            color = "#ef4444" if nb_abs_matiere >= 5 else "#f59e0b" if nb_abs_matiere >= 3 else "#22c55e"
+                            st.markdown(f"<div style='background:{color}15;border:2px solid {color};border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:{color};'>{nb_abs_matiere}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>🔢 Absences matiere</div></div>", unsafe_allow_html=True)
+                        with c2:
+                            st.markdown(f"<div style='background:#22c55e15;border:2px solid #22c55e;border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:#22c55e;'>{nb_abs_justif}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>✅ justifiees</div></div>", unsafe_allow_html=True)
+                        with c3:
+                            st.markdown(f"<div style='background:#3b82f615;border:2px solid #3b82f6;border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:#3b82f6;'>{nb_abs_global}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>🌍 Total global</div></div>", unsafe_allow_html=True)
+                        with c4:
+                            reste = max(0, 5 - nb_abs_matiere)
+                            color_r = "#ef4444" if reste == 0 else "#f59e0b" if reste <= 2 else "#22c55e"
+                            st.markdown(f"<div style='background:{color_r}15;border:2px solid {color_r};border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:{color_r};'>{reste}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>⏳ Avant exclusion</div></div>", unsafe_allow_html=True)
+                        st.markdown("</div>", unsafe_allow_html=True)
+
+                        if nb_abs_matiere >= 5:
+                            st.error(f"🚫 **EXCLU de la matiere {sel_mat}** — Seuil de 5 absences atteint.")
+                        elif nb_abs_matiere == 4:
+                            st.warning(f"⚠️ Attention : 4 absences dans {sel_mat}. Une prochaine absence = exclusion.")
+                        else:
+                            st.info(f"ℹ️ {nb_abs_matiere} absence(s) dans {sel_mat}. Seuil d'exclusion : 5.")
+
+                    # ─── BOUTONS D'ACTION ───
+                    # ─── SÉLECTION POUR ANNULATION CIBLÉE ───
+                    options_annulation = {}
+                    sel_abs_a_annuler = ""
                 
-                with col_btn1:
-                    if st.button("💾 ENREGISTRER L'ABSENCE", use_container_width=True, type="primary", disabled=preview_teacher is not None):
-                        if absence_collective:
-                            if status_assid != "Absent":
-                                st.warning("⚠️ L'enregistrement collectif nécessite le statut 'Absent'.")
-                            else:
-                                enregistrees_collectif = 0
-                                deja_presentes_collectif = 0
-                                erreurs_collectif = []
+                    if etud_non:
+                        if MODE_SUPABASE:
+                            abs_etudiant_cible = [
+                                a for a in charger_absences_supabase(sel_mat, promo_c)
+                                if a.get("etud_non_eligible") == etud_non
+                            ]
+                        else:
+                            abs_etudiant_cible = [
+                                a for a in st.session_state.absences
+                                if a.get("etud_non_eligible") == etud_non
+                                and a.get("matiere") == sel_mat
+                                and a.get("promotion") == promo_c
+                            ]
+                    
+                        if abs_etudiant_cible:
+                            for a in abs_etudiant_cible:
+                                label = f"{a.get('date_absence','')} | {a.get('jour_absence','')} {a.get('horaire_absence','')} — {a.get('cause_non_eligibilite','Non justifie')}"
+                                options_annulation[label] = a
+                        
+                            sel_abs_a_annuler = st.selectbox(
+                                "🗑️ Choisir une absence à annuler :",
+                                options=[""] + list(options_annulation.keys()),
+                                key="sel_abs_annuler"
+                            )
 
-                                for nom_collectif in noms_e:
-                                    existe_collectif = False
+                    # ─── BOUTONS D'ACTION ───
+                    col_btn1, col_btn2, col_btn3 = st.columns(3)
+                
+                    with col_btn1:
+                        if st.button("💾 ENREGISTRER L'ABSENCE", use_container_width=True, type="primary", disabled=preview_teacher is not None):
+                            if absence_collective:
+                                if status_assid != "Absent":
+                                    st.warning("⚠️ L'enregistrement collectif nécessite le statut 'Absent'.")
+                                else:
+                                    enregistrees_collectif = 0
+                                    deja_presentes_collectif = 0
+                                    erreurs_collectif = []
 
-                                    if MODE_SUPABASE:
-                                        try:
-                                            resultat_collectif = supabase.table(
-                                                "suivi_assiduite_2026"
-                                            ).select("id").eq(
-                                                "etud_non_eligible",
-                                                nom_collectif
-                                            ).eq(
-                                                "matiere",
-                                                sel_mat
-                                            ).eq(
-                                                "jour_absence",
-                                                jour_abs
-                                            ).eq(
-                                                "horaire_absence",
-                                                horaire_abs
-                                            ).eq(
-                                                "date_absence",
-                                                str(date_abs)
-                                            ).execute()
+                                    for nom_collectif in noms_e:
+                                        existe_collectif = False
 
-                                            existe_collectif = bool(
-                                                resultat_collectif.data
+                                        if MODE_SUPABASE:
+                                            try:
+                                                resultat_collectif = supabase.table(
+                                                    "suivi_assiduite_2026"
+                                                ).select("id").eq(
+                                                    "etud_non_eligible",
+                                                    nom_collectif
+                                                ).eq(
+                                                    "matiere",
+                                                    sel_mat
+                                                ).eq(
+                                                    "jour_absence",
+                                                    jour_abs
+                                                ).eq(
+                                                    "horaire_absence",
+                                                    horaire_abs
+                                                ).eq(
+                                                    "date_absence",
+                                                    str(date_abs)
+                                                ).execute()
+
+                                                existe_collectif = bool(
+                                                    resultat_collectif.data
+                                                )
+                                            except Exception as erreur_verif_collectif:
+                                                erreurs_collectif.append(
+                                                    f"{nom_collectif} : vérification impossible ({erreur_verif_collectif})"
+                                                )
+                                                continue
+                                        else:
+                                            existe_collectif = any(
+                                                absence.get("etud_non_eligible") == nom_collectif
+                                                and absence.get("matiere") == sel_mat
+                                                and absence.get("jour_absence") == jour_abs
+                                                and absence.get("horaire_absence") == horaire_abs
+                                                and absence.get("date_absence") == str(date_abs)
+                                                for absence in st.session_state.absences
                                             )
-                                        except Exception as erreur_verif_collectif:
-                                            erreurs_collectif.append(
-                                                f"{nom_collectif} : vérification impossible ({erreur_verif_collectif})"
-                                            )
+
+                                        if existe_collectif:
+                                            deja_presentes_collectif += 1
                                             continue
-                                    else:
-                                        existe_collectif = any(
-                                            absence.get("etud_non_eligible") == nom_collectif
-                                            and absence.get("matiere") == sel_mat
-                                            and absence.get("jour_absence") == jour_abs
-                                            and absence.get("horaire_absence") == horaire_abs
-                                            and absence.get("date_absence") == str(date_abs)
-                                            for absence in st.session_state.absences
+
+                                        payload_collectif = {
+                                            "enseignant": sel_prof,
+                                            "matiere": sel_mat,
+                                            "promotion": promo_c,
+                                            "etud_non_eligible": nom_collectif,
+                                            "cause_non_eligibilite": (
+                                                cause_s if cause_s else "Absence collective"
+                                            ),
+                                            "date_absence": str(date_abs),
+                                            "jour_absence": jour_abs,
+                                            "horaire_absence": horaire_abs,
+                                            "date_saisie": datetime.now().strftime(
+                                                "%d/%m/%Y %H:%M"
+                                            ),
+                                            "justifie": False,
+                                            "absence_collective": True
+                                        }
+
+                                        try:
+                                            if MODE_SUPABASE:
+                                                succes_collectif = enregistrer_absence_supabase(
+                                                    payload_collectif
+                                                )
+                                            else:
+                                                payload_collectif["id"] = (
+                                                    len(st.session_state.absences) + 1
+                                                )
+                                                st.session_state.absences.append(
+                                                    payload_collectif
+                                                )
+                                                succes_collectif = True
+
+                                            if succes_collectif:
+                                                enregistrees_collectif += 1
+                                            else:
+                                                erreurs_collectif.append(
+                                                    f"{nom_collectif} : échec d'enregistrement"
+                                                )
+                                        except Exception as erreur_collectif:
+                                            erreurs_collectif.append(
+                                                f"{nom_collectif} : {erreur_collectif}"
+                                            )
+
+                                    if enregistrees_collectif:
+                                        st.success(
+                                            f"✅ Absence collective enregistrée pour "
+                                            f"**{enregistrees_collectif}** étudiant(s) — "
+                                            f"{sel_mat}, {jour_abs} {horaire_abs}."
                                         )
 
-                                    if existe_collectif:
-                                        deja_presentes_collectif += 1
-                                        continue
+                                    if deja_presentes_collectif:
+                                        st.info(
+                                            f"ℹ️ **{deja_presentes_collectif}** absence(s) "
+                                            f"étaient déjà enregistrées et n'ont pas été dupliquées."
+                                        )
 
-                                    payload_collectif = {
+                                    if erreurs_collectif:
+                                        st.warning(
+                                            f"⚠️ {len(erreurs_collectif)} erreur(s) pendant "
+                                            f"l'enregistrement collectif."
+                                        )
+                                        st.dataframe(
+                                            pd.DataFrame(
+                                                {"Détail des erreurs": erreurs_collectif}
+                                            ),
+                                            use_container_width=True,
+                                            hide_index=True
+                                        )
+
+                                    if enregistrees_collectif:
+                                        time.sleep(0.5)
+                                        st.rerun()
+
+                            elif not etud_non:
+                                st.error("❌ Veuillez sélectionner un étudiant.")
+                            elif status_assid != "Absent":
+                                st.warning("⚠️ L'enregistrement nécessite le statut 'Absent'.")
+                            else:
+                                # ═══ VÉRIFICATION ANTI-DOUBLON ═══
+                                absence_existante = False
+                                if MODE_SUPABASE:
+                                    try:
+                                        res = supabase.table("suivi_assiduite_2026").select("*")                                        .eq("etud_non_eligible", etud_non)                                        .eq("matiere", sel_mat)                                        .eq("jour_absence", jour_abs)                                        .eq("horaire_absence", horaire_abs)                                        .eq("date_absence", str(date_abs)).execute()
+                                        if res.data:
+                                            absence_existante = True
+                                    except Exception:
+                                        pass
+                                else:
+                                    for a in st.session_state.absences:
+                                        if (a.get("etud_non_eligible") == etud_non and
+                                            a.get("matiere") == sel_mat and
+                                            a.get("jour_absence") == jour_abs and
+                                            a.get("horaire_absence") == horaire_abs and
+                                            a.get("date_absence") == str(date_abs)):
+                                            absence_existante = True
+                                            break
+
+                                if absence_existante:
+                                    st.error(f"❌ L'absence de **{etud_non}** pour **{sel_mat}** ({jour_abs} — {horaire_abs}, {date_abs}) est déjà enregistrée. Vous ne pouvez pas signaler deux fois la même séance.")
+                                else:
+                                    payload = {
                                         "enseignant": sel_prof,
                                         "matiere": sel_mat,
                                         "promotion": promo_c,
-                                        "etud_non_eligible": nom_collectif,
-                                        "cause_non_eligibilite": (
-                                            cause_s if cause_s else "Absence collective"
-                                        ),
+                                        "etud_non_eligible": etud_non,
+                                        "cause_non_eligibilite": cause_s if cause_s else "Non justifie",
                                         "date_absence": str(date_abs),
                                         "jour_absence": jour_abs,
                                         "horaire_absence": horaire_abs,
-                                        "date_saisie": datetime.now().strftime(
-                                            "%d/%m/%Y %H:%M"
-                                        ),
-                                        "justifie": False,
-                                        "absence_collective": True
+                                        "date_saisie": datetime.now().strftime("%d/%m/%Y %H:%M"),
+                                        "justifie": False
                                     }
-
-                                    try:
-                                        if MODE_SUPABASE:
-                                            succes_collectif = enregistrer_absence_supabase(
-                                                payload_collectif
+                                    if MODE_SUPABASE:
+                                        if enregistrer_absence_supabase(payload):
+                                            st.success(
+                                                f"✅ Absence enregistrée pour {etud_non}. "
+                                                "Elle est disponible dans les espaces Enseignant, Étudiant et Administrateur. "
+                                                "Aucun e-mail n'a été envoyé."
                                             )
-                                        else:
-                                            payload_collectif["id"] = (
-                                                len(st.session_state.absences) + 1
-                                            )
-                                            st.session_state.absences.append(
-                                                payload_collectif
-                                            )
-                                            succes_collectif = True
-
-                                        if succes_collectif:
-                                            enregistrees_collectif += 1
-                                        else:
-                                            erreurs_collectif.append(
-                                                f"{nom_collectif} : échec d'enregistrement"
-                                            )
-                                    except Exception as erreur_collectif:
-                                        erreurs_collectif.append(
-                                            f"{nom_collectif} : {erreur_collectif}"
-                                        )
-
-                                if enregistrees_collectif:
-                                    st.success(
-                                        f"✅ Absence collective enregistrée pour "
-                                        f"**{enregistrees_collectif}** étudiant(s) — "
-                                        f"{sel_mat}, {jour_abs} {horaire_abs}."
-                                    )
-
-                                if deja_presentes_collectif:
-                                    st.info(
-                                        f"ℹ️ **{deja_presentes_collectif}** absence(s) "
-                                        f"étaient déjà enregistrées et n'ont pas été dupliquées."
-                                    )
-
-                                if erreurs_collectif:
-                                    st.warning(
-                                        f"⚠️ {len(erreurs_collectif)} erreur(s) pendant "
-                                        f"l'enregistrement collectif."
-                                    )
-                                    st.dataframe(
-                                        pd.DataFrame(
-                                            {"Détail des erreurs": erreurs_collectif}
-                                        ),
-                                        use_container_width=True,
-                                        hide_index=True
-                                    )
-
-                                if enregistrees_collectif:
-                                    time.sleep(0.5)
-                                    st.rerun()
-
-                        elif not etud_non:
-                            st.error("❌ Veuillez sélectionner un étudiant.")
-                        elif status_assid != "Absent":
-                            st.warning("⚠️ L'enregistrement nécessite le statut 'Absent'.")
-                        else:
-                            # ═══ VÉRIFICATION ANTI-DOUBLON ═══
-                            absence_existante = False
-                            if MODE_SUPABASE:
-                                try:
-                                    res = supabase.table("suivi_assiduite_2026").select("*")                                        .eq("etud_non_eligible", etud_non)                                        .eq("matiere", sel_mat)                                        .eq("jour_absence", jour_abs)                                        .eq("horaire_absence", horaire_abs)                                        .eq("date_absence", str(date_abs)).execute()
-                                    if res.data:
-                                        absence_existante = True
-                                except Exception:
-                                    pass
-                            else:
-                                for a in st.session_state.absences:
-                                    if (a.get("etud_non_eligible") == etud_non and
-                                        a.get("matiere") == sel_mat and
-                                        a.get("jour_absence") == jour_abs and
-                                        a.get("horaire_absence") == horaire_abs and
-                                        a.get("date_absence") == str(date_abs)):
-                                        absence_existante = True
-                                        break
-
-                            if absence_existante:
-                                st.error(f"❌ L'absence de **{etud_non}** pour **{sel_mat}** ({jour_abs} — {horaire_abs}, {date_abs}) est déjà enregistrée. Vous ne pouvez pas signaler deux fois la même séance.")
-                            else:
-                                payload = {
-                                    "enseignant": sel_prof,
-                                    "matiere": sel_mat,
-                                    "promotion": promo_c,
-                                    "etud_non_eligible": etud_non,
-                                    "cause_non_eligibilite": cause_s if cause_s else "Non justifie",
-                                    "date_absence": str(date_abs),
-                                    "jour_absence": jour_abs,
-                                    "horaire_absence": horaire_abs,
-                                    "date_saisie": datetime.now().strftime("%d/%m/%Y %H:%M"),
-                                    "justifie": False
-                                }
-                                if MODE_SUPABASE:
-                                    if enregistrer_absence_supabase(payload):
+                                            time.sleep(0.5)
+                                            st.rerun()
+                                    else:
+                                        payload["id"] = len(st.session_state.absences) + 1
+                                        st.session_state.absences.append(payload)
                                         st.success(
-                                            f"✅ Absence enregistrée pour {etud_non}. "
-                                            "Elle est disponible dans les espaces Enseignant, Étudiant et Administrateur. "
+                                            f"✅ Absence enregistrée (mode local) pour {etud_non}. "
                                             "Aucun e-mail n'a été envoyé."
                                         )
                                         time.sleep(0.5)
                                         st.rerun()
-                                else:
-                                    payload["id"] = len(st.session_state.absences) + 1
-                                    st.session_state.absences.append(payload)
-                                    st.success(
-                                        f"✅ Absence enregistrée (mode local) pour {etud_non}. "
-                                        "Aucun e-mail n'a été envoyé."
-                                    )
+
+                    with col_btn2:
+                        if etud_non and st.button("🔄 ANNULER LA DERNIERE ABSENCE", use_container_width=True, disabled=preview_teacher is not None):
+                            if MODE_SUPABASE:
+                                if supprimer_derniere_absence_supabase(etud_non, sel_mat, promo_c):
+                                    st.success(f"✅ Dernière absence annulée pour {etud_non} dans {sel_mat} ! L'exclusion est levée si applicable.")
                                     time.sleep(0.5)
                                     st.rerun()
-
-                with col_btn2:
-                    if etud_non and st.button("🔄 ANNULER LA DERNIERE ABSENCE", use_container_width=True, disabled=preview_teacher is not None):
-                        if MODE_SUPABASE:
-                            if supprimer_derniere_absence_supabase(etud_non, sel_mat, promo_c):
-                                st.success(f"✅ Dernière absence annulée pour {etud_non} dans {sel_mat} ! L'exclusion est levée si applicable.")
-                                time.sleep(0.5)
-                                st.rerun()
-                            else:
-                                st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
-                        else:
-                            if supprimer_derniere_absence_locale(etud_non, sel_mat, promo_c):
-                                st.success(f"✅ Dernière absence annulée (mode local) pour {etud_non} ! L'exclusion est levée si applicable.")
-                                time.sleep(0.5)
-                                st.rerun()
-                            else:
-                                st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
-
-                with col_btn3:
-                    if sel_abs_a_annuler and st.button("❌ ANNULER L'ABSENCE CHOISIE", use_container_width=True, disabled=preview_teacher is not None):
-                        abs_cible = options_annulation[sel_abs_a_annuler]
-                        if MODE_SUPABASE:
-                            try:
-                                supabase.table("suivi_assiduite_2026").delete().eq("id", abs_cible["id"]).execute()
-                                st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée pour {etud_non} !")
-                                time.sleep(0.5)
-                                st.rerun()
-                            except Exception as e:
-                                st.error(f"❌ Erreur lors de la suppression : {e}")
-                        else:
-                            try:
-                                st.session_state.absences.remove(abs_cible)
-                                st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée (mode local) pour {etud_non} !")
-                                time.sleep(0.5)
-                                st.rerun()
-                            except Exception as e:
-                                st.error(f"❌ Erreur lors de la suppression : {e}")
-                # LISTE GLOBALE DES ABSENCES
-                st.divider()
-                st.subheader("📋 Liste globale des absences")
-
-                if not df_db_full.empty and "etud_non_eligible" in df_db_full.columns:
-                    if "justifie" not in df_db_full.columns:
-                        df_db_full["justifie"] = False
-                    df_db_full["justifie"] = df_db_full["justifie"].fillna(False)
-                    df_liste = df_db_full.copy()
-                    df_liste["Statut justificatif"] = df_liste["justifie"].apply(lambda x: "✅ justifiee" if x else "❌ Non justifiee")
-                    df_count_mat = df_liste.groupby(["etud_non_eligible", "matiere"]).size().reset_index(name="Abs matiere")
-                    df_liste = df_liste.merge(df_count_mat, on=["etud_non_eligible", "matiere"], how="left")
-                    df_liste["Statut exclusion"] = df_liste["Abs matiere"].apply(lambda x: "🚫 EXCLU" if x >= 5 else "eligible")
-
-                    affichage_cols = {
-                        "enseignant": "Chargé de cours",
-                        "matiere": "matiere",
-                        "promotion": "Promotion",
-                        "etud_non_eligible": "Étudiant",
-                        "jour_absence": "Jour",
-                        "date_absence": "Date",
-                        "horaire_absence": "Horaire",
-                        "cause_non_eligibilite": "Motif",
-                        "Statut justificatif": "Justification",
-                        "Abs matiere": "🔢 Nb (cette matiere)",
-                        "Statut exclusion": "Statut"
-                    }
-                    df_aff = df_liste[list(affichage_cols.keys())].rename(columns=affichage_cols)
-                    df_aff = df_aff.sort_values(by=["Étudiant", "Date"], ascending=[True, False])
-                    st.dataframe(df_aff, use_container_width=True, hide_index=True)
-
-                    # ─── EFFACEMENT AVEC CONFIRMATION CONDITIONNELLE ───
-                    if is_admin_edt and st.button("🗑️ Effacer TOUT l'historique des absences", type="primary", key="btn_reset_all_abs", disabled=preview_teacher is not None):
-                        st.session_state.confirm_reset_abs = True
-
-                    if is_admin_edt and st.session_state.get("confirm_reset_abs", False):
-                        st.error("⚠️ Cette action est IRRÉVERSIBLE ! Toutes les absences seront définitivement supprimées.")
-                        c_yes, c_no = st.columns(2)
-                        with c_yes:
-                            if st.button("✅ Oui, effacer tout", type="primary", use_container_width=True, key="confirm_yes_abs", disabled=preview_teacher is not None):
-                                if MODE_SUPABASE:
-                                    try:
-                                        supabase.table("suivi_assiduite_2026").delete().neq("id", -1).execute()
-                                        st.success("✅ Historique Supabase effacé !")
-                                    except Exception as e:
-                                        st.error(f"Erreur : {e}")
                                 else:
-                                    st.session_state.absences = []
-                                    st.success("✅ Historique local effacé !")
-                                st.session_state.confirm_reset_abs = False
-                                time.sleep(0.5)
-                                st.rerun()
-                        with c_no:
-                            if st.button("❌ Non, annuler", use_container_width=True, key="confirm_no_abs", disabled=preview_teacher is not None):
-                                st.session_state.confirm_reset_abs = False
-                                st.info("Action annulée.")
-                                time.sleep(0.5)
-                                st.rerun()
-                else:
-                    st.info("ℹ️ Aucune absence enregistrée dans l'historique global.")
+                                    st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
+                            else:
+                                if supprimer_derniere_absence_locale(etud_non, sel_mat, promo_c):
+                                    st.success(f"✅ Dernière absence annulée (mode local) pour {etud_non} ! L'exclusion est levée si applicable.")
+                                    time.sleep(0.5)
+                                    st.rerun()
+                                else:
+                                    st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
 
-                # RAPPORT OFFICIEL EXCEL
-                # ─── SUIVI DES ABSENCES SIGNALÉES PAR L'ENSEIGNANT ───
-                if is_enseignant_connecte and sel_mat and promo_c:
+                    with col_btn3:
+                        if sel_abs_a_annuler and st.button("❌ ANNULER L'ABSENCE CHOISIE", use_container_width=True, disabled=preview_teacher is not None):
+                            abs_cible = options_annulation[sel_abs_a_annuler]
+                            if MODE_SUPABASE:
+                                try:
+                                    supabase.table("suivi_assiduite_2026").delete().eq("id", abs_cible["id"]).execute()
+                                    st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée pour {etud_non} !")
+                                    time.sleep(0.5)
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"❌ Erreur lors de la suppression : {e}")
+                            else:
+                                try:
+                                    st.session_state.absences.remove(abs_cible)
+                                    st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée (mode local) pour {etud_non} !")
+                                    time.sleep(0.5)
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"❌ Erreur lors de la suppression : {e}")
+                    # LISTE GLOBALE DES ABSENCES
                     st.divider()
-                    col_titre, col_deco = st.columns([4, 1])
-                    with col_titre:
-                        st.subheader("👁️ Suivi des absences que j'ai signalées")
-                    with col_deco:
-                        if preview_teacher is not None:
-                            st.caption("Aperçu en lecture seule")
-                        elif st.button("🚪 Déconnexion", use_container_width=True, type="primary", key="deco_suivi_ens"):
-                            st.session_state["user_data"] = None
-                            st.rerun()
+                    st.subheader("📋 Liste globale des absences")
 
-                    # Récupération des absences de cet enseignant pour cette matiere
-                    if MODE_SUPABASE:
-                        abs_ens = charger_absences_supabase(sel_mat, promo_c)
-                        abs_ens = [a for a in abs_ens if a.get("enseignant") == sel_prof]
+                    if not df_db_full.empty and "etud_non_eligible" in df_db_full.columns:
+                        if "justifie" not in df_db_full.columns:
+                            df_db_full["justifie"] = False
+                        df_db_full["justifie"] = df_db_full["justifie"].fillna(False)
+                        df_liste = df_db_full.copy()
+                        df_liste["Statut justificatif"] = df_liste["justifie"].apply(lambda x: "✅ justifiee" if x else "❌ Non justifiee")
+                        df_count_mat = df_liste.groupby(["etud_non_eligible", "matiere"]).size().reset_index(name="Abs matiere")
+                        df_liste = df_liste.merge(df_count_mat, on=["etud_non_eligible", "matiere"], how="left")
+                        df_liste["Statut exclusion"] = df_liste["Abs matiere"].apply(lambda x: "🚫 EXCLU" if x >= 5 else "eligible")
+
+                        affichage_cols = {
+                            "enseignant": "Chargé de cours",
+                            "matiere": "matiere",
+                            "promotion": "Promotion",
+                            "etud_non_eligible": "Étudiant",
+                            "jour_absence": "Jour",
+                            "date_absence": "Date",
+                            "horaire_absence": "Horaire",
+                            "cause_non_eligibilite": "Motif",
+                            "Statut justificatif": "Justification",
+                            "Abs matiere": "🔢 Nb (cette matiere)",
+                            "Statut exclusion": "Statut"
+                        }
+                        df_aff = df_liste[list(affichage_cols.keys())].rename(columns=affichage_cols)
+                        df_aff = df_aff.sort_values(by=["Étudiant", "Date"], ascending=[True, False])
+                        st.dataframe(df_aff, use_container_width=True, hide_index=True)
+
+                        # ─── EFFACEMENT AVEC CONFIRMATION CONDITIONNELLE ───
+                        if is_admin_edt and st.button("🗑️ Effacer TOUT l'historique des absences", type="primary", key="btn_reset_all_abs", disabled=preview_teacher is not None):
+                            st.session_state.confirm_reset_abs = True
+
+                        if is_admin_edt and st.session_state.get("confirm_reset_abs", False):
+                            st.error("⚠️ Cette action est IRRÉVERSIBLE ! Toutes les absences seront définitivement supprimées.")
+                            c_yes, c_no = st.columns(2)
+                            with c_yes:
+                                if st.button("✅ Oui, effacer tout", type="primary", use_container_width=True, key="confirm_yes_abs", disabled=preview_teacher is not None):
+                                    if MODE_SUPABASE:
+                                        try:
+                                            supabase.table("suivi_assiduite_2026").delete().neq("id", -1).execute()
+                                            st.success("✅ Historique Supabase effacé !")
+                                        except Exception as e:
+                                            st.error(f"Erreur : {e}")
+                                    else:
+                                        st.session_state.absences = []
+                                        st.success("✅ Historique local effacé !")
+                                    st.session_state.confirm_reset_abs = False
+                                    time.sleep(0.5)
+                                    st.rerun()
+                            with c_no:
+                                if st.button("❌ Non, annuler", use_container_width=True, key="confirm_no_abs", disabled=preview_teacher is not None):
+                                    st.session_state.confirm_reset_abs = False
+                                    st.info("Action annulée.")
+                                    time.sleep(0.5)
+                                    st.rerun()
                     else:
-                        abs_ens = [a for a in st.session_state.absences 
-                                   if a.get("enseignant") == sel_prof 
-                                   and a.get("matiere") == sel_mat 
-                                   and a.get("promotion") == promo_c]
+                        st.info("ℹ️ Aucune absence enregistrée dans l'historique global.")
 
-                    if abs_ens:
-                        # Récupérer Mat. BAC depuis df_etu
-                        col_mat_bac = None
-                        for c in df_etu.columns:
-                            c_up = str(c).strip().upper().replace(".", "").replace(" ", "").replace("_", "")
-                            if "MAT" in c_up and "BAC" in c_up:
-                                col_mat_bac = c
-                                break
+                    # RAPPORT OFFICIEL EXCEL
+                    # ─── SUIVI DES ABSENCES SIGNALÉES PAR L'ENSEIGNANT ───
+                    if is_enseignant_connecte and sel_mat and promo_c:
+                        st.divider()
+                        col_titre, col_deco = st.columns([4, 1])
+                        with col_titre:
+                            st.subheader("👁️ Suivi des absences que j'ai signalées")
+                        with col_deco:
+                            if preview_teacher is not None:
+                                st.caption("Aperçu en lecture seule")
+                            elif st.button("🚪 Déconnexion", use_container_width=True, type="primary", key="deco_suivi_ens"):
+                                st.session_state["user_data"] = None
+                                st.rerun()
 
-                        # Préparer le DataFrame d'affichage par ABSENCE INDIVIDUELLE
-                        data_suivi = []
-                        for a in sorted(abs_ens, key=lambda x: (x.get("etud_non_eligible",""), x.get("date_absence",""))):
-                            nom_e = a.get("etud_non_eligible", "")
-                            d_abs = a.get("date_absence", "")
-                            j_abs = a.get("jour_absence", "")
-                            h_abs = a.get("horaire_absence", "")
-                            is_justif = a.get("justifie", False)
-
-                            # Recherche de la requête liée à CETTE séance spécifique
-                            req = trouver_derniere_requete(nom_e, sel_mat, d_abs, j_abs, h_abs)
-
-                            if req:
-                                statut_req = req.get("statut", "—")
-                                motif_req = req.get("motif", "—")
-                            else:
-                                statut_req = "Aucune demande"
-                                motif_req = "—"
-
-                            # Mat. BAC
-                            mat_bac = ""
-                            match_etu = df_etu[df_etu["Nom_Complet"].astype(str).str.strip().str.upper() == str(nom_e).strip().upper()]
-                            if not match_etu.empty and col_mat_bac:
-                                mat_bac = str(match_etu.iloc[0].get(col_mat_bac, "")).strip()
-
-                            data_suivi.append({
-                                "Étudiant": nom_e,
-                                "Mat. BAC": mat_bac,
-                                "Date absence": d_abs,
-                                "Jour": j_abs,
-                                "Horaire": h_abs,
-                                "Motif initial": a.get("cause_non_eligibilite", ""),
-                                "justifiee": "✅ Oui" if is_justif else "❌ Non",
-                                "Statut justificatif": statut_req,
-                                "Motif déposé": motif_req
-                            })
-
-                        df_suivi = pd.DataFrame(data_suivi)
-                        st.dataframe(df_suivi, use_container_width=True, hide_index=True)
-
-                        # ─── EXPORT EXCEL DU SUIVI ───
-                        buf_suivi = io.BytesIO()
-                        with pd.ExcelWriter(buf_suivi, engine='xlsxwriter') as writer:
-                            df_suivi.to_excel(writer, index=False, sheet_name='Suivi_Absences')
-                            wb = writer.book
-                            ws = writer.sheets['Suivi_Absences']
-                            header_fmt = wb.add_format({
-                                'bold': True, 'bg_color': '#1E3A8A', 'font_color': 'white',
-                                'border': 1, 'align': 'center', 'valign': 'vcenter'
-                            })
-                            for col_num, val in enumerate(df_suivi.columns.values):
-                                ws.write(0, col_num, val, header_fmt)
-                            ws.set_column(0, 0, 28)
-                            ws.set_column(1, 1, 14)
-                            ws.set_column(2, 4, 16)
-                            ws.set_column(5, 8, 20)
-                            ws.freeze_panes(1, 0)
-
-                        st.download_button(
-                            label="📊 Télécharger le suivi (Excel)",
-                            data=buf_suivi.getvalue(),
-                            file_name=f"Suivi_Absences_{sel_mat.replace(' ', '_')}_{promo_c}.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True,
-                            key=f"dl_suivi_{sel_mat}_{promo_c}"
-                        )
-
-                        # Récapitulatif par étudiant (compteurs agrégés)
-                        st.markdown("#### 📊 Récapitulatif par étudiant")
-                        recap = {}
-                        for row in data_suivi:
-                            nom = row["Étudiant"]
-                            if nom not in recap:
-                                recap[nom] = {"Mat. BAC": row["Mat. BAC"], "Total": 0, "justifiees": 0, "En attente": 0, "Rejetées": 0}
-                            recap[nom]["Total"] += 1
-                            if row["justifiee"] == "✅ Oui":
-                                recap[nom]["justifiees"] += 1
-                            elif "Favorable" in row["Statut justificatif"]:
-                                recap[nom]["justifiees"] += 1
-                            elif "Defavorable" in row["Statut justificatif"]:
-                                recap[nom]["Rejetées"] += 1
-                            elif "En attente" in row["Statut justificatif"]:
-                                recap[nom]["En attente"] += 1
-
-                        df_recap = pd.DataFrame([
-                            {"Étudiant": k, "Mat. BAC": v["Mat. BAC"], "Total absences": v["Total"], 
-                             "justifiees": v["justifiees"], "En attente": v["En attente"], "Rejetées": v["Rejetées"]}
-                            for k, v in sorted(recap.items())
-                        ])
-                        st.dataframe(df_recap, use_container_width=True, hide_index=True)
-                    else:
-                        st.info("Vous n'avez signalé aucune absence pour cette matiere et cette promotion.")
-
-                st.divider()
-                st.subheader("📥 Rapport officiel Excel — Liste d'Éligibilité")
-
-                toutes_promos = sorted(df_etu["Promotion"].dropna().unique().tolist())
-                promo_rapport = st.selectbox(
-                    "🎓 Sélectionner la promotion pour le rapport :",
-                    options=toutes_promos,
-                    index=toutes_promos.index(promo_c) if promo_c in toutes_promos else 0,
-                    key="promo_rapport_select"
-                )
-
-                df_p_rapport = df_etu[df_etu["Promotion"].astype(str).str.strip().str.upper() == promo_rapport.upper()].copy()
-
-                if not df_p_rapport.empty:
-                    try:
+                        # Récupération des absences de cet enseignant pour cette matiere
                         if MODE_SUPABASE:
-                            absences_cours = charger_absences_supabase(sel_mat, promo_rapport)
+                            abs_ens = charger_absences_supabase(sel_mat, promo_c)
+                            abs_ens = [a for a in abs_ens if a.get("enseignant") == sel_prof]
                         else:
-                            absences_cours = [
-                                a for a in st.session_state.absences
-                                if a.get("matiere") == sel_mat and a.get("promotion") == promo_rapport
-                            ]
-                        df_abs_cours = pd.DataFrame(absences_cours)
+                            abs_ens = [a for a in st.session_state.absences 
+                                       if a.get("enseignant") == sel_prof 
+                                       and a.get("matiere") == sel_mat 
+                                       and a.get("promotion") == promo_c]
 
-                        absents_noms = []
-                        absents_details = {}
-                        if not df_abs_cours.empty and "etud_non_eligible" in df_abs_cours.columns:
-                            for _, row in df_abs_cours.iterrows():
-                                nom = row["etud_non_eligible"]
-                                absents_noms.append(nom)
-                                absents_details[nom] = {
-                                    "motif": row.get("cause_non_eligibilite", "Non justifie"),
-                                    "date": row.get("date_absence", ""),
-                                    "jour": row.get("jour_absence", ""),
-                                    "horaire": row.get("horaire_absence", "")
-                                }
+                        if abs_ens:
+                            # Récupérer Mat. BAC depuis df_etu
+                            col_mat_bac = None
+                            for c in df_etu.columns:
+                                c_up = str(c).strip().upper().replace(".", "").replace(" ", "").replace("_", "")
+                                if "MAT" in c_up and "BAC" in c_up:
+                                    col_mat_bac = c
+                                    break
 
-                        df_liste_finale = df_p_rapport.copy()
-                        df_liste_finale["Statut"] = df_liste_finale["Nom_Complet"].apply(
-                            lambda x: "❌ Non eligible (Absent)" if x in absents_noms else "✅ eligible"
-                        )
-                        df_liste_finale["Motif du retrait"] = df_liste_finale["Nom_Complet"].map(
-                            lambda x: absents_details.get(x, {}).get("motif", "")
-                        )
-                        df_liste_finale["Date Absence"] = df_liste_finale["Nom_Complet"].map(
-                            lambda x: absents_details.get(x, {}).get("date", "")
-                        )
-                        df_liste_finale["Jour"] = df_liste_finale["Nom_Complet"].map(
-                            lambda x: absents_details.get(x, {}).get("jour", "")
-                        )
-                        df_liste_finale["Horaire"] = df_liste_finale["Nom_Complet"].map(
-                            lambda x: absents_details.get(x, {}).get("horaire", "")
-                        )
+                            # Préparer le DataFrame d'affichage par ABSENCE INDIVIDUELLE
+                            data_suivi = []
+                            for a in sorted(abs_ens, key=lambda x: (x.get("etud_non_eligible",""), x.get("date_absence",""))):
+                                nom_e = a.get("etud_non_eligible", "")
+                                d_abs = a.get("date_absence", "")
+                                j_abs = a.get("jour_absence", "")
+                                h_abs = a.get("horaire_absence", "")
+                                is_justif = a.get("justifie", False)
 
-                        df_export = df_liste_finale[[
-                            "Nom_Complet", "Statut", "Motif du retrait",
-                            "Date Absence", "Jour", "Horaire"
-                        ]].rename(columns={
-                            "Nom_Complet": "Nom et Prénom",
-                            "Motif du retrait": "Motif absence",
-                            "Date Absence": "Date",
-                            "Horaire": "Horaire"
-                        })
-                        df_export["matiere"] = sel_mat
-                        df_export["Charge"] = sel_prof
-                        df_export["Promotion"] = promo_rapport
+                                # Recherche de la requête liée à CETTE séance spécifique
+                                req = trouver_derniere_requete(nom_e, sel_mat, d_abs, j_abs, h_abs)
 
-                        output = io.BytesIO()
-                        with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
-                            workbook = writer.book
-                            fmt_title = workbook.add_format({
-                                'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter',
-                                'bg_color': '#1E3A8A', 'font_color': 'white'
-                            })
-                            fmt_sub = workbook.add_format({
-                                'italic': True, 'font_size': 11, 'align': 'center'
-                            })
-                            fmt_bold = workbook.add_format({'bold': True})
-                            fmt_eligible = workbook.add_format({
-                                'bg_color': '#dcfce7', 'font_color': '#166534', 'border': 1
-                            })
-                            fmt_non_eligible = workbook.add_format({
-                                'bg_color': '#fee2e2', 'font_color': '#991b1b', 'border': 1
-                            })
-
-                            df_export.to_excel(writer, sheet_name='Liste_Eligibilite', startrow=8, index=False)
-                            ws = writer.sheets['Liste_Eligibilite']
-
-                            ws.merge_range('A1:I1', "UNIVERSITE DJILLALI LIABES - SIDI BEL ABBES", fmt_title)
-                            ws.merge_range('A2:I2', "Faculté de génie Electrique - département d'Electrotechnique", fmt_sub)
-                            ws.merge_range('A3:I3', "LISTE D'ELIGIBILITE A L'EXAMEN", fmt_title)
-                            ws.write('A5', "matiere :", fmt_bold); ws.write('B5', sel_mat)
-                            ws.write('A6', "Enseignant :", fmt_bold); ws.write('B6', sel_prof)
-                            ws.write('D5', "Promotion :", fmt_bold); ws.write('E5', promo_rapport)
-                            ws.write('D6', "Date export :", fmt_bold); ws.write('E6', datetime.now().strftime('%d/%m/%Y'))
-
-                            ws.set_column('A:A', 28)
-                            ws.set_column('B:B', 22)
-                            ws.set_column('C:C', 28)
-                            ws.set_column('D:F', 14)
-                            ws.set_column('G:I', 20)
-
-                            for row_num in range(9, 9 + len(df_export)):
-                                statut_val = df_export.iloc[row_num - 9]["Statut"]
-                                if "eligible" in str(statut_val) and "Non" not in str(statut_val):
-                                    ws.set_row(row_num, None, fmt_eligible)
+                                if req:
+                                    statut_req = req.get("statut", "—")
+                                    motif_req = req.get("motif", "—")
                                 else:
-                                    ws.set_row(row_num, None, fmt_non_eligible)
+                                    statut_req = "Aucune demande"
+                                    motif_req = "—"
 
-                            ws.freeze_panes(9, 0)
+                                # Mat. BAC
+                                mat_bac = ""
+                                match_etu = df_etu[df_etu["Nom_Complet"].astype(str).str.strip().str.upper() == str(nom_e).strip().upper()]
+                                if not match_etu.empty and col_mat_bac:
+                                    mat_bac = str(match_etu.iloc[0].get(col_mat_bac, "")).strip()
 
-                        nb_eligibles = len(df_export[df_export["Statut"].str.contains("✅")])
-                        nb_non_eligibles = len(df_export[df_export["Statut"].str.contains("❌")])
+                                data_suivi.append({
+                                    "Étudiant": nom_e,
+                                    "Mat. BAC": mat_bac,
+                                    "Date absence": d_abs,
+                                    "Jour": j_abs,
+                                    "Horaire": h_abs,
+                                    "Motif initial": a.get("cause_non_eligibilite", ""),
+                                    "justifiee": "✅ Oui" if is_justif else "❌ Non",
+                                    "Statut justificatif": statut_req,
+                                    "Motif déposé": motif_req
+                                })
 
-                        st.success(
-                            f"✅ Rapport généré pour **{promo_rapport}** : **{nb_eligibles}** eligible(s) | **{nb_non_eligibles}** signalé(s) comme absent(s)."
-                        )
-                        st.download_button(
-                            label="📥 Télecharger LE RAPPORT (XLSX)",
-                            data=output.getvalue(),
-                            file_name=f"Rapport_{sel_mat.replace(' ', '_')}_{promo_rapport}.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True
-                        )
-                    except Exception as e:
-                        st.error(f"❌ Erreur Excel : {e}")
-                else:
-                    st.warning(f"⚠️ Aucun étudiant trouvé pour la promotion {promo_rapport}.")
+                            df_suivi = pd.DataFrame(data_suivi)
+                            st.dataframe(df_suivi, use_container_width=True, hide_index=True)
 
-    # =============================================================================
+                            # ─── EXPORT EXCEL DU SUIVI ───
+                            buf_suivi = io.BytesIO()
+                            with pd.ExcelWriter(buf_suivi, engine='xlsxwriter') as writer:
+                                df_suivi.to_excel(writer, index=False, sheet_name='Suivi_Absences')
+                                wb = writer.book
+                                ws = writer.sheets['Suivi_Absences']
+                                header_fmt = wb.add_format({
+                                    'bold': True, 'bg_color': '#1E3A8A', 'font_color': 'white',
+                                    'border': 1, 'align': 'center', 'valign': 'vcenter'
+                                })
+                                for col_num, val in enumerate(df_suivi.columns.values):
+                                    ws.write(0, col_num, val, header_fmt)
+                                ws.set_column(0, 0, 28)
+                                ws.set_column(1, 1, 14)
+                                ws.set_column(2, 4, 16)
+                                ws.set_column(5, 8, 20)
+                                ws.freeze_panes(1, 0)
+
+                            st.download_button(
+                                label="📊 Télécharger le suivi (Excel)",
+                                data=buf_suivi.getvalue(),
+                                file_name=f"Suivi_Absences_{sel_mat.replace(' ', '_')}_{promo_c}.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                use_container_width=True,
+                                key=f"dl_suivi_{sel_mat}_{promo_c}"
+                            )
+
+                            # Récapitulatif par étudiant (compteurs agrégés)
+                            st.markdown("#### 📊 Récapitulatif par étudiant")
+                            recap = {}
+                            for row in data_suivi:
+                                nom = row["Étudiant"]
+                                if nom not in recap:
+                                    recap[nom] = {"Mat. BAC": row["Mat. BAC"], "Total": 0, "justifiees": 0, "En attente": 0, "Rejetées": 0}
+                                recap[nom]["Total"] += 1
+                                if row["justifiee"] == "✅ Oui":
+                                    recap[nom]["justifiees"] += 1
+                                elif "Favorable" in row["Statut justificatif"]:
+                                    recap[nom]["justifiees"] += 1
+                                elif "Defavorable" in row["Statut justificatif"]:
+                                    recap[nom]["Rejetées"] += 1
+                                elif "En attente" in row["Statut justificatif"]:
+                                    recap[nom]["En attente"] += 1
+
+                            df_recap = pd.DataFrame([
+                                {"Étudiant": k, "Mat. BAC": v["Mat. BAC"], "Total absences": v["Total"], 
+                                 "justifiees": v["justifiees"], "En attente": v["En attente"], "Rejetées": v["Rejetées"]}
+                                for k, v in sorted(recap.items())
+                            ])
+                            st.dataframe(df_recap, use_container_width=True, hide_index=True)
+                        else:
+                            st.info("Vous n'avez signalé aucune absence pour cette matiere et cette promotion.")
+
+                    st.divider()
+                    st.subheader("📥 Rapport officiel Excel — Liste d'Éligibilité")
+
+                    toutes_promos = sorted(df_etu["Promotion"].dropna().unique().tolist())
+                    promo_rapport = st.selectbox(
+                        "🎓 Sélectionner la promotion pour le rapport :",
+                        options=toutes_promos,
+                        index=toutes_promos.index(promo_c) if promo_c in toutes_promos else 0,
+                        key="promo_rapport_select"
+                    )
+
+                    df_p_rapport = df_etu[df_etu["Promotion"].astype(str).str.strip().str.upper() == promo_rapport.upper()].copy()
+
+                    if not df_p_rapport.empty:
+                        try:
+                            if MODE_SUPABASE:
+                                absences_cours = charger_absences_supabase(sel_mat, promo_rapport)
+                            else:
+                                absences_cours = [
+                                    a for a in st.session_state.absences
+                                    if a.get("matiere") == sel_mat and a.get("promotion") == promo_rapport
+                                ]
+                            df_abs_cours = pd.DataFrame(absences_cours)
+
+                            absents_noms = []
+                            absents_details = {}
+                            if not df_abs_cours.empty and "etud_non_eligible" in df_abs_cours.columns:
+                                for _, row in df_abs_cours.iterrows():
+                                    nom = row["etud_non_eligible"]
+                                    absents_noms.append(nom)
+                                    absents_details[nom] = {
+                                        "motif": row.get("cause_non_eligibilite", "Non justifie"),
+                                        "date": row.get("date_absence", ""),
+                                        "jour": row.get("jour_absence", ""),
+                                        "horaire": row.get("horaire_absence", "")
+                                    }
+
+                            df_liste_finale = df_p_rapport.copy()
+                            df_liste_finale["Statut"] = df_liste_finale["Nom_Complet"].apply(
+                                lambda x: "❌ Non eligible (Absent)" if x in absents_noms else "✅ eligible"
+                            )
+                            df_liste_finale["Motif du retrait"] = df_liste_finale["Nom_Complet"].map(
+                                lambda x: absents_details.get(x, {}).get("motif", "")
+                            )
+                            df_liste_finale["Date Absence"] = df_liste_finale["Nom_Complet"].map(
+                                lambda x: absents_details.get(x, {}).get("date", "")
+                            )
+                            df_liste_finale["Jour"] = df_liste_finale["Nom_Complet"].map(
+                                lambda x: absents_details.get(x, {}).get("jour", "")
+                            )
+                            df_liste_finale["Horaire"] = df_liste_finale["Nom_Complet"].map(
+                                lambda x: absents_details.get(x, {}).get("horaire", "")
+                            )
+
+                            df_export = df_liste_finale[[
+                                "Nom_Complet", "Statut", "Motif du retrait",
+                                "Date Absence", "Jour", "Horaire"
+                            ]].rename(columns={
+                                "Nom_Complet": "Nom et Prénom",
+                                "Motif du retrait": "Motif absence",
+                                "Date Absence": "Date",
+                                "Horaire": "Horaire"
+                            })
+                            df_export["matiere"] = sel_mat
+                            df_export["Charge"] = sel_prof
+                            df_export["Promotion"] = promo_rapport
+
+                            output = io.BytesIO()
+                            with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
+                                workbook = writer.book
+                                fmt_title = workbook.add_format({
+                                    'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter',
+                                    'bg_color': '#1E3A8A', 'font_color': 'white'
+                                })
+                                fmt_sub = workbook.add_format({
+                                    'italic': True, 'font_size': 11, 'align': 'center'
+                                })
+                                fmt_bold = workbook.add_format({'bold': True})
+                                fmt_eligible = workbook.add_format({
+                                    'bg_color': '#dcfce7', 'font_color': '#166534', 'border': 1
+                                })
+                                fmt_non_eligible = workbook.add_format({
+                                    'bg_color': '#fee2e2', 'font_color': '#991b1b', 'border': 1
+                                })
+
+                                df_export.to_excel(writer, sheet_name='Liste_Eligibilite', startrow=8, index=False)
+                                ws = writer.sheets['Liste_Eligibilite']
+
+                                ws.merge_range('A1:I1', "UNIVERSITE DJILLALI LIABES - SIDI BEL ABBES", fmt_title)
+                                ws.merge_range('A2:I2', "Faculté de génie Electrique - département d'Electrotechnique", fmt_sub)
+                                ws.merge_range('A3:I3', "LISTE D'ELIGIBILITE A L'EXAMEN", fmt_title)
+                                ws.write('A5', "matiere :", fmt_bold); ws.write('B5', sel_mat)
+                                ws.write('A6', "Enseignant :", fmt_bold); ws.write('B6', sel_prof)
+                                ws.write('D5', "Promotion :", fmt_bold); ws.write('E5', promo_rapport)
+                                ws.write('D6', "Date export :", fmt_bold); ws.write('E6', datetime.now().strftime('%d/%m/%Y'))
+
+                                ws.set_column('A:A', 28)
+                                ws.set_column('B:B', 22)
+                                ws.set_column('C:C', 28)
+                                ws.set_column('D:F', 14)
+                                ws.set_column('G:I', 20)
+
+                                for row_num in range(9, 9 + len(df_export)):
+                                    statut_val = df_export.iloc[row_num - 9]["Statut"]
+                                    if "eligible" in str(statut_val) and "Non" not in str(statut_val):
+                                        ws.set_row(row_num, None, fmt_eligible)
+                                    else:
+                                        ws.set_row(row_num, None, fmt_non_eligible)
+
+                                ws.freeze_panes(9, 0)
+
+                            nb_eligibles = len(df_export[df_export["Statut"].str.contains("✅")])
+                            nb_non_eligibles = len(df_export[df_export["Statut"].str.contains("❌")])
+
+                            st.success(
+                                f"✅ Rapport généré pour **{promo_rapport}** : **{nb_eligibles}** eligible(s) | **{nb_non_eligibles}** signalé(s) comme absent(s)."
+                            )
+                            st.download_button(
+                                label="📥 Télecharger LE RAPPORT (XLSX)",
+                                data=output.getvalue(),
+                                file_name=f"Rapport_{sel_mat.replace(' ', '_')}_{promo_rapport}.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                use_container_width=True
+                            )
+                        except Exception as e:
+                            st.error(f"❌ Erreur Excel : {e}")
+                    else:
+                        st.warning(f"⚠️ Aucun étudiant trouvé pour la promotion {promo_rapport}.")
+
+        # =============================================================================
     # ONGLET 2 : GESTION DES JUSTIFICATIFS
     # =============================================================================
     if not is_enseignant_connecte:
@@ -7613,1240 +7625,1252 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
     # =============================================================================
     # Création des onglets (toujours 4 pour éviter UnboundLocalError)
     if forced_portal is None:
-        tab1, tab2, tab3, tab4 = st.tabs(["📝 Suivi d'Assiduité", "📩 Justificatifs", "📊 Bilans & Exports", "👤 Infos Étudiant"])
-        with tab1:
-            st.header("📝 Suivi de l'Assiduité et Compteur d'Absences")
+        if étudiant_connecte and not (is_admin_edt or is_enseignant_connecte):
+            tab2 = st.tabs(["📩 Justificatifs"])[0]
+            tab1 = tab3 = tab4 = None
+            st.markdown("""
+            <style>
+            div[data-testid="stTabs"] button[data-baseweb="tab"] {font-weight:900!important;font-size:clamp(16px,2.2vw,21px)!important;color:#fff!important;background:linear-gradient(110deg,#075985,#2563eb)!important;border:2px solid #0c4a6e!important;border-radius:12px 12px 0 0!important;padding:13px 24px!important;min-height:54px!important;box-shadow:0 3px 10px rgba(15,75,130,.22)!important;}
+            div[data-testid="stTabs"] button[data-baseweb="tab"] p {color:#fff!important;font-weight:900!important;}
+            @media(max-width:640px){div[data-testid="stTabs"] button[data-baseweb="tab"]{width:100%!important;justify-content:center!important;white-space:normal!important;padding:12px 10px!important;}}
+            </style>
+            """, unsafe_allow_html=True)
+        else:
+            tab1, tab2, tab3, tab4 = st.tabs(["📝 Suivi d'Assiduité", "📩 Justificatifs", "📊 Bilans & Exports", "👤 Infos Étudiant"])
+        if not (étudiant_connecte and not (is_admin_edt or is_enseignant_connecte)):
+            with tab1:
+                st.header("📝 Suivi de l'Assiduité et Compteur d'Absences")
 
-            # ---------------------------------------------------------------------
-            # ADMIN : LISTE GLOBALE DES ÉTUDIANTS SIGNALÉS ABSENTS + EXPORT EXCEL
-            # Les absences sont lues dans Supabase (table suivi_assiduite_2026) si
-            # activé, puis enrichies avec les coordonnées disponibles.
-            # ---------------------------------------------------------------------
-            if is_admin_edt:
-                with st.expander("📋 Liste globale des étudiants signalés absents — consulter et télécharger", expanded=True):
-                    st.caption("Cette liste reprend les absences enregistrées par les enseignants. Les coordonnées sont complétées depuis la liste des étudiants et, si disponible, la table Supabase « étudiants_emails ».")
-                    absences_admin = []
-                    if MODE_SUPABASE:
-                        try:
-                            # Pagination afin de ne pas limiter la liste aux premières lignes.
-                            debut = 0
-                            taille_page = 1000
-                            while True:
-                                rep = supabase.table("suivi_assiduite_2026").select("*").range(debut, debut + taille_page - 1).execute()
-                                page = rep.data or []
-                                absences_admin.extend(page)
-                                if len(page) < taille_page:
-                                    break
-                                debut += taille_page
-                        except Exception as e:
-                            st.error(f"Impossible de charger toutes les absences depuis Supabase : {e}")
-                    else:
-                        absences_admin = list(st.session_state.get("absences", []))
-
-                    if absences_admin:
-                        df_abs_admin = pd.DataFrame(absences_admin)
-                        # Import local explicite : évite un NameError si le fichier
-                        # déployé ne contient pas l'import global de unicodedata.
-                        import unicodedata as _unicodedata_abs_admin
-                        # Harmonisation des noms de colonnes, sans supposer que toutes
-                        # les versions de la base ont exactement les mêmes champs.
-                        def _cle_nom_abs_admin(valeur):
-                            texte = _unicodedata_abs_admin.normalize("NFKD", str(valeur or ""))
-                            texte = "".join(ch for ch in texte if not _unicodedata_abs_admin.combining(ch))
-                            return re.sub(r"\s+", " ", texte).strip().casefold()
-
-                        # Table de correspondance issue du fichier maître des étudiants.
-                        df_coord_admin = df_etu.copy() if isinstance(df_etu, pd.DataFrame) else pd.DataFrame()
-                        if not df_coord_admin.empty:
-                            if "Nom_Complet" not in df_coord_admin.columns and col_nom and col_prenom:
-                                df_coord_admin["Nom_Complet"] = df_coord_admin[col_nom].astype(str).str.strip() + " " + df_coord_admin[col_prenom].astype(str).str.strip()
-                            if "Nom_Complet" in df_coord_admin.columns:
-                                df_coord_admin["_cle_nom"] = df_coord_admin["Nom_Complet"].map(_cle_nom_abs_admin)
-
-                        # Les emails enregistrés lors de l'accès étudiant peuvent être
-                        # conservés dans la table dédiée Supabase.
-                        df_emails_admin = pd.DataFrame()
+                # ---------------------------------------------------------------------
+                # ADMIN : LISTE GLOBALE DES ÉTUDIANTS SIGNALÉS ABSENTS + EXPORT EXCEL
+                # Les absences sont lues dans Supabase (table suivi_assiduite_2026) si
+                # activé, puis enrichies avec les coordonnées disponibles.
+                # ---------------------------------------------------------------------
+                if is_admin_edt:
+                    with st.expander("📋 Liste globale des étudiants signalés absents — consulter et télécharger", expanded=True):
+                        st.caption("Cette liste reprend les absences enregistrées par les enseignants. Les coordonnées sont complétées depuis la liste des étudiants et, si disponible, la table Supabase « étudiants_emails ».")
+                        absences_admin = []
                         if MODE_SUPABASE:
                             try:
-                                re_emails = supabase.table("étudiants_emails").select("*").execute()
-                                df_emails_admin = pd.DataFrame(re_emails.data or [])
-                            except Exception:
+                                # Pagination afin de ne pas limiter la liste aux premières lignes.
+                                debut = 0
+                                taille_page = 1000
+                                while True:
+                                    rep = supabase.table("suivi_assiduite_2026").select("*").range(debut, debut + taille_page - 1).execute()
+                                    page = rep.data or []
+                                    absences_admin.extend(page)
+                                    if len(page) < taille_page:
+                                        break
+                                    debut += taille_page
+                            except Exception as e:
+                                st.error(f"Impossible de charger toutes les absences depuis Supabase : {e}")
+                        else:
+                            absences_admin = list(st.session_state.get("absences", []))
+
+                        if absences_admin:
+                            df_abs_admin = pd.DataFrame(absences_admin)
+                            # Import local explicite : évite un NameError si le fichier
+                            # déployé ne contient pas l'import global de unicodedata.
+                            import unicodedata as _unicodedata_abs_admin
+                            # Harmonisation des noms de colonnes, sans supposer que toutes
+                            # les versions de la base ont exactement les mêmes champs.
+                            def _cle_nom_abs_admin(valeur):
+                                texte = _unicodedata_abs_admin.normalize("NFKD", str(valeur or ""))
+                                texte = "".join(ch for ch in texte if not _unicodedata_abs_admin.combining(ch))
+                                return re.sub(r"\s+", " ", texte).strip().casefold()
+
+                            # Table de correspondance issue du fichier maître des étudiants.
+                            df_coord_admin = df_etu.copy() if isinstance(df_etu, pd.DataFrame) else pd.DataFrame()
+                            if not df_coord_admin.empty:
+                                if "Nom_Complet" not in df_coord_admin.columns and col_nom and col_prenom:
+                                    df_coord_admin["Nom_Complet"] = df_coord_admin[col_nom].astype(str).str.strip() + " " + df_coord_admin[col_prenom].astype(str).str.strip()
+                                if "Nom_Complet" in df_coord_admin.columns:
+                                    df_coord_admin["_cle_nom"] = df_coord_admin["Nom_Complet"].map(_cle_nom_abs_admin)
+
+                            # Les emails enregistrés lors de l'accès étudiant peuvent être
+                            # conservés dans la table dédiée Supabase.
+                            df_emails_admin = pd.DataFrame()
+                            if MODE_SUPABASE:
                                 try:
-                                    re_emails = supabase.table("etudiants_emails").select("*").execute()
+                                    re_emails = supabase.table("étudiants_emails").select("*").execute()
                                     df_emails_admin = pd.DataFrame(re_emails.data or [])
                                 except Exception:
-                                    df_emails_admin = pd.DataFrame()
+                                    try:
+                                        re_emails = supabase.table("etudiants_emails").select("*").execute()
+                                        df_emails_admin = pd.DataFrame(re_emails.data or [])
+                                    except Exception:
+                                        df_emails_admin = pd.DataFrame()
 
-                        if not df_emails_admin.empty:
-                            nom_email_col = next((c for c in ["nom_complet", "Nom_Complet", "nom_etudiant", "nom"] if c in df_emails_admin.columns), None)
-                            if nom_email_col:
-                                df_emails_admin["_cle_nom"] = df_emails_admin[nom_email_col].map(_cle_nom_abs_admin)
+                            if not df_emails_admin.empty:
+                                nom_email_col = next((c for c in ["nom_complet", "Nom_Complet", "nom_etudiant", "nom"] if c in df_emails_admin.columns), None)
+                                if nom_email_col:
+                                    df_emails_admin["_cle_nom"] = df_emails_admin[nom_email_col].map(_cle_nom_abs_admin)
 
-                        # Détection tolérante des colonnes de coordonnées.
-                        def _colonne_coord(df, candidats):
-                            if df.empty:
+                            # Détection tolérante des colonnes de coordonnées.
+                            def _colonne_coord(df, candidats):
+                                if df.empty:
+                                    return None
+                                normalise = {re.sub(r"[^a-z0-9]", "", _unicodedata_abs_admin.normalize("NFKD", str(c)).encode("ascii", "ignore").decode().lower()): c for c in df.columns}
+                                for candidat in candidats:
+                                    cle = re.sub(r"[^a-z0-9]", "", _unicodedata_abs_admin.normalize("NFKD", candidat).encode("ascii", "ignore").decode().lower())
+                                    if cle in normalise:
+                                        return normalise[cle]
                                 return None
-                            normalise = {re.sub(r"[^a-z0-9]", "", _unicodedata_abs_admin.normalize("NFKD", str(c)).encode("ascii", "ignore").decode().lower()): c for c in df.columns}
-                            for candidat in candidats:
-                                cle = re.sub(r"[^a-z0-9]", "", _unicodedata_abs_admin.normalize("NFKD", candidat).encode("ascii", "ignore").decode().lower())
-                                if cle in normalise:
-                                    return normalise[cle]
-                            return None
 
-                        col_email_etu = _colonne_coord(df_coord_admin, ["email", "e-mail", "mail", "courriel", "adresse email"])
-                        col_tel_etu = _colonne_coord(df_coord_admin, ["N° de téléphone", "numero de telephone", "telephone", "téléphone", "tel", "phone", "mobile"])
-                        col_email_db = _colonne_coord(df_emails_admin, ["email", "e-mail", "mail", "courriel"])
-                        col_nom_abs = next((c for c in ["etud_non_eligible", "nom_etudiant", "nom_complet", "etudiant", "étudiant"] if c in df_abs_admin.columns), None)
+                            col_email_etu = _colonne_coord(df_coord_admin, ["email", "e-mail", "mail", "courriel", "adresse email"])
+                            col_tel_etu = _colonne_coord(df_coord_admin, ["N° de téléphone", "numero de telephone", "telephone", "téléphone", "tel", "phone", "mobile"])
+                            col_email_db = _colonne_coord(df_emails_admin, ["email", "e-mail", "mail", "courriel"])
+                            col_nom_abs = next((c for c in ["etud_non_eligible", "nom_etudiant", "nom_complet", "etudiant", "étudiant"] if c in df_abs_admin.columns), None)
 
-                        lignes_abs_admin = []
-                        for _, absence in df_abs_admin.iterrows():
-                            nom_abs = str(absence.get(col_nom_abs, "") if col_nom_abs else "").strip()
-                            cle_abs = _cle_nom_abs_admin(nom_abs)
-                            etu_match = pd.DataFrame()
-                            if not df_coord_admin.empty and "_cle_nom" in df_coord_admin.columns:
-                                etu_match = df_coord_admin[df_coord_admin["_cle_nom"] == cle_abs]
-                            email = ""
-                            telephone = ""
-                            promotion_etu = absence.get("promotion", "")
-                            if not etu_match.empty:
-                                etu = etu_match.iloc[0]
-                                if col_email_etu:
-                                    email = str(etu.get(col_email_etu, "") or "").strip()
-                                if col_tel_etu:
-                                    telephone = str(etu.get(col_tel_etu, "") or "").strip()
-                                if not promotion_etu:
-                                    promotion_etu = etu.get("Promotion", etu.get("promotion", ""))
-                            if not email and not df_emails_admin.empty and "_cle_nom" in df_emails_admin.columns:
-                                email_match = df_emails_admin[df_emails_admin["_cle_nom"] == cle_abs]
-                                if not email_match.empty and col_email_db:
-                                    email = str(email_match.iloc[-1].get(col_email_db, "") or "").strip()
-                            lignes_abs_admin.append({
-                                "Nom et prénom de l'étudiant": nom_abs,
-                                "Email": email,
-                                "N° de téléphone": telephone,
-                                "Promotion": promotion_etu or "",
-                                "Enseignant ayant signalé l'absence": absence.get("enseignant", absence.get("enseignant_nom", absence.get("professeur", absence.get("charge_matiere", "")))) or "",
-                                "Matière": absence.get("matiere", absence.get("enseignement", "")) or "",
-                                "Date de l'absence": absence.get("date_absence", absence.get("date", "")) or "",
-                                "Jour": absence.get("jour_absence", absence.get("jour", "")) or "",
-                                "Horaire": absence.get("horaire_absence", absence.get("horaire", "")) or "",
-                                "Motif enregistré": absence.get("cause_non_eligibilite", absence.get("motif", "")) or "",
-                                "Justifiée": "Oui" if absence.get("justifie") is True else ("Non" if absence.get("justifie") is False else "À vérifier"),
-                                "ID absence": absence.get("id", "")
-                            })
+                            lignes_abs_admin = []
+                            for _, absence in df_abs_admin.iterrows():
+                                nom_abs = str(absence.get(col_nom_abs, "") if col_nom_abs else "").strip()
+                                cle_abs = _cle_nom_abs_admin(nom_abs)
+                                etu_match = pd.DataFrame()
+                                if not df_coord_admin.empty and "_cle_nom" in df_coord_admin.columns:
+                                    etu_match = df_coord_admin[df_coord_admin["_cle_nom"] == cle_abs]
+                                email = ""
+                                telephone = ""
+                                promotion_etu = absence.get("promotion", "")
+                                if not etu_match.empty:
+                                    etu = etu_match.iloc[0]
+                                    if col_email_etu:
+                                        email = str(etu.get(col_email_etu, "") or "").strip()
+                                    if col_tel_etu:
+                                        telephone = str(etu.get(col_tel_etu, "") or "").strip()
+                                    if not promotion_etu:
+                                        promotion_etu = etu.get("Promotion", etu.get("promotion", ""))
+                                if not email and not df_emails_admin.empty and "_cle_nom" in df_emails_admin.columns:
+                                    email_match = df_emails_admin[df_emails_admin["_cle_nom"] == cle_abs]
+                                    if not email_match.empty and col_email_db:
+                                        email = str(email_match.iloc[-1].get(col_email_db, "") or "").strip()
+                                lignes_abs_admin.append({
+                                    "Nom et prénom de l'étudiant": nom_abs,
+                                    "Email": email,
+                                    "N° de téléphone": telephone,
+                                    "Promotion": promotion_etu or "",
+                                    "Enseignant ayant signalé l'absence": absence.get("enseignant", absence.get("enseignant_nom", absence.get("professeur", absence.get("charge_matiere", "")))) or "",
+                                    "Matière": absence.get("matiere", absence.get("enseignement", "")) or "",
+                                    "Date de l'absence": absence.get("date_absence", absence.get("date", "")) or "",
+                                    "Jour": absence.get("jour_absence", absence.get("jour", "")) or "",
+                                    "Horaire": absence.get("horaire_absence", absence.get("horaire", "")) or "",
+                                    "Motif enregistré": absence.get("cause_non_eligibilite", absence.get("motif", "")) or "",
+                                    "Justifiée": "Oui" if absence.get("justifie") is True else ("Non" if absence.get("justifie") is False else "À vérifier"),
+                                    "ID absence": absence.get("id", "")
+                                })
 
-                        df_liste_abs_admin = pd.DataFrame(lignes_abs_admin)
-                        if not df_liste_abs_admin.empty:
-                            filtres_abs = st.columns(3)
-                            with filtres_abs[0]:
-                                choix_promo_abs = st.selectbox("Filtrer par promotion", ["Toutes"] + sorted([str(x) for x in df_liste_abs_admin["Promotion"].dropna().unique() if str(x).strip()]), key="admin_abs_promo")
-                            with filtres_abs[1]:
-                                choix_matiere_abs = st.selectbox("Filtrer par matière", ["Toutes"] + sorted([str(x) for x in df_liste_abs_admin["Matière"].dropna().unique() if str(x).strip()]), key="admin_abs_matiere")
-                            with filtres_abs[2]:
-                                choix_justif_abs = st.selectbox("Statut du justificatif", ["Tous", "Non", "Oui", "À vérifier"], key="admin_abs_justif")
-                            df_abs_affiche = df_liste_abs_admin.copy()
-                            if choix_promo_abs != "Toutes":
-                                df_abs_affiche = df_abs_affiche[df_abs_affiche["Promotion"].astype(str) == choix_promo_abs]
-                            if choix_matiere_abs != "Toutes":
-                                df_abs_affiche = df_abs_affiche[df_abs_affiche["Matière"].astype(str) == choix_matiere_abs]
-                            if choix_justif_abs != "Tous":
-                                df_abs_affiche = df_abs_affiche[df_abs_affiche["Justifiée"].astype(str) == choix_justif_abs]
+                            df_liste_abs_admin = pd.DataFrame(lignes_abs_admin)
+                            if not df_liste_abs_admin.empty:
+                                filtres_abs = st.columns(3)
+                                with filtres_abs[0]:
+                                    choix_promo_abs = st.selectbox("Filtrer par promotion", ["Toutes"] + sorted([str(x) for x in df_liste_abs_admin["Promotion"].dropna().unique() if str(x).strip()]), key="admin_abs_promo")
+                                with filtres_abs[1]:
+                                    choix_matiere_abs = st.selectbox("Filtrer par matière", ["Toutes"] + sorted([str(x) for x in df_liste_abs_admin["Matière"].dropna().unique() if str(x).strip()]), key="admin_abs_matiere")
+                                with filtres_abs[2]:
+                                    choix_justif_abs = st.selectbox("Statut du justificatif", ["Tous", "Non", "Oui", "À vérifier"], key="admin_abs_justif")
+                                df_abs_affiche = df_liste_abs_admin.copy()
+                                if choix_promo_abs != "Toutes":
+                                    df_abs_affiche = df_abs_affiche[df_abs_affiche["Promotion"].astype(str) == choix_promo_abs]
+                                if choix_matiere_abs != "Toutes":
+                                    df_abs_affiche = df_abs_affiche[df_abs_affiche["Matière"].astype(str) == choix_matiere_abs]
+                                if choix_justif_abs != "Tous":
+                                    df_abs_affiche = df_abs_affiche[df_abs_affiche["Justifiée"].astype(str) == choix_justif_abs]
 
-                            st.metric("Nombre de signalements affichés", len(df_abs_affiche))
-                            st.dataframe(df_abs_affiche, use_container_width=True, hide_index=True)
-                            excel_abs = io.BytesIO()
-                            try:
-                                with pd.ExcelWriter(excel_abs, engine="openpyxl") as writer:
-                                    df_abs_affiche.to_excel(writer, sheet_name="Étudiants absents", index=False)
-                                    ws_abs = writer.sheets["Étudiants absents"]
-                                    from openpyxl.styles import Font, PatternFill, Alignment
-                                    from openpyxl.utils import get_column_letter
-                                    entete_abs = PatternFill(fill_type="solid", fgColor="1F4E78")
-                                    for cell in ws_abs[1]:
-                                        cell.fill = entete_abs
-                                        cell.font = Font(color="FFFFFF", bold=True)
-                                        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-                                    for col_idx, nom_col in enumerate(df_abs_affiche.columns, start=1):
-                                        valeurs = [len(str(nom_col))] + [len(str(v)) for v in df_abs_affiche[nom_col].fillna("").head(300)]
-                                        ws_abs.column_dimensions[get_column_letter(col_idx)].width = min(max(max(valeurs, default=12) + 2, 12), 42)
-                                    ws_abs.freeze_panes = "A2"
-                                    ws_abs.auto_filter.ref = ws_abs.dimensions
-                                    ws_abs.row_dimensions[1].height = 32
-                                excel_abs.seek(0)
-                                st.download_button(
-                                    "📥 Télécharger la liste des étudiants absents (Excel)",
-                                    data=excel_abs.getvalue(),
-                                    file_name=f"Liste_etudiants_absents_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                    use_container_width=True,
-                                    key="download_liste_absents_admin"
-                                )
-                                csv_abs = df_abs_affiche.to_csv(index=False, sep=";", encoding="utf-8-sig")
-                                st.download_button("📄 Télécharger aussi en CSV", data=csv_abs, file_name="Liste_etudiants_absents.csv", mime="text/csv", use_container_width=True, key="download_liste_absents_csv_admin")
-                            except Exception as e:
-                                st.error(f"Erreur lors de la préparation du fichier Excel : {e}")
+                                st.metric("Nombre de signalements affichés", len(df_abs_affiche))
+                                st.dataframe(df_abs_affiche, use_container_width=True, hide_index=True)
+                                excel_abs = io.BytesIO()
+                                try:
+                                    with pd.ExcelWriter(excel_abs, engine="openpyxl") as writer:
+                                        df_abs_affiche.to_excel(writer, sheet_name="Étudiants absents", index=False)
+                                        ws_abs = writer.sheets["Étudiants absents"]
+                                        from openpyxl.styles import Font, PatternFill, Alignment
+                                        from openpyxl.utils import get_column_letter
+                                        entete_abs = PatternFill(fill_type="solid", fgColor="1F4E78")
+                                        for cell in ws_abs[1]:
+                                            cell.fill = entete_abs
+                                            cell.font = Font(color="FFFFFF", bold=True)
+                                            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                                        for col_idx, nom_col in enumerate(df_abs_affiche.columns, start=1):
+                                            valeurs = [len(str(nom_col))] + [len(str(v)) for v in df_abs_affiche[nom_col].fillna("").head(300)]
+                                            ws_abs.column_dimensions[get_column_letter(col_idx)].width = min(max(max(valeurs, default=12) + 2, 12), 42)
+                                        ws_abs.freeze_panes = "A2"
+                                        ws_abs.auto_filter.ref = ws_abs.dimensions
+                                        ws_abs.row_dimensions[1].height = 32
+                                    excel_abs.seek(0)
+                                    st.download_button(
+                                        "📥 Télécharger la liste des étudiants absents (Excel)",
+                                        data=excel_abs.getvalue(),
+                                        file_name=f"Liste_etudiants_absents_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+                                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                        use_container_width=True,
+                                        key="download_liste_absents_admin"
+                                    )
+                                    csv_abs = df_abs_affiche.to_csv(index=False, sep=";", encoding="utf-8-sig")
+                                    st.download_button("📄 Télécharger aussi en CSV", data=csv_abs, file_name="Liste_etudiants_absents.csv", mime="text/csv", use_container_width=True, key="download_liste_absents_csv_admin")
+                                except Exception as e:
+                                    st.error(f"Erreur lors de la préparation du fichier Excel : {e}")
+                            else:
+                                st.info("Aucun signalement d'absence disponible.")
                         else:
-                            st.info("Aucun signalement d'absence disponible.")
-                    else:
-                        st.info("Aucune absence enregistrée dans la source de données actuelle.")
+                            st.info("Aucune absence enregistrée dans la source de données actuelle.")
 
-            sel_prof = ""
-            sel_mat = ""
-            promo_c = ""
-            df_matiere = pd.DataFrame()
+                sel_prof = ""
+                sel_mat = ""
+                promo_c = ""
+                df_matiere = pd.DataFrame()
 
-            if is_enseignant_connecte:
-                sel_prof = user['nom_officiel']
-                st.success(f"👤 Bienvenue **{sel_prof}** — Espace Suivi d'Assiduité")
-                c1, c2 = st.columns(2)
-                with c1:
-                    st.markdown(f"**Enseignant :** `{sel_prof}`")
-                with c2:
-                    st.markdown("*Accès direct — Aucun code requis*")
-            elif is_admin_edt:
-                st.success(f"👤 Mode Administrateur — Accès complet au suivi d'Assiduité")
-                c1, c2 = st.columns(2)
-                with c1:
-                    sel_prof = st.selectbox("👤 Sélectionnez l'Enseignant :", [""] + LISTE_PROFS, key="ens_T1_admin")
-                with c2:
-                    st.markdown("*Supervision complète — Toutes les promotions*")
-            else:
-                pwd = st.text_input("🔑 Code d'accès :", type="password", key="pwd_tab1")
-                if pwd == CODE_ADMIN:
+                if is_enseignant_connecte:
+                    sel_prof = user['nom_officiel']
+                    st.success(f"👤 Bienvenue **{sel_prof}** — Espace Suivi d'Assiduité")
                     c1, c2 = st.columns(2)
                     with c1:
-                        sel_prof = st.selectbox("👤 Sélectionnez l'Enseignant :", [""] + LISTE_PROFS, key="ens_T1")
-                elif pwd != "":
-                    st.error("❌ Code incorrect.")
-
-            # ─── TOUS MES SIGNALEMENTS (indépendant de la matière / promotion choisies) ───
-            if is_enseignant_connecte and sel_prof:
-                with st.expander("📚 Tous mes signalements (toutes matières et promotions)", expanded=False):
-                    import unicodedata as _ud2
-                    def _nn2(x):
-                        t = _ud2.normalize("NFKD", str(x or "")).encode("ascii", "ignore").decode()
-                        return " ".join(t.upper().split())
-                    _tous = charger_absences_supabase() if MODE_SUPABASE else list(st.session_state.absences)
-                    _mes = [a for a in _tous if _nn2(a.get("enseignant")) == _nn2(sel_prof)]
-                    if _mes:
-                        _df_mes = pd.DataFrame(_mes)
-                        _cols = [c for c in ["promotion", "matiere", "etud_non_eligible", "date_absence",
-                                             "jour_absence", "horaire_absence", "cause_non_eligibilite", "justifie"]
-                                 if c in _df_mes.columns]
-                        _df_mes = _df_mes[_cols].rename(columns={
-                            "promotion": "Promotion", "matiere": "Matière", "etud_non_eligible": "Étudiant",
-                            "date_absence": "Date", "jour_absence": "Jour", "horaire_absence": "Horaire",
-                            "cause_non_eligibilite": "Motif", "justifie": "Justifiée"})
-                        if "Justifiée" in _df_mes.columns:
-                            _df_mes["Justifiée"] = _df_mes["Justifiée"].apply(lambda v: "Oui" if v is True else "Non")
-                        _df_mes = _df_mes.sort_values(by=[c for c in ["Promotion", "Matière", "Date"] if c in _df_mes.columns])
-                        st.metric("Signalements enregistrés à votre nom", len(_df_mes))
-                        st.dataframe(_df_mes, use_container_width=True, hide_index=True)
-                        import io as _io_mes
-                        from openpyxl.styles import Font as _F, PatternFill as _PF, Alignment as _AL
-                        from openpyxl.utils import get_column_letter as _gcl
-                        _buf_mes = _io_mes.BytesIO()
-                        with pd.ExcelWriter(_buf_mes, engine="openpyxl") as _w_mes:
-                            _df_mes.to_excel(_w_mes, sheet_name="Mes signalements", index=False)
-                            _ws_mes = _w_mes.sheets["Mes signalements"]
-                            for _c in _ws_mes[1]:
-                                _c.fill = _PF(fill_type="solid", fgColor="1F4E78")
-                                _c.font = _F(color="FFFFFF", bold=True)
-                                _c.alignment = _AL(horizontal="center", vertical="center", wrap_text=True)
-                            for _i, _nom in enumerate(_df_mes.columns, start=1):
-                                _larg = max([len(str(_nom))] + [len(str(v)) for v in _df_mes[_nom].head(300)]) + 2
-                                _ws_mes.column_dimensions[_gcl(_i)].width = min(max(_larg, 12), 45)
-                            _ws_mes.freeze_panes = "A2"
-                            _ws_mes.auto_filter.ref = _ws_mes.dimensions
-                        st.download_button("📥 Télécharger (Excel)",
-                                           data=_buf_mes.getvalue(),
-                                           file_name=f"Mes_signalements_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-                                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                           use_container_width=True,
-                                           key="dl_tous_mes_signalements")
-                    else:
-                        st.info("Aucun signalement enregistré à votre nom.")
-
-            # SUITE COMMUNE
-            if sel_prof:
-                df_matiere = trouver_matiere_promo(sel_prof, df_edt)
-                if not df_matiere.empty:
-                    # Une option distincte par couple MATIÈRE + PROMOTION.
-                    # Ainsi, une même matière assurée par le même enseignant dans
-                    # plusieurs promotions ne fusionne jamais les listes d'étudiants.
-                    options_matiere_abs = {}
-                    if "Promotion_Mappee" not in df_matiere.columns and "Promotion" in df_matiere.columns:
-                        df_matiere["Promotion_Mappee"] = df_matiere["Promotion"].apply(mapper_promotion)
-
-                    df_etu_comptage_abs = df_etu.copy() if isinstance(df_etu, pd.DataFrame) else pd.DataFrame()
-                    col_promo_etu_abs = next((c for c in df_etu_comptage_abs.columns
-                                              if str(c).strip().casefold() in {"promotion", "promo", "promotions"}), None)
-                    if col_promo_etu_abs:
-                        df_etu_comptage_abs["_Promotion_Mappee_abs"] = df_etu_comptage_abs[col_promo_etu_abs].apply(mapper_promotion)
-
-                    couples_matiere_promo_abs = (
-                        df_matiere[["Enseignements", "Promotion_Mappee"]]
-                        .dropna()
-                        .astype(str)
-                        .drop_duplicates()
-                    ) if "Promotion_Mappee" in df_matiere.columns else pd.DataFrame(columns=["Enseignements", "Promotion_Mappee"])
-                    # Les Cours ne sont pas obligatoires : aucune absence de Cours
-                    # ne peut être signalée ni comptabilisée. Seuls TD et TP sont suivis.
-                    if not couples_matiere_promo_abs.empty:
-                        _type_abs = couples_matiere_promo_abs["Enseignements"].str.strip().str.upper()
-                        couples_matiere_promo_abs = couples_matiere_promo_abs[
-                            _type_abs.str.match(r"^(TD|TP)\s*[-:]", na=False)
-                        ].copy()
-
-                    for _, ligne_couple_abs in couples_matiere_promo_abs.iterrows():
-                        mat_abs_option = str(ligne_couple_abs["Enseignements"]).strip()
-                        promo_abs_option = str(ligne_couple_abs["Promotion_Mappee"]).strip()
-                        if not mat_abs_option or not promo_abs_option:
-                            continue
-                        if col_promo_etu_abs:
-                            df_compte_option_abs = df_etu_comptage_abs[
-                                df_etu_comptage_abs["_Promotion_Mappee_abs"] == promo_abs_option
-                            ]
-                            col_nom_compte_abs = next((c for c in df_compte_option_abs.columns
-                                                       if str(c).strip().casefold() in {"nom_complet", "nom complet", "etudiant", "étudiant"}), None)
-                            nb_abs_option = (int(df_compte_option_abs[col_nom_compte_abs].dropna().astype(str).str.strip().nunique())
-                                             if col_nom_compte_abs else len(df_compte_option_abs))
-                        else:
-                            nb_abs_option = 0
-                        libelle_abs_option = f"{mat_abs_option} — {promo_abs_option} ({nb_abs_option} étudiant(s))"
-                        # Le suffixe protège aussi contre deux intitulés identiques
-                        # dont les promotions auraient des libellés très proches.
-                        options_matiere_abs[libelle_abs_option] = (mat_abs_option, promo_abs_option, nb_abs_option)
-
-                    if options_matiere_abs:
-                        libelles_matiere_abs = ["", *sorted(options_matiere_abs.keys(), key=lambda x: x.casefold())]
-                        with c2:
-                            choix_matiere_promo_abs = st.selectbox(
-                                "📚 Sélectionnez la matière et la promotion :",
-                                libelles_matiere_abs,
-                                key="mat_promo_T1"
-                            )
-                        if choix_matiere_promo_abs:
-                            sel_mat, promo_c, nb_etudiants_promo_option = options_matiere_abs[choix_matiere_promo_abs]
-                            # Charger exclusivement les étudiants de la promotion choisie.
-                            if col_promo_etu_abs:
-                                df_etudiants_tous = df_etu_comptage_abs[
-                                    df_etu_comptage_abs["_Promotion_Mappee_abs"] == promo_c
-                                ].drop(columns=["_Promotion_Mappee_abs"], errors="ignore").copy()
-                                col_nom_unique_abs = next((c for c in df_etudiants_tous.columns
-                                                           if str(c).strip().casefold() in {"nom_complet", "nom complet", "etudiant", "étudiant"}), None)
-                                if col_nom_unique_abs:
-                                    df_etudiants_tous = df_etudiants_tous.drop_duplicates(
-                                        subset=[col_nom_unique_abs], keep="first"
-                                    )
-                            else:
-                                df_etudiants_tous = pd.DataFrame()
-                            if not df_etudiants_tous.empty:
-                                st.success(
-                                    f"🎓 Promotion : **{promo_c}** — **{len(df_etudiants_tous)} étudiant(s)** recensé(s)"
-                                )
-                            else:
-                                st.warning(
-                                    f"⚠️ La promotion **{promo_c}** est présente dans l'EDT, mais aucun étudiant correspondant n'a été trouvé dans le fichier des étudiants."
-                                )
-                    else:
-                        st.warning("⚠️ Aucune matière avec promotion identifiable n'a été trouvée pour cet enseignant.")
-
-            # Filtrage pédagogique : un TD ne concerne que SON groupe (TD-...-G2), un TP que SON sous-groupe (TP-...-SG11).
-            if sel_mat and promo_c:
-                if not df_etudiants_tous.empty:
-                    df_etudiants_promo = df_etudiants_tous.copy()
-                    nb_etudiants_promo = len(df_etudiants_promo)
-                    df_etudiants_selection = df_etudiants_promo.copy()
-                    type_matiere_abs = "AUTRE"
-                    groupe_matiere_abs = None
-                    sous_groupes_matiere_abs = set()
-                    matiere_abs_upper = str(sel_mat).strip().upper()
-
-                    if re.match(r"^\s*TD\s*[-:]", matiere_abs_upper):
-                        type_matiere_abs = "TD"
-                        m_groupe_abs = re.search(r"(?:^|[-_\s(])G\s*[-_ ]?(\d+)\s*\)?\s*$", matiere_abs_upper)
-                        if m_groupe_abs:
-                            groupe_matiere_abs = f"G{int(m_groupe_abs.group(1))}"
-                    elif re.match(r"^\s*TP\s*[-:]", matiere_abs_upper):
-                        type_matiere_abs = "TP"
-                        sous_groupes_matiere_abs = {
-                            f"SG{int(n)}" for n in re.findall(r"SG\s*[-_ ]?(\d+)", matiere_abs_upper)
-                        }
-
-                    def _norm_nom_col_abs(nom):
-                        import unicodedata as _unicodedata_abs  # import local : le module n'est pas global dans cette fonction
-                        s = _unicodedata_abs.normalize("NFKD", str(nom).strip().lower()).encode("ASCII", "ignore").decode("ASCII")
-                        return re.sub(r"[\s_\-./]", "", s)
-
-                    def _trouver_col_abs(df, noms_acceptes):
-                        for c in df.columns:
-                            if _norm_nom_col_abs(c) in noms_acceptes:
-                                return c
-                        return None
-
-                    def _normaliser_code_groupe_abs(valeur, prefixe):
-                        """G2 / Groupe 2 / G02 / 2 -> « G2 » ; SG11 / SG 11 / G2-SG11 / 11 -> « SG11 »."""
-                        if pd.isna(valeur):
-                            return ""
-                        texte = str(valeur).strip().upper()
-                        if not texte or texte in {"NAN", "NONE", "NON DÉFINI", "NON DEFINI", "N/A"}:
-                            return ""
-                        if prefixe == "SG":
-                            trouve = re.search(r"SG\s*[-_ .]?\s*(\d+)", texte) or re.search(r"(\d+)", texte)
-                        else:
-                            trouve = (re.search(r"(?<![A-Z])G(?:ROUPE|RP)?\s*[-_ .]?\s*(\d+)", texte)
-                                      or re.search(r"(\d+)", texte))
-                        return f"{prefixe}{int(trouve.group(1))}" if trouve else ""
-
-                    def _repartition_effectifs_abs(df_source, colonne, prefixe):
-                        """Effectif de chaque groupe (G1, G2…) ou sous-groupe (SG1, SG2…) de la promotion."""
-                        if not colonne or df_source.empty:
-                            return {}
-                        codes = df_source[colonne].map(lambda v: _normaliser_code_groupe_abs(v, prefixe))
-                        comptes = codes[codes != ""].value_counts()
-                        return dict(sorted(comptes.items(), key=lambda kv: int(re.sub(r"\D", "", kv[0]) or 0)))
-
-                    def _est_conge_abs(valeur):
-                        if pd.isna(valeur):
-                            return False
-                        return str(valeur).strip().casefold() in {
-                            "oui", "o", "yes", "y", "true", "vrai", "1", "en conge", "en congé", "conge", "congé",
-                            "conge academique", "congé académique", "en conge academique", "en congé académique",
-                        }
-
-                    # Les étudiants en congé académique ne sont pas pris en compte (liste, effectifs, absence collective).
-                    nb_conge_exclus_abs = 0
-                    col_conge_abs = _trouver_col_abs(df_etudiants_promo, {"congeacademique", "congeacad"})
-                    if col_conge_abs:
-                        masque_conge_abs = df_etudiants_promo[col_conge_abs].map(_est_conge_abs)
-                        nb_conge_exclus_abs = int(masque_conge_abs.sum())
-                        if nb_conge_exclus_abs:
-                            df_etudiants_promo = df_etudiants_promo[~masque_conge_abs].copy()
-                            df_etudiants_selection = df_etudiants_promo.copy()
-                            nb_etudiants_promo = len(df_etudiants_promo)
-
-                    col_groupe_abs = _trouver_col_abs(df_etudiants_promo, {"groupe", "grp", "group"})
-                    col_sous_groupe_abs = _trouver_col_abs(df_etudiants_promo, {"sousgroupe", "sousgrp", "sg", "subgroup"})
-                    filtre_groupe_applique = False
-
-                    if type_matiere_abs == "TD" and groupe_matiere_abs:
-                        if col_groupe_abs:
-                            masque_groupe_abs = df_etudiants_promo[col_groupe_abs].map(
-                                lambda v: _normaliser_code_groupe_abs(v, "G") == groupe_matiere_abs
-                            )
-                            df_etudiants_selection = df_etudiants_promo[masque_groupe_abs].copy()
-                            filtre_groupe_applique = True
-                            st.info(f"👥 Matière TD du groupe **{groupe_matiere_abs}**")
-                        else:
-                            st.error("La colonne Groupe est introuvable dans le fichier des étudiants : impossible de filtrer correctement cette matière TD.")
-                    elif type_matiere_abs == "TP" and sous_groupes_matiere_abs:
-                        if col_sous_groupe_abs:
-                            masque_sg_abs = df_etudiants_promo[col_sous_groupe_abs].map(
-                                lambda v: _normaliser_code_groupe_abs(v, "SG") in sous_groupes_matiere_abs
-                            )
-                            df_etudiants_selection = df_etudiants_promo[masque_sg_abs].copy()
-                            filtre_groupe_applique = True
-                            st.info("🔹 Matière TP — sous-groupe(s) : **" + ", ".join(sorted(sous_groupes_matiere_abs)) + "**")
-                        else:
-                            st.error("La colonne Sous groupe est introuvable dans le fichier des étudiants : impossible de filtrer correctement cette matière TP.")
-
-                    # TD / TP SANS groupe (ou sous-groupe) mentionné dans le nom de la matière :
-                    # il n'y a pas de groupe, toute la promotion est considérée comme un seul groupe.
-                    sans_groupe_abs = (
-                        (type_matiere_abs == "TD" and not groupe_matiere_abs)
-                        or (type_matiere_abs == "TP" and not sous_groupes_matiere_abs)
-                    )
-                    if sans_groupe_abs:
-                        st.info(f"👥 Matière {type_matiere_abs} sans {'groupe' if type_matiere_abs == 'TD' else 'sous-groupe'} "
-                                "précisé dans son nom : toute la promotion est considérée comme un seul groupe.")
-                    if type_matiere_abs in {"TD", "TP"} and not filtre_groupe_applique and not sans_groupe_abs:
-                        # Un groupe est bien indiqué dans le nom de la matière mais le fichier ne permet pas de filtrer.
-                        noms_e = []
-                        st.warning("La sélection des étudiants est bloquée pour éviter de signaler une absence à toute la promotion par erreur "
-                                   "(colonne Groupe / Sous groupe absente du fichier des étudiants).")
-                    else:
-                        noms_e = sorted(df_etudiants_selection["Nom_Complet"].dropna().astype(str).unique().tolist())
-
-                    if type_matiere_abs in {"TD", "TP"}:
-                        est_td_abs = type_matiere_abs == "TD"
-                        codes_cibles_abs = ({groupe_matiere_abs} if (est_td_abs and groupe_matiere_abs)
-                                            else set(sous_groupes_matiere_abs))
-                        repartition_abs = _repartition_effectifs_abs(
-                            df_etudiants_promo,
-                            col_groupe_abs if est_td_abs else col_sous_groupe_abs,
-                            "G" if est_td_abs else "SG",
-                        )
-                        col_metric_promo, col_metric_cible = st.columns(2)
-                        with col_metric_promo:
-                            st.metric("🎓 Effectif total de la promotion", nb_etudiants_promo)
-                        with col_metric_cible:
-                            if codes_cibles_abs:
-                                libelle_effectif = (("👥 Effectif du groupe " if est_td_abs else "🔹 Effectif du sous-groupe ")
-                                                    + ", ".join(sorted(codes_cibles_abs)))
-                            elif sans_groupe_abs:
-                                libelle_effectif = ("👥 Effectif du groupe (promotion entière)" if est_td_abs
-                                                    else "🔹 Effectif du sous-groupe (promotion entière)")
-                            else:
-                                libelle_effectif = ("👥 Effectif du groupe (non détecté)" if est_td_abs
-                                                    else "🔹 Effectif du sous-groupe (non détecté)")
-                            st.metric(libelle_effectif, len(noms_e))
-                        if repartition_abs and not sans_groupe_abs:
-                            titre_repartition = "Répartition par groupe de TD" if est_td_abs else "Répartition par sous-groupe de TP"
-                            morceaux_repartition = [
-                                f"**{code} : {nb} ◀**" if code in codes_cibles_abs else f"{code} : {nb}"
-                                for code, nb in repartition_abs.items()
-                            ]
-                            st.caption(f"📊 {titre_repartition} (promotion entière) — " + " · ".join(morceaux_repartition))
-                        if filtre_groupe_applique:
-                            st.caption(f"La liste de signalement ci-dessous est limitée à {len(noms_e)} étudiant(s) de cette sélection.")
-                    else:
-                        st.info(f"📍 **{len(noms_e)}** étudiants total(es) des promotion(s) concernée(s)")
-                    if nb_conge_exclus_abs:
-                        st.caption(f"🎓 {nb_conge_exclus_abs} étudiant(s) en congé académique non pris en compte dans cette liste.")
-
-                    if MODE_SUPABASE:
-                        absences_filtrees = charger_absences_supabase(sel_mat, promo_c)
-                    else:
-                        absences_filtrees = [
-                            a for a in st.session_state.absences
-                            if a.get("matiere") == sel_mat and a.get("promotion") == promo_c
-                        ]
-                    df_db_full = pd.DataFrame(absences_filtrees)
-
-                    # Détection automatique de la colonne Mat. BAC
-                    col_mat_bac = None
-                    for c in df_etudiants_tous.columns:
-                        c_up = str(c).strip().upper().replace(".", "").replace(" ", "").replace("_", "")
-                        if "MAT" in c_up and "BAC" in c_up:
-                            col_mat_bac = c
-                            break
-
-                    st.markdown("#### 📥 Enregistrement d'une absence")
-                    cn1, cn2, cn3 = st.columns(3)
-                    with cn1:
-                        etud_non = st.selectbox(
-                            f"👤 Étudiant — promotion {promo_c} : {nb_etudiants_promo} étudiant(s) au total ; {len(noms_e)} dans cette sélection :",
-                            ["", "👥 ABSENCE COLLECTIVE — tous les étudiants"] + noms_e,
-                            key="ne_et_t1",
-                            help="Pour un TD/TP, l'absence collective concerne uniquement les étudiants du groupe/sous-groupe sélectionné. Pour un cours, elle concerne les étudiants de la promotion."
-                        )
-                        absence_collective = etud_non == "👥 ABSENCE COLLECTIVE — tous les étudiants"
-                        if etud_non and not absence_collective and col_mat_bac:
-                            mat_bac_val = df_etudiants_selection[df_etudiants_selection["Nom_Complet"] == etud_non][col_mat_bac]
-                            if not mat_bac_val.empty:
-                                mat_bac_str = str(mat_bac_val.iloc[0])
-                                st.markdown(f"<div style='background:linear-gradient(90deg,#1E3A8A,#3B82F6);color:white;padding:6px 12px;border-radius:6px;font-size:13px;font-weight:600;text-align:center;margin-top:4px;'>🎓 Mat. BAC : {mat_bac_str}</div>", unsafe_allow_html=True)
-                    with cn2:
-                        status_assid = st.selectbox("📊 Statut :", ["", "Absent"], key="status_t1")
-                    with cn3:
-                        cause_s = st.selectbox("❓ Motif :", CAUSES_ABSENCES, key="cause_t1")
-
-                    c_d1, c_d2, c_d3 = st.columns(3)
-                    with c_d1:
-                        date_abs = st.date_input("📅 Date :", key="date_t1")
-                    with c_d2:
-                        jour_abs = st.selectbox("🗓️ Jour :", JOURS_SEMAINE, key="jour_t1")
-                    with c_d3:
-                        horaire_abs = st.selectbox("🕒 Horaire :", HORAIRES_LIST, key="horaire_t1")
-
-                    if absence_collective:
-                        st.warning(
-                            f"👥 **Absence collective sélectionnée** : l'absence sera enregistrée pour les **{len(noms_e)}** étudiant(s) de la sélection (groupe / sous-groupe pour un TD / TP, promotion pour un cours)."
-                        )
-
-                    # ─── COMPTEUR NUMÉRIQUE D'ABSENCES ───
-                    if etud_non and not absence_collective and status_assid == "Absent":
-                        if not df_db_full.empty and "etud_non_eligible" in df_db_full.columns:
-                            absences_etu_matiere = df_db_full[df_db_full["etud_non_eligible"] == etud_non]
-                            nb_abs_matiere = len(absences_etu_matiere)
-                            nb_abs_justif = len(absences_etu_matiere[absences_etu_matiere.get("justifie") == True]) if "justifie" in absences_etu_matiere.columns else 0
-                        else:
-                            nb_abs_matiere = 0
-                            nb_abs_justif = 0
-
-                        if MODE_SUPABASE:
-                            abs_global = [a for a in charger_absences_supabase() if a.get("etud_non_eligible") == etud_non]
-                        else:
-                            abs_global = [a for a in st.session_state.absences if a.get("etud_non_eligible") == etud_non]
-                        nb_abs_global = len(abs_global)
-
-                        # Afficheur numérique stylisé
-                        st.markdown("<div style='margin:10px 0;'>", unsafe_allow_html=True)
-                        c1, c2, c3, c4 = st.columns(4)
+                        st.markdown(f"**Enseignant :** `{sel_prof}`")
+                    with c2:
+                        st.markdown("*Accès direct — Aucun code requis*")
+                elif is_admin_edt:
+                    st.success(f"👤 Mode Administrateur — Accès complet au suivi d'Assiduité")
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        sel_prof = st.selectbox("👤 Sélectionnez l'Enseignant :", [""] + LISTE_PROFS, key="ens_T1_admin")
+                    with c2:
+                        st.markdown("*Supervision complète — Toutes les promotions*")
+                else:
+                    pwd = st.text_input("🔑 Code d'accès :", type="password", key="pwd_tab1")
+                    if pwd == CODE_ADMIN:
+                        c1, c2 = st.columns(2)
                         with c1:
-                            color = "#ef4444" if nb_abs_matiere >= 5 else "#f59e0b" if nb_abs_matiere >= 3 else "#22c55e"
-                            st.markdown(f"<div style='background:{color}15;border:2px solid {color};border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:{color};'>{nb_abs_matiere}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>🔢 Absences matiere</div></div>", unsafe_allow_html=True)
-                        with c2:
-                            st.markdown(f"<div style='background:#22c55e15;border:2px solid #22c55e;border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:#22c55e;'>{nb_abs_justif}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>✅ justifiees</div></div>", unsafe_allow_html=True)
-                        with c3:
-                            st.markdown(f"<div style='background:#3b82f615;border:2px solid #3b82f6;border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:#3b82f6;'>{nb_abs_global}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>🌍 Total global</div></div>", unsafe_allow_html=True)
-                        with c4:
-                            reste = max(0, 5 - nb_abs_matiere)
-                            color_r = "#ef4444" if reste == 0 else "#f59e0b" if reste <= 2 else "#22c55e"
-                            st.markdown(f"<div style='background:{color_r}15;border:2px solid {color_r};border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:{color_r};'>{reste}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>⏳ Avant exclusion</div></div>", unsafe_allow_html=True)
-                        st.markdown("</div>", unsafe_allow_html=True)
+                            sel_prof = st.selectbox("👤 Sélectionnez l'Enseignant :", [""] + LISTE_PROFS, key="ens_T1")
+                    elif pwd != "":
+                        st.error("❌ Code incorrect.")
 
-                        if nb_abs_matiere >= 5:
-                            st.error(f"🚫 **EXCLU de la matiere {sel_mat}** — Seuil de 5 absences atteint.")
-                        elif nb_abs_matiere == 4:
-                            st.warning(f"⚠️ Attention : 4 absences dans {sel_mat}. Une prochaine absence = exclusion.")
+                # ─── TOUS MES SIGNALEMENTS (indépendant de la matière / promotion choisies) ───
+                if is_enseignant_connecte and sel_prof:
+                    with st.expander("📚 Tous mes signalements (toutes matières et promotions)", expanded=False):
+                        import unicodedata as _ud2
+                        def _nn2(x):
+                            t = _ud2.normalize("NFKD", str(x or "")).encode("ascii", "ignore").decode()
+                            return " ".join(t.upper().split())
+                        _tous = charger_absences_supabase() if MODE_SUPABASE else list(st.session_state.absences)
+                        _mes = [a for a in _tous if _nn2(a.get("enseignant")) == _nn2(sel_prof)]
+                        if _mes:
+                            _df_mes = pd.DataFrame(_mes)
+                            _cols = [c for c in ["promotion", "matiere", "etud_non_eligible", "date_absence",
+                                                 "jour_absence", "horaire_absence", "cause_non_eligibilite", "justifie"]
+                                     if c in _df_mes.columns]
+                            _df_mes = _df_mes[_cols].rename(columns={
+                                "promotion": "Promotion", "matiere": "Matière", "etud_non_eligible": "Étudiant",
+                                "date_absence": "Date", "jour_absence": "Jour", "horaire_absence": "Horaire",
+                                "cause_non_eligibilite": "Motif", "justifie": "Justifiée"})
+                            if "Justifiée" in _df_mes.columns:
+                                _df_mes["Justifiée"] = _df_mes["Justifiée"].apply(lambda v: "Oui" if v is True else "Non")
+                            _df_mes = _df_mes.sort_values(by=[c for c in ["Promotion", "Matière", "Date"] if c in _df_mes.columns])
+                            st.metric("Signalements enregistrés à votre nom", len(_df_mes))
+                            st.dataframe(_df_mes, use_container_width=True, hide_index=True)
+                            import io as _io_mes
+                            from openpyxl.styles import Font as _F, PatternFill as _PF, Alignment as _AL
+                            from openpyxl.utils import get_column_letter as _gcl
+                            _buf_mes = _io_mes.BytesIO()
+                            with pd.ExcelWriter(_buf_mes, engine="openpyxl") as _w_mes:
+                                _df_mes.to_excel(_w_mes, sheet_name="Mes signalements", index=False)
+                                _ws_mes = _w_mes.sheets["Mes signalements"]
+                                for _c in _ws_mes[1]:
+                                    _c.fill = _PF(fill_type="solid", fgColor="1F4E78")
+                                    _c.font = _F(color="FFFFFF", bold=True)
+                                    _c.alignment = _AL(horizontal="center", vertical="center", wrap_text=True)
+                                for _i, _nom in enumerate(_df_mes.columns, start=1):
+                                    _larg = max([len(str(_nom))] + [len(str(v)) for v in _df_mes[_nom].head(300)]) + 2
+                                    _ws_mes.column_dimensions[_gcl(_i)].width = min(max(_larg, 12), 45)
+                                _ws_mes.freeze_panes = "A2"
+                                _ws_mes.auto_filter.ref = _ws_mes.dimensions
+                            st.download_button("📥 Télécharger (Excel)",
+                                               data=_buf_mes.getvalue(),
+                                               file_name=f"Mes_signalements_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+                                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                               use_container_width=True,
+                                               key="dl_tous_mes_signalements")
                         else:
-                            st.info(f"ℹ️ {nb_abs_matiere} absence(s) dans {sel_mat}. Seuil d'exclusion : 5.")
+                            st.info("Aucun signalement enregistré à votre nom.")
 
-                    # ─── BOUTONS D'ACTION ───
-                    # ─── SÉLECTION POUR ANNULATION CIBLÉE ───
-                    options_annulation = {}
-                    sel_abs_a_annuler = ""
-                
-                    if etud_non:
+                # SUITE COMMUNE
+                if sel_prof:
+                    df_matiere = trouver_matiere_promo(sel_prof, df_edt)
+                    if not df_matiere.empty:
+                        # Une option distincte par couple MATIÈRE + PROMOTION.
+                        # Ainsi, une même matière assurée par le même enseignant dans
+                        # plusieurs promotions ne fusionne jamais les listes d'étudiants.
+                        options_matiere_abs = {}
+                        if "Promotion_Mappee" not in df_matiere.columns and "Promotion" in df_matiere.columns:
+                            df_matiere["Promotion_Mappee"] = df_matiere["Promotion"].apply(mapper_promotion)
+
+                        df_etu_comptage_abs = df_etu.copy() if isinstance(df_etu, pd.DataFrame) else pd.DataFrame()
+                        col_promo_etu_abs = next((c for c in df_etu_comptage_abs.columns
+                                                  if str(c).strip().casefold() in {"promotion", "promo", "promotions"}), None)
+                        if col_promo_etu_abs:
+                            df_etu_comptage_abs["_Promotion_Mappee_abs"] = df_etu_comptage_abs[col_promo_etu_abs].apply(mapper_promotion)
+
+                        couples_matiere_promo_abs = (
+                            df_matiere[["Enseignements", "Promotion_Mappee"]]
+                            .dropna()
+                            .astype(str)
+                            .drop_duplicates()
+                        ) if "Promotion_Mappee" in df_matiere.columns else pd.DataFrame(columns=["Enseignements", "Promotion_Mappee"])
+                        # Les Cours ne sont pas obligatoires : aucune absence de Cours
+                        # ne peut être signalée ni comptabilisée. Seuls TD et TP sont suivis.
+                        if not couples_matiere_promo_abs.empty:
+                            _type_abs = couples_matiere_promo_abs["Enseignements"].str.strip().str.upper()
+                            couples_matiere_promo_abs = couples_matiere_promo_abs[
+                                _type_abs.str.match(r"^(TD|TP)\s*[-:]", na=False)
+                            ].copy()
+
+                        for _, ligne_couple_abs in couples_matiere_promo_abs.iterrows():
+                            mat_abs_option = str(ligne_couple_abs["Enseignements"]).strip()
+                            promo_abs_option = str(ligne_couple_abs["Promotion_Mappee"]).strip()
+                            if not mat_abs_option or not promo_abs_option:
+                                continue
+                            if col_promo_etu_abs:
+                                df_compte_option_abs = df_etu_comptage_abs[
+                                    df_etu_comptage_abs["_Promotion_Mappee_abs"] == promo_abs_option
+                                ]
+                                col_nom_compte_abs = next((c for c in df_compte_option_abs.columns
+                                                           if str(c).strip().casefold() in {"nom_complet", "nom complet", "etudiant", "étudiant"}), None)
+                                nb_abs_option = (int(df_compte_option_abs[col_nom_compte_abs].dropna().astype(str).str.strip().nunique())
+                                                 if col_nom_compte_abs else len(df_compte_option_abs))
+                            else:
+                                nb_abs_option = 0
+                            libelle_abs_option = f"{mat_abs_option} — {promo_abs_option} ({nb_abs_option} étudiant(s))"
+                            # Le suffixe protège aussi contre deux intitulés identiques
+                            # dont les promotions auraient des libellés très proches.
+                            options_matiere_abs[libelle_abs_option] = (mat_abs_option, promo_abs_option, nb_abs_option)
+
+                        if options_matiere_abs:
+                            libelles_matiere_abs = ["", *sorted(options_matiere_abs.keys(), key=lambda x: x.casefold())]
+                            with c2:
+                                choix_matiere_promo_abs = st.selectbox(
+                                    "📚 Sélectionnez la matière et la promotion :",
+                                    libelles_matiere_abs,
+                                    key="mat_promo_T1"
+                                )
+                            if choix_matiere_promo_abs:
+                                sel_mat, promo_c, nb_etudiants_promo_option = options_matiere_abs[choix_matiere_promo_abs]
+                                # Charger exclusivement les étudiants de la promotion choisie.
+                                if col_promo_etu_abs:
+                                    df_etudiants_tous = df_etu_comptage_abs[
+                                        df_etu_comptage_abs["_Promotion_Mappee_abs"] == promo_c
+                                    ].drop(columns=["_Promotion_Mappee_abs"], errors="ignore").copy()
+                                    col_nom_unique_abs = next((c for c in df_etudiants_tous.columns
+                                                               if str(c).strip().casefold() in {"nom_complet", "nom complet", "etudiant", "étudiant"}), None)
+                                    if col_nom_unique_abs:
+                                        df_etudiants_tous = df_etudiants_tous.drop_duplicates(
+                                            subset=[col_nom_unique_abs], keep="first"
+                                        )
+                                else:
+                                    df_etudiants_tous = pd.DataFrame()
+                                if not df_etudiants_tous.empty:
+                                    st.success(
+                                        f"🎓 Promotion : **{promo_c}** — **{len(df_etudiants_tous)} étudiant(s)** recensé(s)"
+                                    )
+                                else:
+                                    st.warning(
+                                        f"⚠️ La promotion **{promo_c}** est présente dans l'EDT, mais aucun étudiant correspondant n'a été trouvé dans le fichier des étudiants."
+                                    )
+                        else:
+                            st.warning("⚠️ Aucune matière avec promotion identifiable n'a été trouvée pour cet enseignant.")
+
+                # Filtrage pédagogique : un TD ne concerne que SON groupe (TD-...-G2), un TP que SON sous-groupe (TP-...-SG11).
+                if sel_mat and promo_c:
+                    if not df_etudiants_tous.empty:
+                        df_etudiants_promo = df_etudiants_tous.copy()
+                        nb_etudiants_promo = len(df_etudiants_promo)
+                        df_etudiants_selection = df_etudiants_promo.copy()
+                        type_matiere_abs = "AUTRE"
+                        groupe_matiere_abs = None
+                        sous_groupes_matiere_abs = set()
+                        matiere_abs_upper = str(sel_mat).strip().upper()
+
+                        if re.match(r"^\s*TD\s*[-:]", matiere_abs_upper):
+                            type_matiere_abs = "TD"
+                            m_groupe_abs = re.search(r"(?:^|[-_\s(])G\s*[-_ ]?(\d+)\s*\)?\s*$", matiere_abs_upper)
+                            if m_groupe_abs:
+                                groupe_matiere_abs = f"G{int(m_groupe_abs.group(1))}"
+                        elif re.match(r"^\s*TP\s*[-:]", matiere_abs_upper):
+                            type_matiere_abs = "TP"
+                            sous_groupes_matiere_abs = {
+                                f"SG{int(n)}" for n in re.findall(r"SG\s*[-_ ]?(\d+)", matiere_abs_upper)
+                            }
+
+                        def _norm_nom_col_abs(nom):
+                            import unicodedata as _unicodedata_abs  # import local : le module n'est pas global dans cette fonction
+                            s = _unicodedata_abs.normalize("NFKD", str(nom).strip().lower()).encode("ASCII", "ignore").decode("ASCII")
+                            return re.sub(r"[\s_\-./]", "", s)
+
+                        def _trouver_col_abs(df, noms_acceptes):
+                            for c in df.columns:
+                                if _norm_nom_col_abs(c) in noms_acceptes:
+                                    return c
+                            return None
+
+                        def _normaliser_code_groupe_abs(valeur, prefixe):
+                            """G2 / Groupe 2 / G02 / 2 -> « G2 » ; SG11 / SG 11 / G2-SG11 / 11 -> « SG11 »."""
+                            if pd.isna(valeur):
+                                return ""
+                            texte = str(valeur).strip().upper()
+                            if not texte or texte in {"NAN", "NONE", "NON DÉFINI", "NON DEFINI", "N/A"}:
+                                return ""
+                            if prefixe == "SG":
+                                trouve = re.search(r"SG\s*[-_ .]?\s*(\d+)", texte) or re.search(r"(\d+)", texte)
+                            else:
+                                trouve = (re.search(r"(?<![A-Z])G(?:ROUPE|RP)?\s*[-_ .]?\s*(\d+)", texte)
+                                          or re.search(r"(\d+)", texte))
+                            return f"{prefixe}{int(trouve.group(1))}" if trouve else ""
+
+                        def _repartition_effectifs_abs(df_source, colonne, prefixe):
+                            """Effectif de chaque groupe (G1, G2…) ou sous-groupe (SG1, SG2…) de la promotion."""
+                            if not colonne or df_source.empty:
+                                return {}
+                            codes = df_source[colonne].map(lambda v: _normaliser_code_groupe_abs(v, prefixe))
+                            comptes = codes[codes != ""].value_counts()
+                            return dict(sorted(comptes.items(), key=lambda kv: int(re.sub(r"\D", "", kv[0]) or 0)))
+
+                        def _est_conge_abs(valeur):
+                            if pd.isna(valeur):
+                                return False
+                            return str(valeur).strip().casefold() in {
+                                "oui", "o", "yes", "y", "true", "vrai", "1", "en conge", "en congé", "conge", "congé",
+                                "conge academique", "congé académique", "en conge academique", "en congé académique",
+                            }
+
+                        # Les étudiants en congé académique ne sont pas pris en compte (liste, effectifs, absence collective).
+                        nb_conge_exclus_abs = 0
+                        col_conge_abs = _trouver_col_abs(df_etudiants_promo, {"congeacademique", "congeacad"})
+                        if col_conge_abs:
+                            masque_conge_abs = df_etudiants_promo[col_conge_abs].map(_est_conge_abs)
+                            nb_conge_exclus_abs = int(masque_conge_abs.sum())
+                            if nb_conge_exclus_abs:
+                                df_etudiants_promo = df_etudiants_promo[~masque_conge_abs].copy()
+                                df_etudiants_selection = df_etudiants_promo.copy()
+                                nb_etudiants_promo = len(df_etudiants_promo)
+
+                        col_groupe_abs = _trouver_col_abs(df_etudiants_promo, {"groupe", "grp", "group"})
+                        col_sous_groupe_abs = _trouver_col_abs(df_etudiants_promo, {"sousgroupe", "sousgrp", "sg", "subgroup"})
+                        filtre_groupe_applique = False
+
+                        if type_matiere_abs == "TD" and groupe_matiere_abs:
+                            if col_groupe_abs:
+                                masque_groupe_abs = df_etudiants_promo[col_groupe_abs].map(
+                                    lambda v: _normaliser_code_groupe_abs(v, "G") == groupe_matiere_abs
+                                )
+                                df_etudiants_selection = df_etudiants_promo[masque_groupe_abs].copy()
+                                filtre_groupe_applique = True
+                                st.info(f"👥 Matière TD du groupe **{groupe_matiere_abs}**")
+                            else:
+                                st.error("La colonne Groupe est introuvable dans le fichier des étudiants : impossible de filtrer correctement cette matière TD.")
+                        elif type_matiere_abs == "TP" and sous_groupes_matiere_abs:
+                            if col_sous_groupe_abs:
+                                masque_sg_abs = df_etudiants_promo[col_sous_groupe_abs].map(
+                                    lambda v: _normaliser_code_groupe_abs(v, "SG") in sous_groupes_matiere_abs
+                                )
+                                df_etudiants_selection = df_etudiants_promo[masque_sg_abs].copy()
+                                filtre_groupe_applique = True
+                                st.info("🔹 Matière TP — sous-groupe(s) : **" + ", ".join(sorted(sous_groupes_matiere_abs)) + "**")
+                            else:
+                                st.error("La colonne Sous groupe est introuvable dans le fichier des étudiants : impossible de filtrer correctement cette matière TP.")
+
+                        # TD / TP SANS groupe (ou sous-groupe) mentionné dans le nom de la matière :
+                        # il n'y a pas de groupe, toute la promotion est considérée comme un seul groupe.
+                        sans_groupe_abs = (
+                            (type_matiere_abs == "TD" and not groupe_matiere_abs)
+                            or (type_matiere_abs == "TP" and not sous_groupes_matiere_abs)
+                        )
+                        if sans_groupe_abs:
+                            st.info(f"👥 Matière {type_matiere_abs} sans {'groupe' if type_matiere_abs == 'TD' else 'sous-groupe'} "
+                                    "précisé dans son nom : toute la promotion est considérée comme un seul groupe.")
+                        if type_matiere_abs in {"TD", "TP"} and not filtre_groupe_applique and not sans_groupe_abs:
+                            # Un groupe est bien indiqué dans le nom de la matière mais le fichier ne permet pas de filtrer.
+                            noms_e = []
+                            st.warning("La sélection des étudiants est bloquée pour éviter de signaler une absence à toute la promotion par erreur "
+                                       "(colonne Groupe / Sous groupe absente du fichier des étudiants).")
+                        else:
+                            noms_e = sorted(df_etudiants_selection["Nom_Complet"].dropna().astype(str).unique().tolist())
+
+                        if type_matiere_abs in {"TD", "TP"}:
+                            est_td_abs = type_matiere_abs == "TD"
+                            codes_cibles_abs = ({groupe_matiere_abs} if (est_td_abs and groupe_matiere_abs)
+                                                else set(sous_groupes_matiere_abs))
+                            repartition_abs = _repartition_effectifs_abs(
+                                df_etudiants_promo,
+                                col_groupe_abs if est_td_abs else col_sous_groupe_abs,
+                                "G" if est_td_abs else "SG",
+                            )
+                            col_metric_promo, col_metric_cible = st.columns(2)
+                            with col_metric_promo:
+                                st.metric("🎓 Effectif total de la promotion", nb_etudiants_promo)
+                            with col_metric_cible:
+                                if codes_cibles_abs:
+                                    libelle_effectif = (("👥 Effectif du groupe " if est_td_abs else "🔹 Effectif du sous-groupe ")
+                                                        + ", ".join(sorted(codes_cibles_abs)))
+                                elif sans_groupe_abs:
+                                    libelle_effectif = ("👥 Effectif du groupe (promotion entière)" if est_td_abs
+                                                        else "🔹 Effectif du sous-groupe (promotion entière)")
+                                else:
+                                    libelle_effectif = ("👥 Effectif du groupe (non détecté)" if est_td_abs
+                                                        else "🔹 Effectif du sous-groupe (non détecté)")
+                                st.metric(libelle_effectif, len(noms_e))
+                            if repartition_abs and not sans_groupe_abs:
+                                titre_repartition = "Répartition par groupe de TD" if est_td_abs else "Répartition par sous-groupe de TP"
+                                morceaux_repartition = [
+                                    f"**{code} : {nb} ◀**" if code in codes_cibles_abs else f"{code} : {nb}"
+                                    for code, nb in repartition_abs.items()
+                                ]
+                                st.caption(f"📊 {titre_repartition} (promotion entière) — " + " · ".join(morceaux_repartition))
+                            if filtre_groupe_applique:
+                                st.caption(f"La liste de signalement ci-dessous est limitée à {len(noms_e)} étudiant(s) de cette sélection.")
+                        else:
+                            st.info(f"📍 **{len(noms_e)}** étudiants total(es) des promotion(s) concernée(s)")
+                        if nb_conge_exclus_abs:
+                            st.caption(f"🎓 {nb_conge_exclus_abs} étudiant(s) en congé académique non pris en compte dans cette liste.")
+
                         if MODE_SUPABASE:
-                            abs_etudiant_cible = [
-                                a for a in charger_absences_supabase(sel_mat, promo_c)
-                                if a.get("etud_non_eligible") == etud_non
-                            ]
+                            absences_filtrees = charger_absences_supabase(sel_mat, promo_c)
                         else:
-                            abs_etudiant_cible = [
+                            absences_filtrees = [
                                 a for a in st.session_state.absences
-                                if a.get("etud_non_eligible") == etud_non
-                                and a.get("matiere") == sel_mat
-                                and a.get("promotion") == promo_c
+                                if a.get("matiere") == sel_mat and a.get("promotion") == promo_c
                             ]
-                    
-                        if is_enseignant_connecte:
-                            # L'enseignant ne peut annuler que SES propres signalements non justifiés
-                            abs_etudiant_cible = [a for a in abs_etudiant_cible
-                                                  if _nn_ens_abs(a.get("enseignant")) == _nn_ens_abs(sel_prof)
-                                                  and a.get("justifie") is not True]
-                            st.caption("🗑️ Vous pouvez annuler vos propres signalements non justifiés. "
-                                       "Une absence justifiée se supprime via la demande à l'administration (plus bas).")
+                        df_db_full = pd.DataFrame(absences_filtrees)
 
-                        if abs_etudiant_cible:
-                            for a in abs_etudiant_cible:
-                                label = f"{a.get('date_absence','')} | {a.get('jour_absence','')} {a.get('horaire_absence','')} — {a.get('cause_non_eligibilite','Non justifie')}"
-                                options_annulation[label] = a
-                        
-                            sel_abs_a_annuler = st.selectbox(
-                                "🗑️ Choisir une absence à annuler :",
-                                options=[""] + list(options_annulation.keys()),
-                                key="sel_abs_annuler"
+                        # Détection automatique de la colonne Mat. BAC
+                        col_mat_bac = None
+                        for c in df_etudiants_tous.columns:
+                            c_up = str(c).strip().upper().replace(".", "").replace(" ", "").replace("_", "")
+                            if "MAT" in c_up and "BAC" in c_up:
+                                col_mat_bac = c
+                                break
+
+                        st.markdown("#### 📥 Enregistrement d'une absence")
+                        cn1, cn2, cn3 = st.columns(3)
+                        with cn1:
+                            etud_non = st.selectbox(
+                                f"👤 Étudiant — promotion {promo_c} : {nb_etudiants_promo} étudiant(s) au total ; {len(noms_e)} dans cette sélection :",
+                                ["", "👥 ABSENCE COLLECTIVE — tous les étudiants"] + noms_e,
+                                key="ne_et_t1",
+                                help="Pour un TD/TP, l'absence collective concerne uniquement les étudiants du groupe/sous-groupe sélectionné. Pour un cours, elle concerne les étudiants de la promotion."
+                            )
+                            absence_collective = etud_non == "👥 ABSENCE COLLECTIVE — tous les étudiants"
+                            if etud_non and not absence_collective and col_mat_bac:
+                                mat_bac_val = df_etudiants_selection[df_etudiants_selection["Nom_Complet"] == etud_non][col_mat_bac]
+                                if not mat_bac_val.empty:
+                                    mat_bac_str = str(mat_bac_val.iloc[0])
+                                    st.markdown(f"<div style='background:linear-gradient(90deg,#1E3A8A,#3B82F6);color:white;padding:6px 12px;border-radius:6px;font-size:13px;font-weight:600;text-align:center;margin-top:4px;'>🎓 Mat. BAC : {mat_bac_str}</div>", unsafe_allow_html=True)
+                        with cn2:
+                            status_assid = st.selectbox("📊 Statut :", ["", "Absent"], key="status_t1")
+                        with cn3:
+                            cause_s = st.selectbox("❓ Motif :", CAUSES_ABSENCES, key="cause_t1")
+
+                        c_d1, c_d2, c_d3 = st.columns(3)
+                        with c_d1:
+                            date_abs = st.date_input("📅 Date :", key="date_t1")
+                        with c_d2:
+                            jour_abs = st.selectbox("🗓️ Jour :", JOURS_SEMAINE, key="jour_t1")
+                        with c_d3:
+                            horaire_abs = st.selectbox("🕒 Horaire :", HORAIRES_LIST, key="horaire_t1")
+
+                        if absence_collective:
+                            st.warning(
+                                f"👥 **Absence collective sélectionnée** : l'absence sera enregistrée pour les **{len(noms_e)}** étudiant(s) de la sélection (groupe / sous-groupe pour un TD / TP, promotion pour un cours)."
                             )
 
-                    # ─── BOUTONS D'ACTION ───
-                    col_btn1, col_btn2, col_btn3 = st.columns(3)
+                        # ─── COMPTEUR NUMÉRIQUE D'ABSENCES ───
+                        if etud_non and not absence_collective and status_assid == "Absent":
+                            if not df_db_full.empty and "etud_non_eligible" in df_db_full.columns:
+                                absences_etu_matiere = df_db_full[df_db_full["etud_non_eligible"] == etud_non]
+                                nb_abs_matiere = len(absences_etu_matiere)
+                                nb_abs_justif = len(absences_etu_matiere[absences_etu_matiere.get("justifie") == True]) if "justifie" in absences_etu_matiere.columns else 0
+                            else:
+                                nb_abs_matiere = 0
+                                nb_abs_justif = 0
+
+                            if MODE_SUPABASE:
+                                abs_global = [a for a in charger_absences_supabase() if a.get("etud_non_eligible") == etud_non]
+                            else:
+                                abs_global = [a for a in st.session_state.absences if a.get("etud_non_eligible") == etud_non]
+                            nb_abs_global = len(abs_global)
+
+                            # Afficheur numérique stylisé
+                            st.markdown("<div style='margin:10px 0;'>", unsafe_allow_html=True)
+                            c1, c2, c3, c4 = st.columns(4)
+                            with c1:
+                                color = "#ef4444" if nb_abs_matiere >= 5 else "#f59e0b" if nb_abs_matiere >= 3 else "#22c55e"
+                                st.markdown(f"<div style='background:{color}15;border:2px solid {color};border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:{color};'>{nb_abs_matiere}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>🔢 Absences matiere</div></div>", unsafe_allow_html=True)
+                            with c2:
+                                st.markdown(f"<div style='background:#22c55e15;border:2px solid #22c55e;border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:#22c55e;'>{nb_abs_justif}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>✅ justifiees</div></div>", unsafe_allow_html=True)
+                            with c3:
+                                st.markdown(f"<div style='background:#3b82f615;border:2px solid #3b82f6;border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:#3b82f6;'>{nb_abs_global}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>🌍 Total global</div></div>", unsafe_allow_html=True)
+                            with c4:
+                                reste = max(0, 5 - nb_abs_matiere)
+                                color_r = "#ef4444" if reste == 0 else "#f59e0b" if reste <= 2 else "#22c55e"
+                                st.markdown(f"<div style='background:{color_r}15;border:2px solid {color_r};border-radius:12px;padding:14px;text-align:center;'><div style='font-size:28px;font-weight:800;color:{color_r};'>{reste}</div><div style='font-size:11px;color:#64748b;font-weight:600;'>⏳ Avant exclusion</div></div>", unsafe_allow_html=True)
+                            st.markdown("</div>", unsafe_allow_html=True)
+
+                            if nb_abs_matiere >= 5:
+                                st.error(f"🚫 **EXCLU de la matiere {sel_mat}** — Seuil de 5 absences atteint.")
+                            elif nb_abs_matiere == 4:
+                                st.warning(f"⚠️ Attention : 4 absences dans {sel_mat}. Une prochaine absence = exclusion.")
+                            else:
+                                st.info(f"ℹ️ {nb_abs_matiere} absence(s) dans {sel_mat}. Seuil d'exclusion : 5.")
+
+                        # ─── BOUTONS D'ACTION ───
+                        # ─── SÉLECTION POUR ANNULATION CIBLÉE ───
+                        options_annulation = {}
+                        sel_abs_a_annuler = ""
                 
-                    with col_btn1:
-                        if st.button("💾 ENREGISTRER L'ABSENCE", use_container_width=True, type="primary"):
-                            if absence_collective:
-                                if status_assid != "Absent":
-                                    st.warning("⚠️ L'enregistrement collectif nécessite le statut 'Absent'.")
-                                else:
-                                    enregistrees_collectif = 0
-                                    deja_presentes_collectif = 0
-                                    erreurs_collectif = []
+                        if etud_non:
+                            if MODE_SUPABASE:
+                                abs_etudiant_cible = [
+                                    a for a in charger_absences_supabase(sel_mat, promo_c)
+                                    if a.get("etud_non_eligible") == etud_non
+                                ]
+                            else:
+                                abs_etudiant_cible = [
+                                    a for a in st.session_state.absences
+                                    if a.get("etud_non_eligible") == etud_non
+                                    and a.get("matiere") == sel_mat
+                                    and a.get("promotion") == promo_c
+                                ]
+                    
+                            if is_enseignant_connecte:
+                                # L'enseignant ne peut annuler que SES propres signalements non justifiés
+                                abs_etudiant_cible = [a for a in abs_etudiant_cible
+                                                      if _nn_ens_abs(a.get("enseignant")) == _nn_ens_abs(sel_prof)
+                                                      and a.get("justifie") is not True]
+                                st.caption("🗑️ Vous pouvez annuler vos propres signalements non justifiés. "
+                                           "Une absence justifiée se supprime via la demande à l'administration (plus bas).")
 
-                                    for nom_collectif in noms_e:
-                                        existe_collectif = False
+                            if abs_etudiant_cible:
+                                for a in abs_etudiant_cible:
+                                    label = f"{a.get('date_absence','')} | {a.get('jour_absence','')} {a.get('horaire_absence','')} — {a.get('cause_non_eligibilite','Non justifie')}"
+                                    options_annulation[label] = a
+                        
+                                sel_abs_a_annuler = st.selectbox(
+                                    "🗑️ Choisir une absence à annuler :",
+                                    options=[""] + list(options_annulation.keys()),
+                                    key="sel_abs_annuler"
+                                )
 
-                                        if MODE_SUPABASE:
-                                            try:
-                                                resultat_collectif = supabase.table(
-                                                    "suivi_assiduite_2026"
-                                                ).select("id").eq(
-                                                    "etud_non_eligible",
-                                                    nom_collectif
-                                                ).eq(
-                                                    "matiere",
-                                                    sel_mat
-                                                ).eq(
-                                                    "jour_absence",
-                                                    jour_abs
-                                                ).eq(
-                                                    "horaire_absence",
-                                                    horaire_abs
-                                                ).eq(
-                                                    "date_absence",
-                                                    str(date_abs)
-                                                ).execute()
+                        # ─── BOUTONS D'ACTION ───
+                        col_btn1, col_btn2, col_btn3 = st.columns(3)
+                
+                        with col_btn1:
+                            if st.button("💾 ENREGISTRER L'ABSENCE", use_container_width=True, type="primary"):
+                                if absence_collective:
+                                    if status_assid != "Absent":
+                                        st.warning("⚠️ L'enregistrement collectif nécessite le statut 'Absent'.")
+                                    else:
+                                        enregistrees_collectif = 0
+                                        deja_presentes_collectif = 0
+                                        erreurs_collectif = []
 
-                                                existe_collectif = bool(
-                                                    resultat_collectif.data
+                                        for nom_collectif in noms_e:
+                                            existe_collectif = False
+
+                                            if MODE_SUPABASE:
+                                                try:
+                                                    resultat_collectif = supabase.table(
+                                                        "suivi_assiduite_2026"
+                                                    ).select("id").eq(
+                                                        "etud_non_eligible",
+                                                        nom_collectif
+                                                    ).eq(
+                                                        "matiere",
+                                                        sel_mat
+                                                    ).eq(
+                                                        "jour_absence",
+                                                        jour_abs
+                                                    ).eq(
+                                                        "horaire_absence",
+                                                        horaire_abs
+                                                    ).eq(
+                                                        "date_absence",
+                                                        str(date_abs)
+                                                    ).execute()
+
+                                                    existe_collectif = bool(
+                                                        resultat_collectif.data
+                                                    )
+                                                except Exception as erreur_verif_collectif:
+                                                    erreurs_collectif.append(
+                                                        f"{nom_collectif} : vérification impossible ({erreur_verif_collectif})"
+                                                    )
+                                                    continue
+                                            else:
+                                                existe_collectif = any(
+                                                    absence.get("etud_non_eligible") == nom_collectif
+                                                    and absence.get("matiere") == sel_mat
+                                                    and absence.get("jour_absence") == jour_abs
+                                                    and absence.get("horaire_absence") == horaire_abs
+                                                    and absence.get("date_absence") == str(date_abs)
+                                                    for absence in st.session_state.absences
                                                 )
-                                            except Exception as erreur_verif_collectif:
-                                                erreurs_collectif.append(
-                                                    f"{nom_collectif} : vérification impossible ({erreur_verif_collectif})"
-                                                )
+
+                                            if existe_collectif:
+                                                deja_presentes_collectif += 1
                                                 continue
-                                        else:
-                                            existe_collectif = any(
-                                                absence.get("etud_non_eligible") == nom_collectif
-                                                and absence.get("matiere") == sel_mat
-                                                and absence.get("jour_absence") == jour_abs
-                                                and absence.get("horaire_absence") == horaire_abs
-                                                and absence.get("date_absence") == str(date_abs)
-                                                for absence in st.session_state.absences
+
+                                            payload_collectif = {
+                                                "enseignant": sel_prof,
+                                                "matiere": sel_mat,
+                                                "promotion": promo_c,
+                                                "etud_non_eligible": nom_collectif,
+                                                "cause_non_eligibilite": (
+                                                    cause_s if cause_s else "Absence collective"
+                                                ),
+                                                "date_absence": str(date_abs),
+                                                "jour_absence": jour_abs,
+                                                "horaire_absence": horaire_abs,
+                                                "date_saisie": datetime.now().strftime(
+                                                    "%d/%m/%Y %H:%M"
+                                                ),
+                                                "justifie": False,
+                                                "absence_collective": True
+                                            }
+
+                                            try:
+                                                if MODE_SUPABASE:
+                                                    succes_collectif = enregistrer_absence_supabase(
+                                                        payload_collectif
+                                                    )
+                                                else:
+                                                    payload_collectif["id"] = (
+                                                        len(st.session_state.absences) + 1
+                                                    )
+                                                    st.session_state.absences.append(
+                                                        payload_collectif
+                                                    )
+                                                    succes_collectif = True
+
+                                                if succes_collectif:
+                                                    enregistrees_collectif += 1
+                                                else:
+                                                    erreurs_collectif.append(
+                                                        f"{nom_collectif} : échec d'enregistrement"
+                                                    )
+                                            except Exception as erreur_collectif:
+                                                erreurs_collectif.append(
+                                                    f"{nom_collectif} : {erreur_collectif}"
+                                                )
+
+                                        if enregistrees_collectif:
+                                            st.success(
+                                                f"✅ Absence collective enregistrée pour "
+                                                f"**{enregistrees_collectif}** étudiant(s) — "
+                                                f"{sel_mat}, {jour_abs} {horaire_abs}."
                                             )
 
-                                        if existe_collectif:
-                                            deja_presentes_collectif += 1
-                                            continue
+                                        if deja_presentes_collectif:
+                                            st.info(
+                                                f"ℹ️ **{deja_presentes_collectif}** absence(s) "
+                                                f"étaient déjà enregistrées et n'ont pas été dupliquées."
+                                            )
 
-                                        payload_collectif = {
+                                        if erreurs_collectif:
+                                            st.warning(
+                                                f"⚠️ {len(erreurs_collectif)} erreur(s) pendant "
+                                                f"l'enregistrement collectif."
+                                            )
+                                            st.dataframe(
+                                                pd.DataFrame(
+                                                    {"Détail des erreurs": erreurs_collectif}
+                                                ),
+                                                use_container_width=True,
+                                                hide_index=True
+                                            )
+
+                                        if enregistrees_collectif:
+                                            time.sleep(0.5)
+                                            st.rerun()
+
+                                elif not etud_non:
+                                    st.error("❌ Veuillez sélectionner un étudiant.")
+                                elif status_assid != "Absent":
+                                    st.warning("⚠️ L'enregistrement nécessite le statut 'Absent'.")
+                                else:
+                                    # ═══ VÉRIFICATION ANTI-DOUBLON ═══
+                                    absence_existante = False
+                                    if MODE_SUPABASE:
+                                        try:
+                                            res = supabase.table("suivi_assiduite_2026").select("*")                                        .eq("etud_non_eligible", etud_non)                                        .eq("matiere", sel_mat)                                        .eq("jour_absence", jour_abs)                                        .eq("horaire_absence", horaire_abs)                                        .eq("date_absence", str(date_abs)).execute()
+                                            if res.data:
+                                                absence_existante = True
+                                        except Exception:
+                                            pass
+                                    else:
+                                        for a in st.session_state.absences:
+                                            if (a.get("etud_non_eligible") == etud_non and
+                                                a.get("matiere") == sel_mat and
+                                                a.get("jour_absence") == jour_abs and
+                                                a.get("horaire_absence") == horaire_abs and
+                                                a.get("date_absence") == str(date_abs)):
+                                                absence_existante = True
+                                                break
+
+                                    if absence_existante:
+                                        st.error(f"❌ L'absence de **{etud_non}** pour **{sel_mat}** ({jour_abs} — {horaire_abs}, {date_abs}) est déjà enregistrée. Vous ne pouvez pas signaler deux fois la même séance.")
+                                    else:
+                                        payload = {
                                             "enseignant": sel_prof,
                                             "matiere": sel_mat,
                                             "promotion": promo_c,
-                                            "etud_non_eligible": nom_collectif,
-                                            "cause_non_eligibilite": (
-                                                cause_s if cause_s else "Absence collective"
-                                            ),
+                                            "etud_non_eligible": etud_non,
+                                            "cause_non_eligibilite": cause_s if cause_s else "Non justifie",
                                             "date_absence": str(date_abs),
                                             "jour_absence": jour_abs,
                                             "horaire_absence": horaire_abs,
-                                            "date_saisie": datetime.now().strftime(
-                                                "%d/%m/%Y %H:%M"
-                                            ),
-                                            "justifie": False,
-                                            "absence_collective": True
+                                            "date_saisie": datetime.now().strftime("%d/%m/%Y %H:%M"),
+                                            "justifie": False
                                         }
-
-                                        try:
-                                            if MODE_SUPABASE:
-                                                succes_collectif = enregistrer_absence_supabase(
-                                                    payload_collectif
+                                        if MODE_SUPABASE:
+                                            if enregistrer_absence_supabase(payload):
+                                                st.success(
+                                                    f"✅ Absence enregistrée pour {etud_non}. "
+                                                    "Elle est disponible dans les espaces Enseignant, Étudiant et Administrateur. "
+                                                    "Aucun e-mail n'a été envoyé."
                                                 )
-                                            else:
-                                                payload_collectif["id"] = (
-                                                    len(st.session_state.absences) + 1
-                                                )
-                                                st.session_state.absences.append(
-                                                    payload_collectif
-                                                )
-                                                succes_collectif = True
-
-                                            if succes_collectif:
-                                                enregistrees_collectif += 1
-                                            else:
-                                                erreurs_collectif.append(
-                                                    f"{nom_collectif} : échec d'enregistrement"
-                                                )
-                                        except Exception as erreur_collectif:
-                                            erreurs_collectif.append(
-                                                f"{nom_collectif} : {erreur_collectif}"
-                                            )
-
-                                    if enregistrees_collectif:
-                                        st.success(
-                                            f"✅ Absence collective enregistrée pour "
-                                            f"**{enregistrees_collectif}** étudiant(s) — "
-                                            f"{sel_mat}, {jour_abs} {horaire_abs}."
-                                        )
-
-                                    if deja_presentes_collectif:
-                                        st.info(
-                                            f"ℹ️ **{deja_presentes_collectif}** absence(s) "
-                                            f"étaient déjà enregistrées et n'ont pas été dupliquées."
-                                        )
-
-                                    if erreurs_collectif:
-                                        st.warning(
-                                            f"⚠️ {len(erreurs_collectif)} erreur(s) pendant "
-                                            f"l'enregistrement collectif."
-                                        )
-                                        st.dataframe(
-                                            pd.DataFrame(
-                                                {"Détail des erreurs": erreurs_collectif}
-                                            ),
-                                            use_container_width=True,
-                                            hide_index=True
-                                        )
-
-                                    if enregistrees_collectif:
-                                        time.sleep(0.5)
-                                        st.rerun()
-
-                            elif not etud_non:
-                                st.error("❌ Veuillez sélectionner un étudiant.")
-                            elif status_assid != "Absent":
-                                st.warning("⚠️ L'enregistrement nécessite le statut 'Absent'.")
-                            else:
-                                # ═══ VÉRIFICATION ANTI-DOUBLON ═══
-                                absence_existante = False
-                                if MODE_SUPABASE:
-                                    try:
-                                        res = supabase.table("suivi_assiduite_2026").select("*")                                        .eq("etud_non_eligible", etud_non)                                        .eq("matiere", sel_mat)                                        .eq("jour_absence", jour_abs)                                        .eq("horaire_absence", horaire_abs)                                        .eq("date_absence", str(date_abs)).execute()
-                                        if res.data:
-                                            absence_existante = True
-                                    except Exception:
-                                        pass
-                                else:
-                                    for a in st.session_state.absences:
-                                        if (a.get("etud_non_eligible") == etud_non and
-                                            a.get("matiere") == sel_mat and
-                                            a.get("jour_absence") == jour_abs and
-                                            a.get("horaire_absence") == horaire_abs and
-                                            a.get("date_absence") == str(date_abs)):
-                                            absence_existante = True
-                                            break
-
-                                if absence_existante:
-                                    st.error(f"❌ L'absence de **{etud_non}** pour **{sel_mat}** ({jour_abs} — {horaire_abs}, {date_abs}) est déjà enregistrée. Vous ne pouvez pas signaler deux fois la même séance.")
-                                else:
-                                    payload = {
-                                        "enseignant": sel_prof,
-                                        "matiere": sel_mat,
-                                        "promotion": promo_c,
-                                        "etud_non_eligible": etud_non,
-                                        "cause_non_eligibilite": cause_s if cause_s else "Non justifie",
-                                        "date_absence": str(date_abs),
-                                        "jour_absence": jour_abs,
-                                        "horaire_absence": horaire_abs,
-                                        "date_saisie": datetime.now().strftime("%d/%m/%Y %H:%M"),
-                                        "justifie": False
-                                    }
-                                    if MODE_SUPABASE:
-                                        if enregistrer_absence_supabase(payload):
+                                                time.sleep(0.5)
+                                                st.rerun()
+                                        else:
+                                            payload["id"] = len(st.session_state.absences) + 1
+                                            st.session_state.absences.append(payload)
                                             st.success(
-                                                f"✅ Absence enregistrée pour {etud_non}. "
-                                                "Elle est disponible dans les espaces Enseignant, Étudiant et Administrateur. "
+                                                f"✅ Absence enregistrée (mode local) pour {etud_non}. "
                                                 "Aucun e-mail n'a été envoyé."
                                             )
                                             time.sleep(0.5)
                                             st.rerun()
-                                    else:
-                                        payload["id"] = len(st.session_state.absences) + 1
-                                        st.session_state.absences.append(payload)
-                                        st.success(
-                                            f"✅ Absence enregistrée (mode local) pour {etud_non}. "
-                                            "Aucun e-mail n'a été envoyé."
-                                        )
+
+                        with col_btn2:
+                            if etud_non and st.button("🔄 ANNULER LA DERNIERE ABSENCE", use_container_width=True):
+                                if is_enseignant_connecte:
+                                    if supprimer_derniere_absence_enseignant(etud_non, sel_mat, promo_c, sel_prof):
+                                        st.success(f"✅ Dernière absence que vous avez signalée annulée pour {etud_non} dans {sel_mat}.")
                                         time.sleep(0.5)
                                         st.rerun()
-
-                    with col_btn2:
-                        if etud_non and st.button("🔄 ANNULER LA DERNIERE ABSENCE", use_container_width=True):
-                            if is_enseignant_connecte:
-                                if supprimer_derniere_absence_enseignant(etud_non, sel_mat, promo_c, sel_prof):
-                                    st.success(f"✅ Dernière absence que vous avez signalée annulée pour {etud_non} dans {sel_mat}.")
-                                    time.sleep(0.5)
-                                    st.rerun()
-                                else:
-                                    st.warning("⚠️ Aucune absence non justifiée signalée par vous pour cet étudiant dans cette matière.")
-                            elif MODE_SUPABASE:
-                                if supprimer_derniere_absence_supabase(etud_non, sel_mat, promo_c):
-                                    st.success(f"✅ Dernière absence annulée pour {etud_non} dans {sel_mat} ! L'exclusion est levée si applicable.")
-                                    time.sleep(0.5)
-                                    st.rerun()
-                                else:
-                                    st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
-                            else:
-                                if supprimer_derniere_absence_locale(etud_non, sel_mat, promo_c):
-                                    st.success(f"✅ Dernière absence annulée (mode local) pour {etud_non} ! L'exclusion est levée si applicable.")
-                                    time.sleep(0.5)
-                                    st.rerun()
-                                else:
-                                    st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
-
-                    with col_btn3:
-                        if sel_abs_a_annuler and st.button("❌ ANNULER L'ABSENCE CHOISIE", use_container_width=True):
-                            abs_cible = options_annulation[sel_abs_a_annuler]
-                            if is_enseignant_connecte and (
-                                    _nn_ens_abs(abs_cible.get("enseignant")) != _nn_ens_abs(sel_prof)
-                                    or abs_cible.get("justifie") is True):
-                                st.error("❌ Vous ne pouvez annuler que vos propres signalements non justifiés.")
-                            elif MODE_SUPABASE:
-                                try:
-                                    supabase.table("suivi_assiduite_2026").delete().eq("id", abs_cible["id"]).execute()
-                                    st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée pour {etud_non} !")
-                                    time.sleep(0.5)
-                                    st.rerun()
-                                except Exception as e:
-                                    st.error(f"❌ Erreur lors de la suppression : {e}")
-                            else:
-                                try:
-                                    st.session_state.absences.remove(abs_cible)
-                                    st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée (mode local) pour {etud_non} !")
-                                    time.sleep(0.5)
-                                    st.rerun()
-                                except Exception as e:
-                                    st.error(f"❌ Erreur lors de la suppression : {e}")
-                    # LISTE GLOBALE DES ABSENCES
-                    st.divider()
-                    st.subheader("📋 Liste globale des absences")
-
-                    if not df_db_full.empty and "etud_non_eligible" in df_db_full.columns:
-                        if "justifie" not in df_db_full.columns:
-                            df_db_full["justifie"] = False
-                        df_db_full["justifie"] = df_db_full["justifie"].fillna(False)
-                        df_liste = df_db_full.copy()
-                        df_liste["Statut justificatif"] = df_liste["justifie"].apply(lambda x: "✅ justifiee" if x else "❌ Non justifiee")
-                        df_count_mat = df_liste.groupby(["etud_non_eligible", "matiere"]).size().reset_index(name="Abs matiere")
-                        df_liste = df_liste.merge(df_count_mat, on=["etud_non_eligible", "matiere"], how="left")
-                        df_liste["Statut exclusion"] = df_liste["Abs matiere"].apply(lambda x: "🚫 EXCLU" if x >= 5 else "eligible")
-
-                        affichage_cols = {
-                            "enseignant": "Chargé de cours",
-                            "matiere": "matiere",
-                            "promotion": "Promotion",
-                            "etud_non_eligible": "Étudiant",
-                            "jour_absence": "Jour",
-                            "date_absence": "Date",
-                            "horaire_absence": "Horaire",
-                            "cause_non_eligibilite": "Motif",
-                            "Statut justificatif": "Justification",
-                            "Abs matiere": "🔢 Nb (cette matiere)",
-                            "Statut exclusion": "Statut"
-                        }
-                        df_aff = df_liste[list(affichage_cols.keys())].rename(columns=affichage_cols)
-                        df_aff = df_aff.sort_values(by=["Étudiant", "Date"], ascending=[True, False])
-                        st.dataframe(df_aff, use_container_width=True, hide_index=True)
-
-                        # ─── EFFACEMENT AVEC CONFIRMATION CONDITIONNELLE ───
-                        if is_admin_edt and st.button("🗑️ Effacer TOUT l'historique des absences", type="primary", key="btn_reset_all_abs"):
-                            st.session_state.confirm_reset_abs = True
-
-                        if is_admin_edt and st.session_state.get("confirm_reset_abs", False):
-                            st.error("⚠️ Cette action est IRRÉVERSIBLE ! Toutes les absences seront définitivement supprimées.")
-                            c_yes, c_no = st.columns(2)
-                            with c_yes:
-                                if st.button("✅ Oui, effacer tout", type="primary", use_container_width=True, key="confirm_yes_abs"):
-                                    if MODE_SUPABASE:
-                                        try:
-                                            supabase.table("suivi_assiduite_2026").delete().neq("id", -1).execute()
-                                            st.success("✅ Historique Supabase effacé !")
-                                        except Exception as e:
-                                            st.error(f"Erreur : {e}")
                                     else:
-                                        st.session_state.absences = []
-                                        st.success("✅ Historique local effacé !")
-                                    st.session_state.confirm_reset_abs = False
-                                    time.sleep(0.5)
-                                    st.rerun()
-                            with c_no:
-                                if st.button("❌ Non, annuler", use_container_width=True, key="confirm_no_abs"):
-                                    st.session_state.confirm_reset_abs = False
-                                    st.info("Action annulée.")
-                                    time.sleep(0.5)
-                                    st.rerun()
-                    else:
-                        st.info("ℹ️ Aucune absence enregistrée dans l'historique global.")
+                                        st.warning("⚠️ Aucune absence non justifiée signalée par vous pour cet étudiant dans cette matière.")
+                                elif MODE_SUPABASE:
+                                    if supprimer_derniere_absence_supabase(etud_non, sel_mat, promo_c):
+                                        st.success(f"✅ Dernière absence annulée pour {etud_non} dans {sel_mat} ! L'exclusion est levée si applicable.")
+                                        time.sleep(0.5)
+                                        st.rerun()
+                                    else:
+                                        st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
+                                else:
+                                    if supprimer_derniere_absence_locale(etud_non, sel_mat, promo_c):
+                                        st.success(f"✅ Dernière absence annulée (mode local) pour {etud_non} ! L'exclusion est levée si applicable.")
+                                        time.sleep(0.5)
+                                        st.rerun()
+                                    else:
+                                        st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
 
-                    # RAPPORT OFFICIEL EXCEL
-                    # ─── SUIVI DES ABSENCES SIGNALÉES PAR L'ENSEIGNANT ───
-                    if is_enseignant_connecte and sel_mat and promo_c:
+                        with col_btn3:
+                            if sel_abs_a_annuler and st.button("❌ ANNULER L'ABSENCE CHOISIE", use_container_width=True):
+                                abs_cible = options_annulation[sel_abs_a_annuler]
+                                if is_enseignant_connecte and (
+                                        _nn_ens_abs(abs_cible.get("enseignant")) != _nn_ens_abs(sel_prof)
+                                        or abs_cible.get("justifie") is True):
+                                    st.error("❌ Vous ne pouvez annuler que vos propres signalements non justifiés.")
+                                elif MODE_SUPABASE:
+                                    try:
+                                        supabase.table("suivi_assiduite_2026").delete().eq("id", abs_cible["id"]).execute()
+                                        st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée pour {etud_non} !")
+                                        time.sleep(0.5)
+                                        st.rerun()
+                                    except Exception as e:
+                                        st.error(f"❌ Erreur lors de la suppression : {e}")
+                                else:
+                                    try:
+                                        st.session_state.absences.remove(abs_cible)
+                                        st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée (mode local) pour {etud_non} !")
+                                        time.sleep(0.5)
+                                        st.rerun()
+                                    except Exception as e:
+                                        st.error(f"❌ Erreur lors de la suppression : {e}")
+                        # LISTE GLOBALE DES ABSENCES
                         st.divider()
-                        col_titre, col_deco = st.columns([4, 1])
-                        with col_titre:
-                            st.subheader("👁️ Suivi des absences que j'ai signalées")
-                        with col_deco:
-                            if st.button("🚪 Déconnexion", use_container_width=True, type="primary", key="deco_suivi_ens"):
-                                st.session_state["user_data"] = None
-                                st.rerun()
+                        st.subheader("📋 Liste globale des absences")
 
-                        # Récupération des absences de cet enseignant pour cette matiere
-                        if MODE_SUPABASE:
-                            abs_ens = charger_absences_supabase(sel_mat, promo_c)
-                            abs_ens = [a for a in abs_ens if a.get("enseignant") == sel_prof]
+                        if not df_db_full.empty and "etud_non_eligible" in df_db_full.columns:
+                            if "justifie" not in df_db_full.columns:
+                                df_db_full["justifie"] = False
+                            df_db_full["justifie"] = df_db_full["justifie"].fillna(False)
+                            df_liste = df_db_full.copy()
+                            df_liste["Statut justificatif"] = df_liste["justifie"].apply(lambda x: "✅ justifiee" if x else "❌ Non justifiee")
+                            df_count_mat = df_liste.groupby(["etud_non_eligible", "matiere"]).size().reset_index(name="Abs matiere")
+                            df_liste = df_liste.merge(df_count_mat, on=["etud_non_eligible", "matiere"], how="left")
+                            df_liste["Statut exclusion"] = df_liste["Abs matiere"].apply(lambda x: "🚫 EXCLU" if x >= 5 else "eligible")
+
+                            affichage_cols = {
+                                "enseignant": "Chargé de cours",
+                                "matiere": "matiere",
+                                "promotion": "Promotion",
+                                "etud_non_eligible": "Étudiant",
+                                "jour_absence": "Jour",
+                                "date_absence": "Date",
+                                "horaire_absence": "Horaire",
+                                "cause_non_eligibilite": "Motif",
+                                "Statut justificatif": "Justification",
+                                "Abs matiere": "🔢 Nb (cette matiere)",
+                                "Statut exclusion": "Statut"
+                            }
+                            df_aff = df_liste[list(affichage_cols.keys())].rename(columns=affichage_cols)
+                            df_aff = df_aff.sort_values(by=["Étudiant", "Date"], ascending=[True, False])
+                            st.dataframe(df_aff, use_container_width=True, hide_index=True)
+
+                            # ─── EFFACEMENT AVEC CONFIRMATION CONDITIONNELLE ───
+                            if is_admin_edt and st.button("🗑️ Effacer TOUT l'historique des absences", type="primary", key="btn_reset_all_abs"):
+                                st.session_state.confirm_reset_abs = True
+
+                            if is_admin_edt and st.session_state.get("confirm_reset_abs", False):
+                                st.error("⚠️ Cette action est IRRÉVERSIBLE ! Toutes les absences seront définitivement supprimées.")
+                                c_yes, c_no = st.columns(2)
+                                with c_yes:
+                                    if st.button("✅ Oui, effacer tout", type="primary", use_container_width=True, key="confirm_yes_abs"):
+                                        if MODE_SUPABASE:
+                                            try:
+                                                supabase.table("suivi_assiduite_2026").delete().neq("id", -1).execute()
+                                                st.success("✅ Historique Supabase effacé !")
+                                            except Exception as e:
+                                                st.error(f"Erreur : {e}")
+                                        else:
+                                            st.session_state.absences = []
+                                            st.success("✅ Historique local effacé !")
+                                        st.session_state.confirm_reset_abs = False
+                                        time.sleep(0.5)
+                                        st.rerun()
+                                with c_no:
+                                    if st.button("❌ Non, annuler", use_container_width=True, key="confirm_no_abs"):
+                                        st.session_state.confirm_reset_abs = False
+                                        st.info("Action annulée.")
+                                        time.sleep(0.5)
+                                        st.rerun()
                         else:
-                            abs_ens = [a for a in st.session_state.absences 
-                                       if a.get("enseignant") == sel_prof 
-                                       and a.get("matiere") == sel_mat 
-                                       and a.get("promotion") == promo_c]
+                            st.info("ℹ️ Aucune absence enregistrée dans l'historique global.")
 
-                        if abs_ens:
-                            # Récupérer Mat. BAC depuis df_etu
-                            col_mat_bac = None
-                            for c in df_etu.columns:
-                                c_up = str(c).strip().upper().replace(".", "").replace(" ", "").replace("_", "")
-                                if "MAT" in c_up and "BAC" in c_up:
-                                    col_mat_bac = c
-                                    break
+                        # RAPPORT OFFICIEL EXCEL
+                        # ─── SUIVI DES ABSENCES SIGNALÉES PAR L'ENSEIGNANT ───
+                        if is_enseignant_connecte and sel_mat and promo_c:
+                            st.divider()
+                            col_titre, col_deco = st.columns([4, 1])
+                            with col_titre:
+                                st.subheader("👁️ Suivi des absences que j'ai signalées")
+                            with col_deco:
+                                if st.button("🚪 Déconnexion", use_container_width=True, type="primary", key="deco_suivi_ens"):
+                                    st.session_state["user_data"] = None
+                                    st.rerun()
 
-                            # Préparer le DataFrame d'affichage par ABSENCE INDIVIDUELLE
-                            data_suivi = []
-                            for a in sorted(abs_ens, key=lambda x: (x.get("etud_non_eligible",""), x.get("date_absence",""))):
-                                nom_e = a.get("etud_non_eligible", "")
-                                d_abs = a.get("date_absence", "")
-                                j_abs = a.get("jour_absence", "")
-                                h_abs = a.get("horaire_absence", "")
-                                is_justif = a.get("justifie", False)
-
-                                # Recherche de la requête liée à CETTE séance spécifique
-                                req = trouver_derniere_requete(nom_e, sel_mat, d_abs, j_abs, h_abs)
-
-                                if req:
-                                    statut_req = req.get("statut", "—")
-                                    motif_req = req.get("motif", "—")
-                                else:
-                                    statut_req = "Aucune demande"
-                                    motif_req = "—"
-
-                                # Mat. BAC
-                                mat_bac = ""
-                                match_etu = df_etu[df_etu["Nom_Complet"].astype(str).str.strip().str.upper() == str(nom_e).strip().upper()]
-                                if not match_etu.empty and col_mat_bac:
-                                    mat_bac = str(match_etu.iloc[0].get(col_mat_bac, "")).strip()
-
-                                data_suivi.append({
-                                    "Étudiant": nom_e,
-                                    "Mat. BAC": mat_bac,
-                                    "Date absence": d_abs,
-                                    "Jour": j_abs,
-                                    "Horaire": h_abs,
-                                    "Motif initial": a.get("cause_non_eligibilite", ""),
-                                    "justifiee": "✅ Oui" if is_justif else "❌ Non",
-                                    "Statut justificatif": statut_req,
-                                    "Motif déposé": motif_req
-                                })
-
-                            df_suivi = pd.DataFrame(data_suivi)
-                            st.dataframe(df_suivi, use_container_width=True, hide_index=True)
-
-                            # L'enseignant ne peut demander la suppression que si :
-                            # 1) l'absence est justifiée dans le compte étudiant ;
-                            # 2) l'avis administratif du justificatif est Favorable.
-                            st.markdown("#### 📨 Demander à l'administration la suppression d'une absence")
-                            absences_eligibles_supp = []
-                            for absence in abs_ens:
-                                req_abs = trouver_derniere_requete(
-                                    absence.get("etud_non_eligible", ""), sel_mat,
-                                    absence.get("date_absence"), absence.get("jour_absence"),
-                                    absence.get("horaire_absence")
-                                )
-                                if absence.get("justifie") is True and req_abs and str(req_abs.get("statut", "")).strip().lower() == "favorable":
-                                    absences_eligibles_supp.append((absence, req_abs))
-
-                            demandes_existantes_ens = charger_demandes_suppression_absences(promotion=promo_c)
-                            demandes_par_abs_id = {str(d.get("absence_id")): d for d in demandes_existantes_ens
-                                                   if str(d.get("statut", "")).lower() in ("en attente", "acceptée", "refusée", "supprimée", "déjà supprimée")}
-                            options_abs_supp = {}
-                            for absence, req_abs in absences_eligibles_supp:
-                                aid = str(absence.get("id", ""))
-                                if not aid or aid in demandes_par_abs_id:
-                                    continue
-                                lib = (f"{absence.get('etud_non_eligible','')} — {absence.get('date_absence','')} — "
-                                       f"{absence.get('jour_absence','')} {absence.get('horaire_absence','')} — {sel_mat}")
-                                options_abs_supp[lib] = absence
-
-                            if options_abs_supp:
-                                choix_abs_supp = st.selectbox(
-                                    "Absence justifiée avec avis administratif favorable :",
-                                    [""] + list(options_abs_supp.keys()),
-                                    key=f"choix_demande_supp_{sel_prof}_{sel_mat}_{promo_c}"
-                                )
-                                motif_demande_supp = st.text_area(
-                                    "Motif détaillé de la demande de suppression (obligatoire) :",
-                                    key=f"motif_demande_supp_{sel_prof}_{sel_mat}_{promo_c}",
-                                    placeholder="Expliquez pourquoi cette absence doit être supprimée..."
-                                )
-                                if st.button("📨 TRANSMETTRE LA DEMANDE À L'ADMINISTRATION", key=f"btn_demande_supp_{sel_prof}_{sel_mat}_{promo_c}", use_container_width=True, disabled=preview_teacher is not None):
-                                    if not choix_abs_supp:
-                                        st.warning("Sélectionnez d'abord une absence.")
-                                    elif not motif_demande_supp.strip():
-                                        st.error("Le motif de la demande est obligatoire.")
-                                    else:
-                                        absence_cible_supp = options_abs_supp[choix_abs_supp]
-                                        payload_demande_supp = {
-                                            "absence_id": str(absence_cible_supp.get("id")),
-                                            "enseignant": str(sel_prof),
-                                            "etudiant": str(absence_cible_supp.get("etud_non_eligible", "")),
-                                            "matiere": str(absence_cible_supp.get("matiere", sel_mat)),
-                                            "promotion": str(absence_cible_supp.get("promotion", promo_c)),
-                                            "date_absence": str(absence_cible_supp.get("date_absence", "")),
-                                            "jour_absence": str(absence_cible_supp.get("jour_absence", "")),
-                                            "horaire_absence": str(absence_cible_supp.get("horaire_absence", "")),
-                                            "motif_enseignant": motif_demande_supp.strip(),
-                                            "statut": "En attente",
-                                            "date_demande": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                                        }
-                                        if enregistrer_demande_suppression_absence(payload_demande_supp):
-                                            st.success("Demande transmise à l'administration. L'absence reste visible chez l'étudiant jusqu'à la décision administrative.")
-                                            st.rerun()
-                            else:
-                                st.info("Aucune absence ne remplit actuellement les conditions. Il faut une justification déposée par l'étudiant et un avis administratif favorable. Les demandes déjà transmises ne peuvent pas être doublées.")
-
-                            # ─── EXPORT EXCEL DU SUIVI ───
-                            buf_suivi = io.BytesIO()
-                            with pd.ExcelWriter(buf_suivi, engine='xlsxwriter') as writer:
-                                df_suivi.to_excel(writer, index=False, sheet_name='Suivi_Absences')
-                                wb = writer.book
-                                ws = writer.sheets['Suivi_Absences']
-                                header_fmt = wb.add_format({
-                                    'bold': True, 'bg_color': '#1E3A8A', 'font_color': 'white',
-                                    'border': 1, 'align': 'center', 'valign': 'vcenter'
-                                })
-                                for col_num, val in enumerate(df_suivi.columns.values):
-                                    ws.write(0, col_num, val, header_fmt)
-                                ws.set_column(0, 0, 28)
-                                ws.set_column(1, 1, 14)
-                                ws.set_column(2, 4, 16)
-                                ws.set_column(5, 8, 20)
-                                ws.freeze_panes(1, 0)
-
-                            st.download_button(
-                                label="📊 Télécharger le suivi (Excel)",
-                                data=buf_suivi.getvalue(),
-                                file_name=f"Suivi_Absences_{sel_mat.replace(' ', '_')}_{promo_c}.xlsx",
-                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                use_container_width=True,
-                                key=f"dl_suivi_{sel_mat}_{promo_c}"
-                            )
-
-                            # Récapitulatif par étudiant (compteurs agrégés)
-                            st.markdown("#### 📊 Récapitulatif par étudiant")
-                            recap = {}
-                            for row in data_suivi:
-                                nom = row["Étudiant"]
-                                if nom not in recap:
-                                    recap[nom] = {"Mat. BAC": row["Mat. BAC"], "Total": 0, "justifiees": 0, "En attente": 0, "Rejetées": 0}
-                                recap[nom]["Total"] += 1
-                                if row["justifiee"] == "✅ Oui":
-                                    recap[nom]["justifiees"] += 1
-                                elif "Favorable" in row["Statut justificatif"]:
-                                    recap[nom]["justifiees"] += 1
-                                elif "Defavorable" in row["Statut justificatif"]:
-                                    recap[nom]["Rejetées"] += 1
-                                elif "En attente" in row["Statut justificatif"]:
-                                    recap[nom]["En attente"] += 1
-
-                            df_recap = pd.DataFrame([
-                                {"Étudiant": k, "Mat. BAC": v["Mat. BAC"], "Total absences": v["Total"], 
-                                 "justifiees": v["justifiees"], "En attente": v["En attente"], "Rejetées": v["Rejetées"]}
-                                for k, v in sorted(recap.items())
-                            ])
-                            st.dataframe(df_recap, use_container_width=True, hide_index=True)
-                        else:
-                            st.info("Vous n'avez signalé aucune absence pour cette matiere et cette promotion.")
-
-                    st.divider()
-                    st.subheader("📥 Rapport officiel Excel — Liste d'Éligibilité")
-
-                    toutes_promos = sorted(df_etu["Promotion"].dropna().unique().tolist())
-                    promo_rapport = st.selectbox(
-                        "🎓 Sélectionner la promotion pour le rapport :",
-                        options=toutes_promos,
-                        index=toutes_promos.index(promo_c) if promo_c in toutes_promos else 0,
-                        key="promo_rapport_select"
-                    )
-
-                    df_p_rapport = df_etu[df_etu["Promotion"].astype(str).str.strip().str.upper() == promo_rapport.upper()].copy()
-
-                    if not df_p_rapport.empty:
-                        try:
+                            # Récupération des absences de cet enseignant pour cette matiere
                             if MODE_SUPABASE:
-                                absences_cours = charger_absences_supabase(sel_mat, promo_rapport)
+                                abs_ens = charger_absences_supabase(sel_mat, promo_c)
+                                abs_ens = [a for a in abs_ens if a.get("enseignant") == sel_prof]
                             else:
-                                absences_cours = [
-                                    a for a in st.session_state.absences
-                                    if a.get("matiere") == sel_mat and a.get("promotion") == promo_rapport
-                                ]
-                            df_abs_cours = pd.DataFrame(absences_cours)
+                                abs_ens = [a for a in st.session_state.absences 
+                                           if a.get("enseignant") == sel_prof 
+                                           and a.get("matiere") == sel_mat 
+                                           and a.get("promotion") == promo_c]
 
-                            absents_noms = []
-                            absents_details = {}
-                            if not df_abs_cours.empty and "etud_non_eligible" in df_abs_cours.columns:
-                                for _, row in df_abs_cours.iterrows():
-                                    nom = row["etud_non_eligible"]
-                                    absents_noms.append(nom)
-                                    absents_details[nom] = {
-                                        "motif": row.get("cause_non_eligibilite", "Non justifie"),
-                                        "date": row.get("date_absence", ""),
-                                        "jour": row.get("jour_absence", ""),
-                                        "horaire": row.get("horaire_absence", "")
-                                    }
+                            if abs_ens:
+                                # Récupérer Mat. BAC depuis df_etu
+                                col_mat_bac = None
+                                for c in df_etu.columns:
+                                    c_up = str(c).strip().upper().replace(".", "").replace(" ", "").replace("_", "")
+                                    if "MAT" in c_up and "BAC" in c_up:
+                                        col_mat_bac = c
+                                        break
 
-                            df_liste_finale = df_p_rapport.copy()
-                            df_liste_finale["Statut"] = df_liste_finale["Nom_Complet"].apply(
-                                lambda x: "❌ Non eligible (Absent)" if x in absents_noms else "✅ eligible"
-                            )
-                            df_liste_finale["Motif du retrait"] = df_liste_finale["Nom_Complet"].map(
-                                lambda x: absents_details.get(x, {}).get("motif", "")
-                            )
-                            df_liste_finale["Date Absence"] = df_liste_finale["Nom_Complet"].map(
-                                lambda x: absents_details.get(x, {}).get("date", "")
-                            )
-                            df_liste_finale["Jour"] = df_liste_finale["Nom_Complet"].map(
-                                lambda x: absents_details.get(x, {}).get("jour", "")
-                            )
-                            df_liste_finale["Horaire"] = df_liste_finale["Nom_Complet"].map(
-                                lambda x: absents_details.get(x, {}).get("horaire", "")
-                            )
+                                # Préparer le DataFrame d'affichage par ABSENCE INDIVIDUELLE
+                                data_suivi = []
+                                for a in sorted(abs_ens, key=lambda x: (x.get("etud_non_eligible",""), x.get("date_absence",""))):
+                                    nom_e = a.get("etud_non_eligible", "")
+                                    d_abs = a.get("date_absence", "")
+                                    j_abs = a.get("jour_absence", "")
+                                    h_abs = a.get("horaire_absence", "")
+                                    is_justif = a.get("justifie", False)
 
-                            df_export = df_liste_finale[[
-                                "Nom_Complet", "Statut", "Motif du retrait",
-                                "Date Absence", "Jour", "Horaire"
-                            ]].rename(columns={
-                                "Nom_Complet": "Nom et Prénom",
-                                "Motif du retrait": "Motif absence",
-                                "Date Absence": "Date",
-                                "Horaire": "Horaire"
-                            })
-                            df_export["matiere"] = sel_mat
-                            df_export["Charge"] = sel_prof
-                            df_export["Promotion"] = promo_rapport
+                                    # Recherche de la requête liée à CETTE séance spécifique
+                                    req = trouver_derniere_requete(nom_e, sel_mat, d_abs, j_abs, h_abs)
 
-                            output = io.BytesIO()
-                            with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
-                                workbook = writer.book
-                                fmt_title = workbook.add_format({
-                                    'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter',
-                                    'bg_color': '#1E3A8A', 'font_color': 'white'
-                                })
-                                fmt_sub = workbook.add_format({
-                                    'italic': True, 'font_size': 11, 'align': 'center'
-                                })
-                                fmt_bold = workbook.add_format({'bold': True})
-                                fmt_eligible = workbook.add_format({
-                                    'bg_color': '#dcfce7', 'font_color': '#166534', 'border': 1
-                                })
-                                fmt_non_eligible = workbook.add_format({
-                                    'bg_color': '#fee2e2', 'font_color': '#991b1b', 'border': 1
-                                })
-
-                                df_export.to_excel(writer, sheet_name='Liste_Eligibilite', startrow=8, index=False)
-                                ws = writer.sheets['Liste_Eligibilite']
-
-                                ws.merge_range('A1:I1', "UNIVERSITE DJILLALI LIABES - SIDI BEL ABBES", fmt_title)
-                                ws.merge_range('A2:I2', "Faculté de génie Electrique - département d'Electrotechnique", fmt_sub)
-                                ws.merge_range('A3:I3', "LISTE D'ELIGIBILITE A L'EXAMEN", fmt_title)
-                                ws.write('A5', "matiere :", fmt_bold); ws.write('B5', sel_mat)
-                                ws.write('A6', "Enseignant :", fmt_bold); ws.write('B6', sel_prof)
-                                ws.write('D5', "Promotion :", fmt_bold); ws.write('E5', promo_rapport)
-                                ws.write('D6', "Date export :", fmt_bold); ws.write('E6', datetime.now().strftime('%d/%m/%Y'))
-
-                                ws.set_column('A:A', 28)
-                                ws.set_column('B:B', 22)
-                                ws.set_column('C:C', 28)
-                                ws.set_column('D:F', 14)
-                                ws.set_column('G:I', 20)
-
-                                for row_num in range(9, 9 + len(df_export)):
-                                    statut_val = df_export.iloc[row_num - 9]["Statut"]
-                                    if "eligible" in str(statut_val) and "Non" not in str(statut_val):
-                                        ws.set_row(row_num, None, fmt_eligible)
+                                    if req:
+                                        statut_req = req.get("statut", "—")
+                                        motif_req = req.get("motif", "—")
                                     else:
-                                        ws.set_row(row_num, None, fmt_non_eligible)
+                                        statut_req = "Aucune demande"
+                                        motif_req = "—"
 
-                                ws.freeze_panes(9, 0)
+                                    # Mat. BAC
+                                    mat_bac = ""
+                                    match_etu = df_etu[df_etu["Nom_Complet"].astype(str).str.strip().str.upper() == str(nom_e).strip().upper()]
+                                    if not match_etu.empty and col_mat_bac:
+                                        mat_bac = str(match_etu.iloc[0].get(col_mat_bac, "")).strip()
 
-                            nb_eligibles = len(df_export[df_export["Statut"].str.contains("✅")])
-                            nb_non_eligibles = len(df_export[df_export["Statut"].str.contains("❌")])
+                                    data_suivi.append({
+                                        "Étudiant": nom_e,
+                                        "Mat. BAC": mat_bac,
+                                        "Date absence": d_abs,
+                                        "Jour": j_abs,
+                                        "Horaire": h_abs,
+                                        "Motif initial": a.get("cause_non_eligibilite", ""),
+                                        "justifiee": "✅ Oui" if is_justif else "❌ Non",
+                                        "Statut justificatif": statut_req,
+                                        "Motif déposé": motif_req
+                                    })
 
-                            st.success(
-                                f"✅ Rapport généré pour **{promo_rapport}** : **{nb_eligibles}** eligible(s) | **{nb_non_eligibles}** signalé(s) comme absent(s)."
-                            )
-                            st.download_button(
-                                label="📥 Télecharger LE RAPPORT (XLSX)",
-                                data=output.getvalue(),
-                                file_name=f"Rapport_{sel_mat.replace(' ', '_')}_{promo_rapport}.xlsx",
-                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                use_container_width=True
-                            )
-                        except Exception as e:
-                            st.error(f"❌ Erreur Excel : {e}")
-                    else:
-                        st.warning(f"⚠️ Aucun étudiant trouvé pour la promotion {promo_rapport}.")
+                                df_suivi = pd.DataFrame(data_suivi)
+                                st.dataframe(df_suivi, use_container_width=True, hide_index=True)
 
-        # =============================================================================
+                                # L'enseignant ne peut demander la suppression que si :
+                                # 1) l'absence est justifiée dans le compte étudiant ;
+                                # 2) l'avis administratif du justificatif est Favorable.
+                                st.markdown("#### 📨 Demander à l'administration la suppression d'une absence")
+                                absences_eligibles_supp = []
+                                for absence in abs_ens:
+                                    req_abs = trouver_derniere_requete(
+                                        absence.get("etud_non_eligible", ""), sel_mat,
+                                        absence.get("date_absence"), absence.get("jour_absence"),
+                                        absence.get("horaire_absence")
+                                    )
+                                    if absence.get("justifie") is True and req_abs and str(req_abs.get("statut", "")).strip().lower() == "favorable":
+                                        absences_eligibles_supp.append((absence, req_abs))
+
+                                demandes_existantes_ens = charger_demandes_suppression_absences(promotion=promo_c)
+                                demandes_par_abs_id = {str(d.get("absence_id")): d for d in demandes_existantes_ens
+                                                       if str(d.get("statut", "")).lower() in ("en attente", "acceptée", "refusée", "supprimée", "déjà supprimée")}
+                                options_abs_supp = {}
+                                for absence, req_abs in absences_eligibles_supp:
+                                    aid = str(absence.get("id", ""))
+                                    if not aid or aid in demandes_par_abs_id:
+                                        continue
+                                    lib = (f"{absence.get('etud_non_eligible','')} — {absence.get('date_absence','')} — "
+                                           f"{absence.get('jour_absence','')} {absence.get('horaire_absence','')} — {sel_mat}")
+                                    options_abs_supp[lib] = absence
+
+                                if options_abs_supp:
+                                    choix_abs_supp = st.selectbox(
+                                        "Absence justifiée avec avis administratif favorable :",
+                                        [""] + list(options_abs_supp.keys()),
+                                        key=f"choix_demande_supp_{sel_prof}_{sel_mat}_{promo_c}"
+                                    )
+                                    motif_demande_supp = st.text_area(
+                                        "Motif détaillé de la demande de suppression (obligatoire) :",
+                                        key=f"motif_demande_supp_{sel_prof}_{sel_mat}_{promo_c}",
+                                        placeholder="Expliquez pourquoi cette absence doit être supprimée..."
+                                    )
+                                    if st.button("📨 TRANSMETTRE LA DEMANDE À L'ADMINISTRATION", key=f"btn_demande_supp_{sel_prof}_{sel_mat}_{promo_c}", use_container_width=True, disabled=preview_teacher is not None):
+                                        if not choix_abs_supp:
+                                            st.warning("Sélectionnez d'abord une absence.")
+                                        elif not motif_demande_supp.strip():
+                                            st.error("Le motif de la demande est obligatoire.")
+                                        else:
+                                            absence_cible_supp = options_abs_supp[choix_abs_supp]
+                                            payload_demande_supp = {
+                                                "absence_id": str(absence_cible_supp.get("id")),
+                                                "enseignant": str(sel_prof),
+                                                "etudiant": str(absence_cible_supp.get("etud_non_eligible", "")),
+                                                "matiere": str(absence_cible_supp.get("matiere", sel_mat)),
+                                                "promotion": str(absence_cible_supp.get("promotion", promo_c)),
+                                                "date_absence": str(absence_cible_supp.get("date_absence", "")),
+                                                "jour_absence": str(absence_cible_supp.get("jour_absence", "")),
+                                                "horaire_absence": str(absence_cible_supp.get("horaire_absence", "")),
+                                                "motif_enseignant": motif_demande_supp.strip(),
+                                                "statut": "En attente",
+                                                "date_demande": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                                            }
+                                            if enregistrer_demande_suppression_absence(payload_demande_supp):
+                                                st.success("Demande transmise à l'administration. L'absence reste visible chez l'étudiant jusqu'à la décision administrative.")
+                                                st.rerun()
+                                else:
+                                    st.info("Aucune absence ne remplit actuellement les conditions. Il faut une justification déposée par l'étudiant et un avis administratif favorable. Les demandes déjà transmises ne peuvent pas être doublées.")
+
+                                # ─── EXPORT EXCEL DU SUIVI ───
+                                buf_suivi = io.BytesIO()
+                                with pd.ExcelWriter(buf_suivi, engine='xlsxwriter') as writer:
+                                    df_suivi.to_excel(writer, index=False, sheet_name='Suivi_Absences')
+                                    wb = writer.book
+                                    ws = writer.sheets['Suivi_Absences']
+                                    header_fmt = wb.add_format({
+                                        'bold': True, 'bg_color': '#1E3A8A', 'font_color': 'white',
+                                        'border': 1, 'align': 'center', 'valign': 'vcenter'
+                                    })
+                                    for col_num, val in enumerate(df_suivi.columns.values):
+                                        ws.write(0, col_num, val, header_fmt)
+                                    ws.set_column(0, 0, 28)
+                                    ws.set_column(1, 1, 14)
+                                    ws.set_column(2, 4, 16)
+                                    ws.set_column(5, 8, 20)
+                                    ws.freeze_panes(1, 0)
+
+                                st.download_button(
+                                    label="📊 Télécharger le suivi (Excel)",
+                                    data=buf_suivi.getvalue(),
+                                    file_name=f"Suivi_Absences_{sel_mat.replace(' ', '_')}_{promo_c}.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    use_container_width=True,
+                                    key=f"dl_suivi_{sel_mat}_{promo_c}"
+                                )
+
+                                # Récapitulatif par étudiant (compteurs agrégés)
+                                st.markdown("#### 📊 Récapitulatif par étudiant")
+                                recap = {}
+                                for row in data_suivi:
+                                    nom = row["Étudiant"]
+                                    if nom not in recap:
+                                        recap[nom] = {"Mat. BAC": row["Mat. BAC"], "Total": 0, "justifiees": 0, "En attente": 0, "Rejetées": 0}
+                                    recap[nom]["Total"] += 1
+                                    if row["justifiee"] == "✅ Oui":
+                                        recap[nom]["justifiees"] += 1
+                                    elif "Favorable" in row["Statut justificatif"]:
+                                        recap[nom]["justifiees"] += 1
+                                    elif "Defavorable" in row["Statut justificatif"]:
+                                        recap[nom]["Rejetées"] += 1
+                                    elif "En attente" in row["Statut justificatif"]:
+                                        recap[nom]["En attente"] += 1
+
+                                df_recap = pd.DataFrame([
+                                    {"Étudiant": k, "Mat. BAC": v["Mat. BAC"], "Total absences": v["Total"], 
+                                     "justifiees": v["justifiees"], "En attente": v["En attente"], "Rejetées": v["Rejetées"]}
+                                    for k, v in sorted(recap.items())
+                                ])
+                                st.dataframe(df_recap, use_container_width=True, hide_index=True)
+                            else:
+                                st.info("Vous n'avez signalé aucune absence pour cette matiere et cette promotion.")
+
+                        st.divider()
+                        st.subheader("📥 Rapport officiel Excel — Liste d'Éligibilité")
+
+                        toutes_promos = sorted(df_etu["Promotion"].dropna().unique().tolist())
+                        promo_rapport = st.selectbox(
+                            "🎓 Sélectionner la promotion pour le rapport :",
+                            options=toutes_promos,
+                            index=toutes_promos.index(promo_c) if promo_c in toutes_promos else 0,
+                            key="promo_rapport_select"
+                        )
+
+                        df_p_rapport = df_etu[df_etu["Promotion"].astype(str).str.strip().str.upper() == promo_rapport.upper()].copy()
+
+                        if not df_p_rapport.empty:
+                            try:
+                                if MODE_SUPABASE:
+                                    absences_cours = charger_absences_supabase(sel_mat, promo_rapport)
+                                else:
+                                    absences_cours = [
+                                        a for a in st.session_state.absences
+                                        if a.get("matiere") == sel_mat and a.get("promotion") == promo_rapport
+                                    ]
+                                df_abs_cours = pd.DataFrame(absences_cours)
+
+                                absents_noms = []
+                                absents_details = {}
+                                if not df_abs_cours.empty and "etud_non_eligible" in df_abs_cours.columns:
+                                    for _, row in df_abs_cours.iterrows():
+                                        nom = row["etud_non_eligible"]
+                                        absents_noms.append(nom)
+                                        absents_details[nom] = {
+                                            "motif": row.get("cause_non_eligibilite", "Non justifie"),
+                                            "date": row.get("date_absence", ""),
+                                            "jour": row.get("jour_absence", ""),
+                                            "horaire": row.get("horaire_absence", "")
+                                        }
+
+                                df_liste_finale = df_p_rapport.copy()
+                                df_liste_finale["Statut"] = df_liste_finale["Nom_Complet"].apply(
+                                    lambda x: "❌ Non eligible (Absent)" if x in absents_noms else "✅ eligible"
+                                )
+                                df_liste_finale["Motif du retrait"] = df_liste_finale["Nom_Complet"].map(
+                                    lambda x: absents_details.get(x, {}).get("motif", "")
+                                )
+                                df_liste_finale["Date Absence"] = df_liste_finale["Nom_Complet"].map(
+                                    lambda x: absents_details.get(x, {}).get("date", "")
+                                )
+                                df_liste_finale["Jour"] = df_liste_finale["Nom_Complet"].map(
+                                    lambda x: absents_details.get(x, {}).get("jour", "")
+                                )
+                                df_liste_finale["Horaire"] = df_liste_finale["Nom_Complet"].map(
+                                    lambda x: absents_details.get(x, {}).get("horaire", "")
+                                )
+
+                                df_export = df_liste_finale[[
+                                    "Nom_Complet", "Statut", "Motif du retrait",
+                                    "Date Absence", "Jour", "Horaire"
+                                ]].rename(columns={
+                                    "Nom_Complet": "Nom et Prénom",
+                                    "Motif du retrait": "Motif absence",
+                                    "Date Absence": "Date",
+                                    "Horaire": "Horaire"
+                                })
+                                df_export["matiere"] = sel_mat
+                                df_export["Charge"] = sel_prof
+                                df_export["Promotion"] = promo_rapport
+
+                                output = io.BytesIO()
+                                with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
+                                    workbook = writer.book
+                                    fmt_title = workbook.add_format({
+                                        'bold': True, 'font_size': 14, 'align': 'center', 'valign': 'vcenter',
+                                        'bg_color': '#1E3A8A', 'font_color': 'white'
+                                    })
+                                    fmt_sub = workbook.add_format({
+                                        'italic': True, 'font_size': 11, 'align': 'center'
+                                    })
+                                    fmt_bold = workbook.add_format({'bold': True})
+                                    fmt_eligible = workbook.add_format({
+                                        'bg_color': '#dcfce7', 'font_color': '#166534', 'border': 1
+                                    })
+                                    fmt_non_eligible = workbook.add_format({
+                                        'bg_color': '#fee2e2', 'font_color': '#991b1b', 'border': 1
+                                    })
+
+                                    df_export.to_excel(writer, sheet_name='Liste_Eligibilite', startrow=8, index=False)
+                                    ws = writer.sheets['Liste_Eligibilite']
+
+                                    ws.merge_range('A1:I1', "UNIVERSITE DJILLALI LIABES - SIDI BEL ABBES", fmt_title)
+                                    ws.merge_range('A2:I2', "Faculté de génie Electrique - département d'Electrotechnique", fmt_sub)
+                                    ws.merge_range('A3:I3', "LISTE D'ELIGIBILITE A L'EXAMEN", fmt_title)
+                                    ws.write('A5', "matiere :", fmt_bold); ws.write('B5', sel_mat)
+                                    ws.write('A6', "Enseignant :", fmt_bold); ws.write('B6', sel_prof)
+                                    ws.write('D5', "Promotion :", fmt_bold); ws.write('E5', promo_rapport)
+                                    ws.write('D6', "Date export :", fmt_bold); ws.write('E6', datetime.now().strftime('%d/%m/%Y'))
+
+                                    ws.set_column('A:A', 28)
+                                    ws.set_column('B:B', 22)
+                                    ws.set_column('C:C', 28)
+                                    ws.set_column('D:F', 14)
+                                    ws.set_column('G:I', 20)
+
+                                    for row_num in range(9, 9 + len(df_export)):
+                                        statut_val = df_export.iloc[row_num - 9]["Statut"]
+                                        if "eligible" in str(statut_val) and "Non" not in str(statut_val):
+                                            ws.set_row(row_num, None, fmt_eligible)
+                                        else:
+                                            ws.set_row(row_num, None, fmt_non_eligible)
+
+                                    ws.freeze_panes(9, 0)
+
+                                nb_eligibles = len(df_export[df_export["Statut"].str.contains("✅")])
+                                nb_non_eligibles = len(df_export[df_export["Statut"].str.contains("❌")])
+
+                                st.success(
+                                    f"✅ Rapport généré pour **{promo_rapport}** : **{nb_eligibles}** eligible(s) | **{nb_non_eligibles}** signalé(s) comme absent(s)."
+                                )
+                                st.download_button(
+                                    label="📥 Télecharger LE RAPPORT (XLSX)",
+                                    data=output.getvalue(),
+                                    file_name=f"Rapport_{sel_mat.replace(' ', '_')}_{promo_rapport}.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    use_container_width=True
+                                )
+                            except Exception as e:
+                                st.error(f"❌ Erreur Excel : {e}")
+                        else:
+                            st.warning(f"⚠️ Aucun étudiant trouvé pour la promotion {promo_rapport}.")
+
+            # =============================================================================
         # ONGLET 2 : GESTION DES JUSTIFICATIFS
         # =============================================================================
         if not is_enseignant_connecte:
@@ -9852,884 +9876,886 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
         # ONGLET 3 : BILANS ET EXPORTS
         # =============================================================================
         if not is_enseignant_connecte:
-            with tab3:
-                st.header("📊 bilans d'assiduité")
+            if not (étudiant_connecte and not (is_admin_edt or is_enseignant_connecte)):
+                with tab3:
+                    st.header("📊 bilans d'assiduité")
 
-                # -----------------------------------------------------------------
-                # BILAN GÉNÉRAL DES ABSENCES — TOUTES PROMOTIONS DE LA FACULTÉ
-                # Les données proviennent des signalements enseignants et des
-                # demandes de justificatifs déjà enregistrés dans Supabase.
-                # -----------------------------------------------------------------
-                st.divider()
-                st.subheader("🌐 Bilan général des absences — toutes les promotions")
-                st.caption(
-                    "Registre détaillé des absences signalées par les enseignants, "
-                    "avec le justificatif étudiant et la décision administrative."
-                )
-
-                if MODE_SUPABASE:
-                    _absences_globales = charger_absences_supabase()
-                    # Les absences supprimées/archivées restent consultables dans
-                    # la corbeille Supabase : on les ajoute au bilan historique.
-                    try:
-                        _absences_archivees_globales = []
-                        _debut_archive_global, _taille_archive_global = 0, 1000
-                        while True:
-                            _page_archive_global = (
-                                supabase.table("suivi_assiduite_corbeille")
-                                .select("*")
-                                .range(
-                                    _debut_archive_global,
-                                    _debut_archive_global + _taille_archive_global - 1
-                                ).execute().data or []
-                            )
-                            _absences_archivees_globales.extend(_page_archive_global)
-                            if len(_page_archive_global) < _taille_archive_global:
-                                break
-                            _debut_archive_global += _taille_archive_global
-                        for _absence_archivee in _absences_archivees_globales:
-                            _absence_archivee["_archivee_bilan"] = True
-                        _absences_globales.extend(_absences_archivees_globales)
-                    except Exception as _err_archive_bilan:
-                        st.warning(
-                            "La corbeille des absences n'a pas pu être lue. "
-                            "Le bilan affiche les absences encore présentes dans le registre actif. "
-                            f"Détail : {_err_archive_bilan}"
-                        )
-                    _requetes_globales = charger_requetes_supabase()
-                else:
-                    _absences_globales = list(st.session_state.get("absences", []))
-                    _requetes_globales = list(st.session_state.get("requetes", []))
-
-                def _cle_bilan_absence(_d, _etudiant_key):
-                    def _n(_v):
-                        return " ".join(str(_v or "").strip().casefold().split())
-                    return (
-                        _n(_d.get(_etudiant_key)),
-                        _n(_d.get("matiere")),
-                        _n(_d.get("promotion")),
-                        _n(_d.get("date_absence")),
-                        _n(_d.get("jour_absence")),
-                        _n(_d.get("horaire_absence")),
+                    # -----------------------------------------------------------------
+                    # BILAN GÉNÉRAL DES ABSENCES — TOUTES PROMOTIONS DE LA FACULTÉ
+                    # Les données proviennent des signalements enseignants et des
+                    # demandes de justificatifs déjà enregistrés dans Supabase.
+                    # -----------------------------------------------------------------
+                    st.divider()
+                    st.subheader("🌐 Bilan général des absences — toutes les promotions")
+                    st.caption(
+                        "Registre détaillé des absences signalées par les enseignants, "
+                        "avec le justificatif étudiant et la décision administrative."
                     )
 
-                _index_requetes_bilan = {}
-                for _rq in _requetes_globales:
-                    _cle_rq = _cle_bilan_absence(_rq, "nom_etudiant")
-                    # Les demandes sont parcourues dans l'ordre de la base ;
-                    # la dernière demande rencontrée pour une séance prévaut.
-                    _index_requetes_bilan[_cle_rq] = _rq
-
-                _lignes_bilan_global = []
-                for _ab in _absences_globales:
-                    _cle_ab = _cle_bilan_absence(_ab, "etud_non_eligible")
-                    _rq = _index_requetes_bilan.get(_cle_ab, {})
-                    _justifie = _ab.get("justifie") is True
-                    _statut_req = str(_rq.get("statut") or "").strip()
-
-                    if _statut_req:
-                        _avis_admin = _statut_req
-                    elif _justifie:
-                        _avis_admin = "Favorable (absence déjà marquée justifiée)"
-                    else:
-                        _avis_admin = "Aucun avis — aucune demande déposée"
-
-                    if _statut_req == "En attente":
-                        _etat_justificatif = "Déposé — en attente"
-                    elif _statut_req == "Favorable":
-                        _etat_justificatif = "Déposé — accepté"
-                    elif _statut_req in ("Defavorable", "Défavorable"):
-                        _etat_justificatif = "Déposé — rejeté"
-                    elif _justifie:
-                        _etat_justificatif = "Justifiée"
-                    else:
-                        _etat_justificatif = "Non justifiée / aucun justificatif déposé"
-
-                    _date_decision = (
-                        _rq.get("date_decision")
-                        or _rq.get("updated_at")
-                        or _rq.get("date_traitement")
-                        or _rq.get("traite_le")
-                        or _rq.get("date_avis")
-                        or ""
-                    )
-
-                    _lignes_bilan_global.append({
-                        "Enseignant ayant signalé": _ab.get("enseignant", ""),
-                        "Étudiant": _ab.get("etud_non_eligible", ""),
-                        "Promotion": _ab.get("promotion", ""),
-                        "Matière / enseignement": _ab.get("matiere", ""),
-                        "Date d'absence": _ab.get("date_absence", ""),
-                        "Jour": _ab.get("jour_absence", ""),
-                        "Heure / créneau": _ab.get("horaire_absence", ""),
-                        "Date du signalement": _ab.get("date_saisie", ""),
-                        "État du registre": "Archivée / supprimée" if _ab.get("_archivee_bilan") else "Active",
-                        "Justificatif étudiant": _etat_justificatif,
-                        "Date de dépôt du justificatif": _rq.get("date_demande", ""),
-                        "Motif déclaré par l'étudiant": _rq.get("motif", ""),
-                        "Avis administratif": _avis_admin,
-                        "Date de décision administrative": _date_decision or "Non enregistrée",
-                        "Décision prise par": _rq.get("decide_par", ""),
-                        "Motif du rejet administratif": _rq.get("motif_rejet", ""),
-                        "Absence justifiée (base)": "Oui" if _justifie else "Non",
-                    })
-
-                if _lignes_bilan_global:
-                    _df_bilan_global = pd.DataFrame(_lignes_bilan_global)
-
-                    _c_filtres = st.columns(3)
-                    with _c_filtres[0]:
-                        _promos_globales = sorted(
-                            [str(x) for x in _df_bilan_global["Promotion"].dropna().unique() if str(x).strip()]
-                        )
-                        _filtre_promo_global = st.selectbox(
-                            "Promotion (bilan général)",
-                            ["Toutes"] + _promos_globales,
-                            key="bilan_general_promotion"
-                        )
-                    with _c_filtres[1]:
-                        _enseignants_globaux = sorted(
-                            [str(x) for x in _df_bilan_global["Enseignant ayant signalé"].dropna().unique() if str(x).strip()]
-                        )
-                        _filtre_enseignant_global = st.selectbox(
-                            "Enseignant",
-                            ["Tous"] + _enseignants_globaux,
-                            key="bilan_general_enseignant"
-                        )
-                    with _c_filtres[2]:
-                        _matieres_globales = sorted(
-                            [str(x) for x in _df_bilan_global["Matière / enseignement"].dropna().unique() if str(x).strip()]
-                        )
-                        _filtre_matiere_global = st.selectbox(
-                            "Matière",
-                            ["Toutes"] + _matieres_globales,
-                            key="bilan_general_matiere"
-                        )
-
-                    _c_filtres2 = st.columns(2)
-                    with _c_filtres2[0]:
-                        _etats_justif = sorted(_df_bilan_global["Justificatif étudiant"].fillna("").astype(str).unique())
-                        _filtre_justif_global = st.selectbox(
-                            "État du justificatif",
-                            ["Tous"] + _etats_justif,
-                            key="bilan_general_justificatif"
-                        )
-                    with _c_filtres2[1]:
-                        _avis_possibles = sorted(_df_bilan_global["Avis administratif"].fillna("").astype(str).unique())
-                        _filtre_avis_global = st.selectbox(
-                            "Avis de l'administration",
-                            ["Tous"] + _avis_possibles,
-                            key="bilan_general_avis"
-                        )
-
-                    # Liste déroulante alimentée directement par le fichier source
-                    # officiel des étudiants. Le matricule permet de différencier
-                    # les homonymes et de conserver les promotions distinctes.
-                    _options_etudiants_source = {"Tous les étudiants": None}
-                    try:
-                        _df_source_etudiants_bilan = df_etu.copy() if isinstance(df_etu, pd.DataFrame) else pd.DataFrame()
-                        if _df_source_etudiants_bilan.empty and os.path.exists(FILE_ETUDIANTS):
-                            _df_source_etudiants_bilan = lire_excel_robuste(FILE_ETUDIANTS)
-                        if not _df_source_etudiants_bilan.empty:
-                            _cols_etu_bilan = detecter_colonnes_etudiant(_df_source_etudiants_bilan)
-                            _col_nom_bilan = _cols_etu_bilan.get("nom")
-                            _col_prenom_bilan = _cols_etu_bilan.get("prenom")
-                            _col_mat_bilan = _cols_etu_bilan.get("mat_etud") or _cols_etu_bilan.get("mat_bac")
-                            _col_promo_bilan = _cols_etu_bilan.get("promotion")
-
-                            for _, _row_etu_bilan in _df_source_etudiants_bilan.iterrows():
-                                _nom_bilan = str(_row_etu_bilan.get(_col_nom_bilan, "") if _col_nom_bilan else "").strip()
-                                _prenom_bilan = str(_row_etu_bilan.get(_col_prenom_bilan, "") if _col_prenom_bilan else "").strip()
-                                _mat_bilan = normaliser_mat_etudiant(_row_etu_bilan.get(_col_mat_bilan, "") if _col_mat_bilan else "")
-                                _promo_bilan = str(_row_etu_bilan.get(_col_promo_bilan, "") if _col_promo_bilan else "").strip()
-                                _nom_bilan = "" if _nom_bilan.lower() in ("nan", "none") else _nom_bilan
-                                _prenom_bilan = "" if _prenom_bilan.lower() in ("nan", "none") else _prenom_bilan
-                                _promo_bilan = "" if _promo_bilan.lower() in ("nan", "none") else _promo_bilan
-                                _identite_bilan = " ".join(x for x in [_nom_bilan, _prenom_bilan] if x).strip()
-                                if not _identite_bilan and not _mat_bilan:
-                                    continue
-                                _libelle_bilan = _identite_bilan or "Étudiant sans nom"
-                                if _mat_bilan:
-                                    _libelle_bilan += f" — Mat. { _mat_bilan }"
-                                if _promo_bilan:
-                                    _libelle_bilan += f" — {_promo_bilan}"
-                                _cle_option_bilan = _libelle_bilan
-                                _suffixe_option_bilan = 2
-                                while _cle_option_bilan in _options_etudiants_source:
-                                    _cle_option_bilan = f"{_libelle_bilan} ({_suffixe_option_bilan})"
-                                    _suffixe_option_bilan += 1
-                                _options_etudiants_source[_cle_option_bilan] = {
-                                    "nom_complet": _identite_bilan,
-                                    "matricule": _mat_bilan,
-                                    "promotion": _promo_bilan,
-                                }
-                    except Exception as _err_liste_etu_bilan:
-                        st.warning(f"La liste source des étudiants n'a pas pu être chargée : {_err_liste_etu_bilan}")
-
-                    _choix_etudiant_global = st.selectbox(
-                        "Rechercher un étudiant (nom ou matricule)",
-                        options=list(_options_etudiants_source.keys()),
-                        index=0,
-                        key="bilan_general_recherche_etudiant_liste",
-                        help="La liste est chargée depuis le fichier source Liste des étudiants_2026-2027.xlsx."
-                    )
-
-                    _df_global_filtre = _df_bilan_global.copy()
-                    if _filtre_promo_global != "Toutes":
-                        _df_global_filtre = _df_global_filtre[
-                            _df_global_filtre["Promotion"].astype(str) == _filtre_promo_global
-                        ]
-                    if _filtre_enseignant_global != "Tous":
-                        _df_global_filtre = _df_global_filtre[
-                            _df_global_filtre["Enseignant ayant signalé"].astype(str) == _filtre_enseignant_global
-                        ]
-                    if _filtre_matiere_global != "Toutes":
-                        _df_global_filtre = _df_global_filtre[
-                            _df_global_filtre["Matière / enseignement"].astype(str) == _filtre_matiere_global
-                        ]
-                    if _filtre_justif_global != "Tous":
-                        _df_global_filtre = _df_global_filtre[
-                            _df_global_filtre["Justificatif étudiant"].astype(str) == _filtre_justif_global
-                        ]
-                    if _filtre_avis_global != "Tous":
-                        _df_global_filtre = _df_global_filtre[
-                            _df_global_filtre["Avis administratif"].astype(str) == _filtre_avis_global
-                        ]
-                    _etudiant_selectionne_global = _options_etudiants_source.get(_choix_etudiant_global)
-                    if _etudiant_selectionne_global:
-                        _nom_selectionne_global = str(_etudiant_selectionne_global.get("nom_complet", "")).strip()
-                        _mat_selectionne_global = str(_etudiant_selectionne_global.get("matricule", "")).strip()
-                        _serie_noms_absences = _df_global_filtre["Étudiant"].fillna("").astype(str)
-                        _masque_etudiant_global = pd.Series(False, index=_df_global_filtre.index)
-                        if _nom_selectionne_global:
-                            _masque_etudiant_global = _masque_etudiant_global | _serie_noms_absences.str.contains(
-                                re.escape(_nom_selectionne_global), case=False, na=False
-                            )
-                        if _mat_selectionne_global:
-                            _masque_etudiant_global = _masque_etudiant_global | _serie_noms_absences.str.contains(
-                                re.escape(_mat_selectionne_global), case=False, na=False
-                            )
-                        _df_global_filtre = _df_global_filtre[_masque_etudiant_global]
-
-                    _m1, _m2, _m3 = st.columns(3)
-                    _m1.metric("Absences enregistrées", len(_df_global_filtre))
-                    _m2.metric(
-                        "Absences justifiées",
-                        int((_df_global_filtre["Absence justifiée (base)"] == "Oui").sum())
-                    )
-                    _m3.metric(
-                        "Sans avis administratif",
-                        int(_df_global_filtre["Avis administratif"].astype(str).str.startswith("Aucun avis").sum())
-                    )
-
-                    st.dataframe(
-                        _df_global_filtre,
-                        use_container_width=True,
-                        hide_index=True
-                    )
-
-                    # Export Excel multi-feuilles : détail filtré + synthèses globales.
-                    _buf_bilan_global = io.BytesIO()
-                    with pd.ExcelWriter(_buf_bilan_global, engine="xlsxwriter") as _writer_global:
-                        _df_global_filtre.to_excel(
-                            _writer_global, index=False, sheet_name="Absences détail"
-                        )
-                        _synthese_promo_global = (
-                            _df_bilan_global.groupby("Promotion", dropna=False)
-                            .agg(
-                                Nombre_absences=("Étudiant", "size"),
-                                Nombre_justifiees=("Absence justifiée (base)", lambda x: (x == "Oui").sum()),
-                            ).reset_index()
-                        )
-                        _synthese_enseignant_global = (
-                            _df_bilan_global.groupby("Enseignant ayant signalé", dropna=False)
-                            .size().reset_index(name="Nombre_absences_signalees")
-                            .sort_values("Nombre_absences_signalees", ascending=False)
-                        )
-                        _synthese_matiere_global = (
-                            _df_bilan_global.groupby(
-                                ["Promotion", "Matière / enseignement"], dropna=False
-                            ).size().reset_index(name="Nombre_absences")
-                            .sort_values("Nombre_absences", ascending=False)
-                        )
-                        _synthese_promo_global.to_excel(
-                            _writer_global, index=False, sheet_name="Synthèse promotions"
-                        )
-                        _synthese_enseignant_global.to_excel(
-                            _writer_global, index=False, sheet_name="Synthèse enseignants"
-                        )
-                        _synthese_matiere_global.to_excel(
-                            _writer_global, index=False, sheet_name="Synthèse matières"
-                        )
-
-                        for _nom_feuille, _df_feuille in [
-                            ("Absences détail", _df_global_filtre),
-                            ("Synthèse promotions", _synthese_promo_global),
-                            ("Synthèse enseignants", _synthese_enseignant_global),
-                            ("Synthèse matières", _synthese_matiere_global),
-                        ]:
-                            _ws_global = _writer_global.sheets[_nom_feuille]
-                            _ws_global.freeze_panes(1, 0)
-                            _ws_global.autofilter(0, 0, max(0, len(_df_feuille)), max(0, len(_df_feuille.columns) - 1))
-                            for _col_idx, _col_name in enumerate(_df_feuille.columns):
-                                _largeur = min(max(len(str(_col_name)) + 3, 14), 34)
-                                _ws_global.set_column(_col_idx, _col_idx, _largeur)
-
-                    st.download_button(
-                        "📥 Télécharger le bilan général complet en Excel",
-                        data=_buf_bilan_global.getvalue(),
-                        file_name="Bilan_general_absences_faculte.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        key="telecharger_bilan_general_absences_faculte",
-                        use_container_width=True,
-                    )
-                else:
-                    st.info("Aucune absence signalée n'est actuellement enregistrée dans le registre.")
-
-                # Vérification code d'accès pour les bilans et exports
-                if not is_enseignant_connecte and not is_admin_edt:
-                    pwd_tab3 = st.text_input("🔑 Code d'accès Admin :", type="password", key="pwd_tab3")
-                    if pwd_tab3 != CODE_ADMIN:
-                        if pwd_tab3 != "":
-                            st.error("❌ Code incorrect.")
-                        st.info("ℹ️ Veuillez saisir le code administrateur pour accéder aux bilans et exports.")
-                        st.stop()
-
-                promo_filtre = st.selectbox(
-                    "Filtrer par Promotion :",
-                    sorted(df_etu["Promotion"].dropna().unique().tolist()),
-                    key="promo_bilan"
-                )
-
-                if MODE_SUPABASE:
-                    data_hist = charger_requetes_supabase(promotion=promo_filtre)
-                else:
-                    data_hist = [r for r in st.session_state.requetes if r.get("promotion") == promo_filtre]
-
-                # Traitement administratif des demandes motivées de suppression.
-                st.markdown("#### 🗑️ Demandes motivées de suppression d'absences")
-                demandes_supp_admin = charger_demandes_suppression_absences(
-                    statut="En attente", promotion=promo_filtre
-                )
-                if demandes_supp_admin:
-                    st.info(f"{len(demandes_supp_admin)} demande(s) attend(ent) votre décision. Aucune absence n'est supprimée avant votre validation.")
-                    choix_admin_supp = {}
-                    for dem in demandes_supp_admin:
-                        lib_dem = (f"{dem.get('etudiant','')} — {dem.get('matiere','')} — "
-                                   f"{dem.get('date_absence','')} — {dem.get('jour_absence','')} {dem.get('horaire_absence','')} "
-                                   f"(enseignant : {dem.get('enseignant','')})")
-                        choix_admin_supp[lib_dem] = dem
-                    selection_admin_supp = st.multiselect(
-                        "Cocher une ou plusieurs demandes à traiter :",
-                        options=list(choix_admin_supp.keys()),
-                        key=f"multi_supp_admin_{promo_filtre}"
-                    )
-                    motif_selection_admin = st.text_input(
-                        "Observation administrative (facultative) :",
-                        key=f"obs_supp_admin_{promo_filtre}"
-                    )
-                    col_val_supp, col_ref_supp = st.columns(2)
-                    with col_val_supp:
-                        if st.button("✅ VALIDER ET SUPPRIMER LES ABSENCES COCHÉES", key=f"valider_supp_admin_{promo_filtre}", use_container_width=True, disabled=not selection_admin_supp):
-                            nb_ok = 0
-                            for lib_dem in selection_admin_supp:
-                                dem = choix_admin_supp[lib_dem]
-                                dem["observation_admin"] = motif_selection_admin.strip()
-                                if traiter_demande_suppression_absence(dem, "Supprimée", "Administration"):
-                                    nb_ok += 1
-                            st.success(f"{nb_ok} demande(s) traitée(s). Les absences validées ne sont plus visibles dans les comptes étudiants.")
-                            st.rerun()
-                    with col_ref_supp:
-                        if st.button("❌ REFUSER LES DEMANDES COCHÉES", key=f"refuser_supp_admin_{promo_filtre}", use_container_width=True, disabled=not selection_admin_supp):
-                            nb_ref = 0
-                            for lib_dem in selection_admin_supp:
-                                if traiter_demande_suppression_absence(choix_admin_supp[lib_dem], "Refusée", "Administration"):
-                                    nb_ref += 1
-                            st.warning(f"{nb_ref} demande(s) refusée(s). Les absences restent enregistrées dans les comptes étudiants.")
-                            st.rerun()
-
-                    for idx_dem, (lib_dem, dem) in enumerate(choix_admin_supp.items()):
-                        with st.expander(f"📄 {lib_dem}"):
-                            st.write(f"**Motif de l'enseignant :** {dem.get('motif_enseignant','—')}")
-                            st.write(f"**Date de la demande :** {dem.get('date_demande','—')}")
-                            ca, cr = st.columns(2)
-                            if ca.button("✅ Valider cette demande", key=f"admin_val_one_{dem.get('id',idx_dem)}", use_container_width=True):
-                                if traiter_demande_suppression_absence(dem, "Supprimée", "Administration"):
-                                    st.success("Absence supprimée et demande archivée.")
-                                    st.rerun()
-                            if cr.button("❌ Refuser cette demande", key=f"admin_ref_one_{dem.get('id',idx_dem)}", use_container_width=True):
-                                if traiter_demande_suppression_absence(dem, "Refusée", "Administration"):
-                                    st.warning("Demande refusée. L'absence reste dans le compte étudiant.")
-                                    st.rerun()
-                else:
-                    st.success("Aucune demande de suppression en attente pour cette promotion.")
-
-                # Historique consultable : la ligne d'absence est retirée, mais la demande et la décision restent archivées.
-                historique_supp_admin = [d for d in charger_demandes_suppression_absences(promotion=promo_filtre)
-                                          if str(d.get("statut", "")).lower() != "en attente"]
-                if historique_supp_admin:
-                    with st.expander("🗂️ Historique des demandes de suppression traitées"):
-                        cols_hist = [c for c in ["date_demande", "enseignant", "etudiant", "matiere", "date_absence", "motif_enseignant", "statut", "date_decision", "decide_par"] if c in pd.DataFrame(historique_supp_admin).columns]
-                        st.dataframe(pd.DataFrame(historique_supp_admin)[cols_hist], use_container_width=True, hide_index=True)
-
-
-                if data_hist:
-                    df_tab = pd.DataFrame(data_hist)
-
-                    def trouver_enseignant_par_matiere(matiere):
-                        rows = df_edt[df_edt["Enseignements"] == matiere]
-                        if not rows.empty:
-                            return str(rows.iloc[0]["Enseignants"])
-                        return "Non assigne"
-
-                    df_tab["Charge"] = df_tab["matiere"].apply(trouver_enseignant_par_matiere)
-
-                    df_tab = df_tab[["date_demande", "promotion", "Charge",
-                                     "nom_etudiant", "matiere", "motif", "statut"]]
-                    df_tab.columns = ["Date", "Promotion", "Charge", "Étudiant", "matiere", "Motif", "Statut"]
-
-                    st.subheader("📋 Avis admimistratif d'assiduité")
-                    st.dataframe(df_tab, use_container_width=True, hide_index=True)
-
-                    buf_xl = io.BytesIO()
-                    with pd.ExcelWriter(buf_xl, engine='xlsxwriter') as w:
-                        df_tab.to_excel(w, index=False, sheet_name='Registre')
-
-                    c1, c2 = st.columns(2)
-                    with c1:
-                        st.download_button(
-                            "📥 EXCEL",
-                            buf_xl.getvalue(),
-                            f"Registre_{promo_filtre}.xlsx",
-                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True
-                        )
-                    with c2:
-                        html_reg = Génerer_page_html(df_tab, "Registre général", df_tab.columns, df_tab.columns)
-                        st.download_button(
-                            "🌐 HTML",
-                            html_reg,
-                            f"Registre_{promo_filtre}.html",
-                            "text/html",
-                            use_container_width=True
-                        )
-
-                    st.subheader("📚 Compteur d'assuiduité par matière")
-                    df_bilan_mat = df_tab.groupby(["Étudiant", "matiere", "Charge", "Promotion"]).size().reset_index(name="Nombre d'Absences")
-                    st.dataframe(df_bilan_mat, use_container_width=True, hide_index=True)
-
-                    buf_mat = io.BytesIO()
-                    with pd.ExcelWriter(buf_mat, engine='xlsxwriter') as w:
-                        df_bilan_mat.to_excel(w, index=False, sheet_name='Absences_matiere')
-
-                    c3, c4 = st.columns(2)
-                    with c3:
-                        st.download_button(
-                            "📥 EXCEL",
-                            buf_mat.getvalue(),
-                            f"Bilan_matiere_{promo_filtre}.xlsx",
-                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True
-                        )
-                    with c4:
-                        html_mat = Génerer_page_html(df_bilan_mat, "Bilan par matiere", df_bilan_mat.columns, df_bilan_mat.columns)
-                        st.download_button(
-                            "🌐 HTML",
-                            html_mat,
-                            f"Bilan_matiere_{promo_filtre}.html",
-                            "text/html",
-                            use_container_width=True
-                        )
-
-                    st.subheader("👥 Total des Absences par Étudiant")
-                    df_bilan_etud = df_tab.groupby(["Étudiant", "Promotion"]).size().reset_index(name="Total Absences")
-                    df_bilan_etud = df_bilan_etud.sort_values(by="Total Absences", ascending=False)
-                    st.dataframe(df_bilan_etud, use_container_width=True, hide_index=True)
-
-                    buf_etud = io.BytesIO()
-                    with pd.ExcelWriter(buf_etud, engine='xlsxwriter') as w:
-                        df_bilan_etud.to_excel(w, index=False, sheet_name='Total_Étudiant')
-
-                    c5, c6 = st.columns(2)
-                    with c5:
-                        st.download_button(
-                            "📥 EXCEL",
-                            buf_etud.getvalue(),
-                            f"Total_Étudiants_{promo_filtre}.xlsx",
-                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True
-                        )
-                    with c6:
-                        html_etud = Génerer_page_html(df_bilan_etud, "Total par Étudiant", df_bilan_etud.columns, df_bilan_etud.columns)
-                        st.download_button(
-                            "🌐 HTML",
-                            html_etud,
-                            f"Total_Étudiants_{promo_filtre}.html",
-                            "text/html",
-                            use_container_width=True
-                        )
-                else:
-                    st.info(f"ℹ️ Aucun historique pour {promo_filtre}.")
-
-                st.divider()
-                st.subheader("📊 Bilan des absences par promotion")
-
-                promo_abs = st.selectbox(
-                    "Filtrer les absences par promotion :",
-                    sorted(df_etu["Promotion"].dropna().unique().tolist()),
-                    key="promo_abs_bilan"
-                )
-
-                if MODE_SUPABASE:
-                    abs_promo = charger_absences_supabase(promotion=promo_abs)
-                else:
-                    abs_promo = [a for a in st.session_state.absences if a.get("promotion") == promo_abs]
-
-                if abs_promo:
-                    df_abs = pd.DataFrame(abs_promo)
-                    if "justifie" not in df_abs.columns:
-                        df_abs["justifie"] = False
-
-                    df_abs_count = df_abs.groupby(["etud_non_eligible", "matiere"]).agg(
-                        Nombre_Absences=("etud_non_eligible", "size"),
-                        Dont_justifiees=("justifie", lambda x: (x == True).sum())
-                    ).reset_index()
-                    df_abs_count["Dont_Non_justifiees"] = df_abs_count["Nombre_Absences"] - df_abs_count["Dont_justifiees"]
-                    df_abs_count["Statut"] = df_abs_count["Nombre_Absences"].apply(lambda x: "🚫 EXCLU" if x >= 5 else "Sous seuil")
-                    df_abs_count = df_abs_count.sort_values(by="Nombre_Absences", ascending=False)
-
-                    st.dataframe(df_abs_count, use_container_width=True, hide_index=True)
-
-                    buf_abs = io.BytesIO()
-                    with pd.ExcelWriter(buf_abs, engine='xlsxwriter') as w:
-                        df_abs_count.to_excel(w, index=False, sheet_name='Absences_Directes')
-                    st.download_button(
-                        "📥 Exporter absences directes (XLSX)",
-                        buf_abs.getvalue(),
-                        f"Absences_Directes_{promo_abs}.xlsx",
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        use_container_width=True
-                    )
-                else:
-                    st.info(f"ℹ️ Aucune absence directe enregistrée pour {promo_abs}.")
-
-
-    # =============================================================================
-    # MODULE 2 : GESTION DES EDTs & ADMINISTRATION
-    # =============================================================================
- 
-            with tab4:
-                st.header("👤 Informations détaillées d'un étudiant")
-                st.caption("Recherche par Mat. Étudiant = N° inscription des comptes institutionnels.")
-
-                # Accès réservé
-                if not (is_enseignant_connecte or is_admin_edt):
-                    st.info("ℹ️ Cet onglet est réservé aux enseignants et administrateurs.")
-                else:
-                    if df_etu.empty:
-                        st.error("❌ Données étudiants non disponibles.")
-                    else:
-                        # Préparation : s'assurer que Nom_Complet existe
-                        if "Nom_Complet" not in df_etu.columns:
-                            col_n = next((c for c in df_etu.columns if c.strip().upper() == "NOM"), None)
-                            col_p = next((c for c in df_etu.columns if c.strip().upper() in ["PRÉNOM", "PRENOM"]), None)
-                            if col_n and col_p:
-                                df_etu["Nom_Complet"] = (
-                                    df_etu[col_n].astype(str).str.strip().str.upper()
-                                    + " "
-                                    + df_etu[col_p].astype(str).str.strip().str.title()
+                    if MODE_SUPABASE:
+                        _absences_globales = charger_absences_supabase()
+                        # Les absences supprimées/archivées restent consultables dans
+                        # la corbeille Supabase : on les ajoute au bilan historique.
+                        try:
+                            _absences_archivees_globales = []
+                            _debut_archive_global, _taille_archive_global = 0, 1000
+                            while True:
+                                _page_archive_global = (
+                                    supabase.table("suivi_assiduite_corbeille")
+                                    .select("*")
+                                    .range(
+                                        _debut_archive_global,
+                                        _debut_archive_global + _taille_archive_global - 1
+                                    ).execute().data or []
                                 )
-
-                        cols_map = detecter_colonnes_etudiant(df_etu)
-                        col_mat = cols_map.get("mat_etud")
-
-                        if not col_mat:
-                            st.error(
-                                "❌ La colonne correspondant à « Mat. Étudiant » "
-                                "n'a pas été détectée dans le fichier des étudiants."
+                                _absences_archivees_globales.extend(_page_archive_global)
+                                if len(_page_archive_global) < _taille_archive_global:
+                                    break
+                                _debut_archive_global += _taille_archive_global
+                            for _absence_archivee in _absences_archivees_globales:
+                                _absence_archivee["_archivee_bilan"] = True
+                            _absences_globales.extend(_absences_archivees_globales)
+                        except Exception as _err_archive_bilan:
+                            st.warning(
+                                "La corbeille des absences n'a pas pu être lue. "
+                                "Le bilan affiche les absences encore présentes dans le registre actif. "
+                                f"Détail : {_err_archive_bilan}"
                             )
+                        _requetes_globales = charger_requetes_supabase()
+                    else:
+                        _absences_globales = list(st.session_state.get("absences", []))
+                        _requetes_globales = list(st.session_state.get("requetes", []))
+
+                    def _cle_bilan_absence(_d, _etudiant_key):
+                        def _n(_v):
+                            return " ".join(str(_v or "").strip().casefold().split())
+                        return (
+                            _n(_d.get(_etudiant_key)),
+                            _n(_d.get("matiere")),
+                            _n(_d.get("promotion")),
+                            _n(_d.get("date_absence")),
+                            _n(_d.get("jour_absence")),
+                            _n(_d.get("horaire_absence")),
+                        )
+
+                    _index_requetes_bilan = {}
+                    for _rq in _requetes_globales:
+                        _cle_rq = _cle_bilan_absence(_rq, "nom_etudiant")
+                        # Les demandes sont parcourues dans l'ordre de la base ;
+                        # la dernière demande rencontrée pour une séance prévaut.
+                        _index_requetes_bilan[_cle_rq] = _rq
+
+                    _lignes_bilan_global = []
+                    for _ab in _absences_globales:
+                        _cle_ab = _cle_bilan_absence(_ab, "etud_non_eligible")
+                        _rq = _index_requetes_bilan.get(_cle_ab, {})
+                        _justifie = _ab.get("justifie") is True
+                        _statut_req = str(_rq.get("statut") or "").strip()
+
+                        if _statut_req:
+                            _avis_admin = _statut_req
+                        elif _justifie:
+                            _avis_admin = "Favorable (absence déjà marquée justifiée)"
                         else:
-                            # Matricules disponibles dans l'Excel étudiant.
-                            # La sélection est organisée par PROMOTION :
-                            # 1) choisir la promotion ;
-                            # 2) choisir ensuite le matricule parmi les étudiants de cette promotion.
-                            df_etu["_mat_recherche_ett"] = df_etu[col_mat].apply(normaliser_mat_etudiant)
+                            _avis_admin = "Aucun avis — aucune demande déposée"
 
-                            col_promo = cols_map.get("promotion")
+                        if _statut_req == "En attente":
+                            _etat_justificatif = "Déposé — en attente"
+                        elif _statut_req == "Favorable":
+                            _etat_justificatif = "Déposé — accepté"
+                        elif _statut_req in ("Defavorable", "Défavorable"):
+                            _etat_justificatif = "Déposé — rejeté"
+                        elif _justifie:
+                            _etat_justificatif = "Justifiée"
+                        else:
+                            _etat_justificatif = "Non justifiée / aucun justificatif déposé"
 
-                            if col_promo:
-                                df_etu["_promotion_recherche_ett"] = (
-                                    df_etu[col_promo]
-                                    .fillna("")
-                                    .astype(str)
-                                    .str.strip()
-                                    .replace({"nan": "", "None": ""})
-                                )
-                            else:
-                                # Si la colonne Promotion n'existe pas, on conserve une
-                                # catégorie unique afin que la recherche par matricule
-                                # continue de fonctionner.
-                                df_etu["_promotion_recherche_ett"] = "Toutes les promotions"
+                        _date_decision = (
+                            _rq.get("date_decision")
+                            or _rq.get("updated_at")
+                            or _rq.get("date_traitement")
+                            or _rq.get("traite_le")
+                            or _rq.get("date_avis")
+                            or ""
+                        )
 
-                            promotions_valides = sorted(
-                                {
-                                    str(p).strip()
-                                    for p in df_etu["_promotion_recherche_ett"].tolist()
-                                    if str(p).strip()
-                                },
-                                key=lambda x: x.lower()
+                        _lignes_bilan_global.append({
+                            "Enseignant ayant signalé": _ab.get("enseignant", ""),
+                            "Étudiant": _ab.get("etud_non_eligible", ""),
+                            "Promotion": _ab.get("promotion", ""),
+                            "Matière / enseignement": _ab.get("matiere", ""),
+                            "Date d'absence": _ab.get("date_absence", ""),
+                            "Jour": _ab.get("jour_absence", ""),
+                            "Heure / créneau": _ab.get("horaire_absence", ""),
+                            "Date du signalement": _ab.get("date_saisie", ""),
+                            "État du registre": "Archivée / supprimée" if _ab.get("_archivee_bilan") else "Active",
+                            "Justificatif étudiant": _etat_justificatif,
+                            "Date de dépôt du justificatif": _rq.get("date_demande", ""),
+                            "Motif déclaré par l'étudiant": _rq.get("motif", ""),
+                            "Avis administratif": _avis_admin,
+                            "Date de décision administrative": _date_decision or "Non enregistrée",
+                            "Décision prise par": _rq.get("decide_par", ""),
+                            "Motif du rejet administratif": _rq.get("motif_rejet", ""),
+                            "Absence justifiée (base)": "Oui" if _justifie else "Non",
+                        })
+
+                    if _lignes_bilan_global:
+                        _df_bilan_global = pd.DataFrame(_lignes_bilan_global)
+
+                        _c_filtres = st.columns(3)
+                        with _c_filtres[0]:
+                            _promos_globales = sorted(
+                                [str(x) for x in _df_bilan_global["Promotion"].dropna().unique() if str(x).strip()]
+                            )
+                            _filtre_promo_global = st.selectbox(
+                                "Promotion (bilan général)",
+                                ["Toutes"] + _promos_globales,
+                                key="bilan_general_promotion"
+                            )
+                        with _c_filtres[1]:
+                            _enseignants_globaux = sorted(
+                                [str(x) for x in _df_bilan_global["Enseignant ayant signalé"].dropna().unique() if str(x).strip()]
+                            )
+                            _filtre_enseignant_global = st.selectbox(
+                                "Enseignant",
+                                ["Tous"] + _enseignants_globaux,
+                                key="bilan_general_enseignant"
+                            )
+                        with _c_filtres[2]:
+                            _matieres_globales = sorted(
+                                [str(x) for x in _df_bilan_global["Matière / enseignement"].dropna().unique() if str(x).strip()]
+                            )
+                            _filtre_matiere_global = st.selectbox(
+                                "Matière",
+                                ["Toutes"] + _matieres_globales,
+                                key="bilan_general_matiere"
                             )
 
-                            if not promotions_valides:
-                                promotions_valides = ["Toutes les promotions"]
-
-                            c1, c2 = st.columns([3, 1])
-
-                            with c1:
-                                sel_promotion = st.selectbox(
-                                    "🎓 Sélectionner la promotion :",
-                                    [""] + promotions_valides,
-                                    key="sel_promotion_etudiant_tab4",
-                                )
-
-                            with c2:
-                                st.markdown("<br>", unsafe_allow_html=True)
-                                st.caption(f"Total : {len(promotions_valides)} promotions")
-
-                            # Filtrage des étudiants selon la promotion sélectionnée.
-                            if sel_promotion:
-                                df_promo = df_etu[
-                                    df_etu["_promotion_recherche_ett"] == sel_promotion
-                                ].copy()
-                            else:
-                                df_promo = df_etu.iloc[0:0].copy()
-
-                            mats_promotion = sorted(
-                                {
-                                    m for m in df_promo["_mat_recherche_ett"].tolist() if m
-                                }
+                        _c_filtres2 = st.columns(2)
+                        with _c_filtres2[0]:
+                            _etats_justif = sorted(_df_bilan_global["Justificatif étudiant"].fillna("").astype(str).unique())
+                            _filtre_justif_global = st.selectbox(
+                                "État du justificatif",
+                                ["Tous"] + _etats_justif,
+                                key="bilan_general_justificatif"
+                            )
+                        with _c_filtres2[1]:
+                            _avis_possibles = sorted(_df_bilan_global["Avis administratif"].fillna("").astype(str).unique())
+                            _filtre_avis_global = st.selectbox(
+                                "Avis de l'administration",
+                                ["Tous"] + _avis_possibles,
+                                key="bilan_general_avis"
                             )
 
-                            if sel_promotion:
-                                c3, c4 = st.columns([3, 1])
+                        # Liste déroulante alimentée directement par le fichier source
+                        # officiel des étudiants. Le matricule permet de différencier
+                        # les homonymes et de conserver les promotions distinctes.
+                        _options_etudiants_source = {"Tous les étudiants": None}
+                        try:
+                            _df_source_etudiants_bilan = df_etu.copy() if isinstance(df_etu, pd.DataFrame) else pd.DataFrame()
+                            if _df_source_etudiants_bilan.empty and os.path.exists(FILE_ETUDIANTS):
+                                _df_source_etudiants_bilan = lire_excel_robuste(FILE_ETUDIANTS)
+                            if not _df_source_etudiants_bilan.empty:
+                                _cols_etu_bilan = detecter_colonnes_etudiant(_df_source_etudiants_bilan)
+                                _col_nom_bilan = _cols_etu_bilan.get("nom")
+                                _col_prenom_bilan = _cols_etu_bilan.get("prenom")
+                                _col_mat_bilan = _cols_etu_bilan.get("mat_etud") or _cols_etu_bilan.get("mat_bac")
+                                _col_promo_bilan = _cols_etu_bilan.get("promotion")
 
-                                with c3:
-                                    sel_mat = st.selectbox(
-                                        "🔎 Sélectionner le Mat. Étudiant (N° inscription) :",
-                                        [""] + mats_promotion,
-                                        key="sel_mat_etudiant_tab4",
+                                for _, _row_etu_bilan in _df_source_etudiants_bilan.iterrows():
+                                    _nom_bilan = str(_row_etu_bilan.get(_col_nom_bilan, "") if _col_nom_bilan else "").strip()
+                                    _prenom_bilan = str(_row_etu_bilan.get(_col_prenom_bilan, "") if _col_prenom_bilan else "").strip()
+                                    _mat_bilan = normaliser_mat_etudiant(_row_etu_bilan.get(_col_mat_bilan, "") if _col_mat_bilan else "")
+                                    _promo_bilan = str(_row_etu_bilan.get(_col_promo_bilan, "") if _col_promo_bilan else "").strip()
+                                    _nom_bilan = "" if _nom_bilan.lower() in ("nan", "none") else _nom_bilan
+                                    _prenom_bilan = "" if _prenom_bilan.lower() in ("nan", "none") else _prenom_bilan
+                                    _promo_bilan = "" if _promo_bilan.lower() in ("nan", "none") else _promo_bilan
+                                    _identite_bilan = " ".join(x for x in [_nom_bilan, _prenom_bilan] if x).strip()
+                                    if not _identite_bilan and not _mat_bilan:
+                                        continue
+                                    _libelle_bilan = _identite_bilan or "Étudiant sans nom"
+                                    if _mat_bilan:
+                                        _libelle_bilan += f" — Mat. { _mat_bilan }"
+                                    if _promo_bilan:
+                                        _libelle_bilan += f" — {_promo_bilan}"
+                                    _cle_option_bilan = _libelle_bilan
+                                    _suffixe_option_bilan = 2
+                                    while _cle_option_bilan in _options_etudiants_source:
+                                        _cle_option_bilan = f"{_libelle_bilan} ({_suffixe_option_bilan})"
+                                        _suffixe_option_bilan += 1
+                                    _options_etudiants_source[_cle_option_bilan] = {
+                                        "nom_complet": _identite_bilan,
+                                        "matricule": _mat_bilan,
+                                        "promotion": _promo_bilan,
+                                    }
+                        except Exception as _err_liste_etu_bilan:
+                            st.warning(f"La liste source des étudiants n'a pas pu être chargée : {_err_liste_etu_bilan}")
+
+                        _choix_etudiant_global = st.selectbox(
+                            "Rechercher un étudiant (nom ou matricule)",
+                            options=list(_options_etudiants_source.keys()),
+                            index=0,
+                            key="bilan_general_recherche_etudiant_liste",
+                            help="La liste est chargée depuis le fichier source Liste des étudiants_2026-2027.xlsx."
+                        )
+
+                        _df_global_filtre = _df_bilan_global.copy()
+                        if _filtre_promo_global != "Toutes":
+                            _df_global_filtre = _df_global_filtre[
+                                _df_global_filtre["Promotion"].astype(str) == _filtre_promo_global
+                            ]
+                        if _filtre_enseignant_global != "Tous":
+                            _df_global_filtre = _df_global_filtre[
+                                _df_global_filtre["Enseignant ayant signalé"].astype(str) == _filtre_enseignant_global
+                            ]
+                        if _filtre_matiere_global != "Toutes":
+                            _df_global_filtre = _df_global_filtre[
+                                _df_global_filtre["Matière / enseignement"].astype(str) == _filtre_matiere_global
+                            ]
+                        if _filtre_justif_global != "Tous":
+                            _df_global_filtre = _df_global_filtre[
+                                _df_global_filtre["Justificatif étudiant"].astype(str) == _filtre_justif_global
+                            ]
+                        if _filtre_avis_global != "Tous":
+                            _df_global_filtre = _df_global_filtre[
+                                _df_global_filtre["Avis administratif"].astype(str) == _filtre_avis_global
+                            ]
+                        _etudiant_selectionne_global = _options_etudiants_source.get(_choix_etudiant_global)
+                        if _etudiant_selectionne_global:
+                            _nom_selectionne_global = str(_etudiant_selectionne_global.get("nom_complet", "")).strip()
+                            _mat_selectionne_global = str(_etudiant_selectionne_global.get("matricule", "")).strip()
+                            _serie_noms_absences = _df_global_filtre["Étudiant"].fillna("").astype(str)
+                            _masque_etudiant_global = pd.Series(False, index=_df_global_filtre.index)
+                            if _nom_selectionne_global:
+                                _masque_etudiant_global = _masque_etudiant_global | _serie_noms_absences.str.contains(
+                                    re.escape(_nom_selectionne_global), case=False, na=False
+                                )
+                            if _mat_selectionne_global:
+                                _masque_etudiant_global = _masque_etudiant_global | _serie_noms_absences.str.contains(
+                                    re.escape(_mat_selectionne_global), case=False, na=False
+                                )
+                            _df_global_filtre = _df_global_filtre[_masque_etudiant_global]
+
+                        _m1, _m2, _m3 = st.columns(3)
+                        _m1.metric("Absences enregistrées", len(_df_global_filtre))
+                        _m2.metric(
+                            "Absences justifiées",
+                            int((_df_global_filtre["Absence justifiée (base)"] == "Oui").sum())
+                        )
+                        _m3.metric(
+                            "Sans avis administratif",
+                            int(_df_global_filtre["Avis administratif"].astype(str).str.startswith("Aucun avis").sum())
+                        )
+
+                        st.dataframe(
+                            _df_global_filtre,
+                            use_container_width=True,
+                            hide_index=True
+                        )
+
+                        # Export Excel multi-feuilles : détail filtré + synthèses globales.
+                        _buf_bilan_global = io.BytesIO()
+                        with pd.ExcelWriter(_buf_bilan_global, engine="xlsxwriter") as _writer_global:
+                            _df_global_filtre.to_excel(
+                                _writer_global, index=False, sheet_name="Absences détail"
+                            )
+                            _synthese_promo_global = (
+                                _df_bilan_global.groupby("Promotion", dropna=False)
+                                .agg(
+                                    Nombre_absences=("Étudiant", "size"),
+                                    Nombre_justifiees=("Absence justifiée (base)", lambda x: (x == "Oui").sum()),
+                                ).reset_index()
+                            )
+                            _synthese_enseignant_global = (
+                                _df_bilan_global.groupby("Enseignant ayant signalé", dropna=False)
+                                .size().reset_index(name="Nombre_absences_signalees")
+                                .sort_values("Nombre_absences_signalees", ascending=False)
+                            )
+                            _synthese_matiere_global = (
+                                _df_bilan_global.groupby(
+                                    ["Promotion", "Matière / enseignement"], dropna=False
+                                ).size().reset_index(name="Nombre_absences")
+                                .sort_values("Nombre_absences", ascending=False)
+                            )
+                            _synthese_promo_global.to_excel(
+                                _writer_global, index=False, sheet_name="Synthèse promotions"
+                            )
+                            _synthese_enseignant_global.to_excel(
+                                _writer_global, index=False, sheet_name="Synthèse enseignants"
+                            )
+                            _synthese_matiere_global.to_excel(
+                                _writer_global, index=False, sheet_name="Synthèse matières"
+                            )
+
+                            for _nom_feuille, _df_feuille in [
+                                ("Absences détail", _df_global_filtre),
+                                ("Synthèse promotions", _synthese_promo_global),
+                                ("Synthèse enseignants", _synthese_enseignant_global),
+                                ("Synthèse matières", _synthese_matiere_global),
+                            ]:
+                                _ws_global = _writer_global.sheets[_nom_feuille]
+                                _ws_global.freeze_panes(1, 0)
+                                _ws_global.autofilter(0, 0, max(0, len(_df_feuille)), max(0, len(_df_feuille.columns) - 1))
+                                for _col_idx, _col_name in enumerate(_df_feuille.columns):
+                                    _largeur = min(max(len(str(_col_name)) + 3, 14), 34)
+                                    _ws_global.set_column(_col_idx, _col_idx, _largeur)
+
+                        st.download_button(
+                            "📥 Télécharger le bilan général complet en Excel",
+                            data=_buf_bilan_global.getvalue(),
+                            file_name="Bilan_general_absences_faculte.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            key="telecharger_bilan_general_absences_faculte",
+                            use_container_width=True,
+                        )
+                    else:
+                        st.info("Aucune absence signalée n'est actuellement enregistrée dans le registre.")
+
+                    # Vérification code d'accès pour les bilans et exports
+                    if not is_enseignant_connecte and not is_admin_edt:
+                        pwd_tab3 = st.text_input("🔑 Code d'accès Admin :", type="password", key="pwd_tab3")
+                        if pwd_tab3 != CODE_ADMIN:
+                            if pwd_tab3 != "":
+                                st.error("❌ Code incorrect.")
+                            st.info("ℹ️ Veuillez saisir le code administrateur pour accéder aux bilans et exports.")
+                            st.stop()
+
+                    promo_filtre = st.selectbox(
+                        "Filtrer par Promotion :",
+                        sorted(df_etu["Promotion"].dropna().unique().tolist()),
+                        key="promo_bilan"
+                    )
+
+                    if MODE_SUPABASE:
+                        data_hist = charger_requetes_supabase(promotion=promo_filtre)
+                    else:
+                        data_hist = [r for r in st.session_state.requetes if r.get("promotion") == promo_filtre]
+
+                    # Traitement administratif des demandes motivées de suppression.
+                    st.markdown("#### 🗑️ Demandes motivées de suppression d'absences")
+                    demandes_supp_admin = charger_demandes_suppression_absences(
+                        statut="En attente", promotion=promo_filtre
+                    )
+                    if demandes_supp_admin:
+                        st.info(f"{len(demandes_supp_admin)} demande(s) attend(ent) votre décision. Aucune absence n'est supprimée avant votre validation.")
+                        choix_admin_supp = {}
+                        for dem in demandes_supp_admin:
+                            lib_dem = (f"{dem.get('etudiant','')} — {dem.get('matiere','')} — "
+                                       f"{dem.get('date_absence','')} — {dem.get('jour_absence','')} {dem.get('horaire_absence','')} "
+                                       f"(enseignant : {dem.get('enseignant','')})")
+                            choix_admin_supp[lib_dem] = dem
+                        selection_admin_supp = st.multiselect(
+                            "Cocher une ou plusieurs demandes à traiter :",
+                            options=list(choix_admin_supp.keys()),
+                            key=f"multi_supp_admin_{promo_filtre}"
+                        )
+                        motif_selection_admin = st.text_input(
+                            "Observation administrative (facultative) :",
+                            key=f"obs_supp_admin_{promo_filtre}"
+                        )
+                        col_val_supp, col_ref_supp = st.columns(2)
+                        with col_val_supp:
+                            if st.button("✅ VALIDER ET SUPPRIMER LES ABSENCES COCHÉES", key=f"valider_supp_admin_{promo_filtre}", use_container_width=True, disabled=not selection_admin_supp):
+                                nb_ok = 0
+                                for lib_dem in selection_admin_supp:
+                                    dem = choix_admin_supp[lib_dem]
+                                    dem["observation_admin"] = motif_selection_admin.strip()
+                                    if traiter_demande_suppression_absence(dem, "Supprimée", "Administration"):
+                                        nb_ok += 1
+                                st.success(f"{nb_ok} demande(s) traitée(s). Les absences validées ne sont plus visibles dans les comptes étudiants.")
+                                st.rerun()
+                        with col_ref_supp:
+                            if st.button("❌ REFUSER LES DEMANDES COCHÉES", key=f"refuser_supp_admin_{promo_filtre}", use_container_width=True, disabled=not selection_admin_supp):
+                                nb_ref = 0
+                                for lib_dem in selection_admin_supp:
+                                    if traiter_demande_suppression_absence(choix_admin_supp[lib_dem], "Refusée", "Administration"):
+                                        nb_ref += 1
+                                st.warning(f"{nb_ref} demande(s) refusée(s). Les absences restent enregistrées dans les comptes étudiants.")
+                                st.rerun()
+
+                        for idx_dem, (lib_dem, dem) in enumerate(choix_admin_supp.items()):
+                            with st.expander(f"📄 {lib_dem}"):
+                                st.write(f"**Motif de l'enseignant :** {dem.get('motif_enseignant','—')}")
+                                st.write(f"**Date de la demande :** {dem.get('date_demande','—')}")
+                                ca, cr = st.columns(2)
+                                if ca.button("✅ Valider cette demande", key=f"admin_val_one_{dem.get('id',idx_dem)}", use_container_width=True):
+                                    if traiter_demande_suppression_absence(dem, "Supprimée", "Administration"):
+                                        st.success("Absence supprimée et demande archivée.")
+                                        st.rerun()
+                                if cr.button("❌ Refuser cette demande", key=f"admin_ref_one_{dem.get('id',idx_dem)}", use_container_width=True):
+                                    if traiter_demande_suppression_absence(dem, "Refusée", "Administration"):
+                                        st.warning("Demande refusée. L'absence reste dans le compte étudiant.")
+                                        st.rerun()
+                    else:
+                        st.success("Aucune demande de suppression en attente pour cette promotion.")
+
+                    # Historique consultable : la ligne d'absence est retirée, mais la demande et la décision restent archivées.
+                    historique_supp_admin = [d for d in charger_demandes_suppression_absences(promotion=promo_filtre)
+                                              if str(d.get("statut", "")).lower() != "en attente"]
+                    if historique_supp_admin:
+                        with st.expander("🗂️ Historique des demandes de suppression traitées"):
+                            cols_hist = [c for c in ["date_demande", "enseignant", "etudiant", "matiere", "date_absence", "motif_enseignant", "statut", "date_decision", "decide_par"] if c in pd.DataFrame(historique_supp_admin).columns]
+                            st.dataframe(pd.DataFrame(historique_supp_admin)[cols_hist], use_container_width=True, hide_index=True)
+
+
+                    if data_hist:
+                        df_tab = pd.DataFrame(data_hist)
+
+                        def trouver_enseignant_par_matiere(matiere):
+                            rows = df_edt[df_edt["Enseignements"] == matiere]
+                            if not rows.empty:
+                                return str(rows.iloc[0]["Enseignants"])
+                            return "Non assigne"
+
+                        df_tab["Charge"] = df_tab["matiere"].apply(trouver_enseignant_par_matiere)
+
+                        df_tab = df_tab[["date_demande", "promotion", "Charge",
+                                         "nom_etudiant", "matiere", "motif", "statut"]]
+                        df_tab.columns = ["Date", "Promotion", "Charge", "Étudiant", "matiere", "Motif", "Statut"]
+
+                        st.subheader("📋 Avis admimistratif d'assiduité")
+                        st.dataframe(df_tab, use_container_width=True, hide_index=True)
+
+                        buf_xl = io.BytesIO()
+                        with pd.ExcelWriter(buf_xl, engine='xlsxwriter') as w:
+                            df_tab.to_excel(w, index=False, sheet_name='Registre')
+
+                        c1, c2 = st.columns(2)
+                        with c1:
+                            st.download_button(
+                                "📥 EXCEL",
+                                buf_xl.getvalue(),
+                                f"Registre_{promo_filtre}.xlsx",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                use_container_width=True
+                            )
+                        with c2:
+                            html_reg = Génerer_page_html(df_tab, "Registre général", df_tab.columns, df_tab.columns)
+                            st.download_button(
+                                "🌐 HTML",
+                                html_reg,
+                                f"Registre_{promo_filtre}.html",
+                                "text/html",
+                                use_container_width=True
+                            )
+
+                        st.subheader("📚 Compteur d'assuiduité par matière")
+                        df_bilan_mat = df_tab.groupby(["Étudiant", "matiere", "Charge", "Promotion"]).size().reset_index(name="Nombre d'Absences")
+                        st.dataframe(df_bilan_mat, use_container_width=True, hide_index=True)
+
+                        buf_mat = io.BytesIO()
+                        with pd.ExcelWriter(buf_mat, engine='xlsxwriter') as w:
+                            df_bilan_mat.to_excel(w, index=False, sheet_name='Absences_matiere')
+
+                        c3, c4 = st.columns(2)
+                        with c3:
+                            st.download_button(
+                                "📥 EXCEL",
+                                buf_mat.getvalue(),
+                                f"Bilan_matiere_{promo_filtre}.xlsx",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                use_container_width=True
+                            )
+                        with c4:
+                            html_mat = Génerer_page_html(df_bilan_mat, "Bilan par matiere", df_bilan_mat.columns, df_bilan_mat.columns)
+                            st.download_button(
+                                "🌐 HTML",
+                                html_mat,
+                                f"Bilan_matiere_{promo_filtre}.html",
+                                "text/html",
+                                use_container_width=True
+                            )
+
+                        st.subheader("👥 Total des Absences par Étudiant")
+                        df_bilan_etud = df_tab.groupby(["Étudiant", "Promotion"]).size().reset_index(name="Total Absences")
+                        df_bilan_etud = df_bilan_etud.sort_values(by="Total Absences", ascending=False)
+                        st.dataframe(df_bilan_etud, use_container_width=True, hide_index=True)
+
+                        buf_etud = io.BytesIO()
+                        with pd.ExcelWriter(buf_etud, engine='xlsxwriter') as w:
+                            df_bilan_etud.to_excel(w, index=False, sheet_name='Total_Étudiant')
+
+                        c5, c6 = st.columns(2)
+                        with c5:
+                            st.download_button(
+                                "📥 EXCEL",
+                                buf_etud.getvalue(),
+                                f"Total_Étudiants_{promo_filtre}.xlsx",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                use_container_width=True
+                            )
+                        with c6:
+                            html_etud = Génerer_page_html(df_bilan_etud, "Total par Étudiant", df_bilan_etud.columns, df_bilan_etud.columns)
+                            st.download_button(
+                                "🌐 HTML",
+                                html_etud,
+                                f"Total_Étudiants_{promo_filtre}.html",
+                                "text/html",
+                                use_container_width=True
+                            )
+                    else:
+                        st.info(f"ℹ️ Aucun historique pour {promo_filtre}.")
+
+                    st.divider()
+                    st.subheader("📊 Bilan des absences par promotion")
+
+                    promo_abs = st.selectbox(
+                        "Filtrer les absences par promotion :",
+                        sorted(df_etu["Promotion"].dropna().unique().tolist()),
+                        key="promo_abs_bilan"
+                    )
+
+                    if MODE_SUPABASE:
+                        abs_promo = charger_absences_supabase(promotion=promo_abs)
+                    else:
+                        abs_promo = [a for a in st.session_state.absences if a.get("promotion") == promo_abs]
+
+                    if abs_promo:
+                        df_abs = pd.DataFrame(abs_promo)
+                        if "justifie" not in df_abs.columns:
+                            df_abs["justifie"] = False
+
+                        df_abs_count = df_abs.groupby(["etud_non_eligible", "matiere"]).agg(
+                            Nombre_Absences=("etud_non_eligible", "size"),
+                            Dont_justifiees=("justifie", lambda x: (x == True).sum())
+                        ).reset_index()
+                        df_abs_count["Dont_Non_justifiees"] = df_abs_count["Nombre_Absences"] - df_abs_count["Dont_justifiees"]
+                        df_abs_count["Statut"] = df_abs_count["Nombre_Absences"].apply(lambda x: "🚫 EXCLU" if x >= 5 else "Sous seuil")
+                        df_abs_count = df_abs_count.sort_values(by="Nombre_Absences", ascending=False)
+
+                        st.dataframe(df_abs_count, use_container_width=True, hide_index=True)
+
+                        buf_abs = io.BytesIO()
+                        with pd.ExcelWriter(buf_abs, engine='xlsxwriter') as w:
+                            df_abs_count.to_excel(w, index=False, sheet_name='Absences_Directes')
+                        st.download_button(
+                            "📥 Exporter absences directes (XLSX)",
+                            buf_abs.getvalue(),
+                            f"Absences_Directes_{promo_abs}.xlsx",
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            use_container_width=True
+                        )
+                    else:
+                        st.info(f"ℹ️ Aucune absence directe enregistrée pour {promo_abs}.")
+
+
+        # =============================================================================
+        # MODULE 2 : GESTION DES EDTs & ADMINISTRATION
+        # =============================================================================
+ 
+            if not (étudiant_connecte and not (is_admin_edt or is_enseignant_connecte)):
+                with tab4:
+                    st.header("👤 Informations détaillées d'un étudiant")
+                    st.caption("Recherche par Mat. Étudiant = N° inscription des comptes institutionnels.")
+
+                    # Accès réservé
+                    if not (is_enseignant_connecte or is_admin_edt):
+                        st.info("ℹ️ Cet onglet est réservé aux enseignants et administrateurs.")
+                    else:
+                        if df_etu.empty:
+                            st.error("❌ Données étudiants non disponibles.")
+                        else:
+                            # Préparation : s'assurer que Nom_Complet existe
+                            if "Nom_Complet" not in df_etu.columns:
+                                col_n = next((c for c in df_etu.columns if c.strip().upper() == "NOM"), None)
+                                col_p = next((c for c in df_etu.columns if c.strip().upper() in ["PRÉNOM", "PRENOM"]), None)
+                                if col_n and col_p:
+                                    df_etu["Nom_Complet"] = (
+                                        df_etu[col_n].astype(str).str.strip().str.upper()
+                                        + " "
+                                        + df_etu[col_p].astype(str).str.strip().str.title()
                                     )
 
-                                with c4:
-                                    st.markdown("<br>", unsafe_allow_html=True)
-                                    st.caption(f"Total : {len(mats_promotion)} matricules")
+                            cols_map = detecter_colonnes_etudiant(df_etu)
+                            col_mat = cols_map.get("mat_etud")
 
-                                # La recherche détaillée ne démarre qu'après sélection
-                                # de la promotion ET du matricule.
+                            if not col_mat:
+                                st.error(
+                                    "❌ La colonne correspondant à « Mat. Étudiant » "
+                                    "n'a pas été détectée dans le fichier des étudiants."
+                                )
                             else:
-                                sel_mat = ""
-                                st.info("👆 Sélectionnez d'abord une promotion pour afficher ses matricules.")
+                                # Matricules disponibles dans l'Excel étudiant.
+                                # La sélection est organisée par PROMOTION :
+                                # 1) choisir la promotion ;
+                                # 2) choisir ensuite le matricule parmi les étudiants de cette promotion.
+                                df_etu["_mat_recherche_ett"] = df_etu[col_mat].apply(normaliser_mat_etudiant)
 
-                            if sel_mat:
-                                lignes = df_etu[
-                                    df_etu["_mat_recherche_ett"] == normaliser_mat_etudiant(sel_mat)
-                                ]
+                                col_promo = cols_map.get("promotion")
 
-                                if lignes.empty:
-                                    st.error(f"❌ Aucun étudiant trouvé pour le matricule {sel_mat}.")
+                                if col_promo:
+                                    df_etu["_promotion_recherche_ett"] = (
+                                        df_etu[col_promo]
+                                        .fillna("")
+                                        .astype(str)
+                                        .str.strip()
+                                        .replace({"nan": "", "None": ""})
+                                    )
                                 else:
-                                    row = lignes.iloc[0]
-                                    nom_affiche = str(row.get("Nom_Complet", "")).strip()
-                                    if not nom_affiche or nom_affiche.lower() in ("nan", "none"):
-                                        nom_affiche = (
-                                            f"{row.get(cols_map.get('nom'), '')} "
-                                            f"{row.get(cols_map.get('prenom'), '')}"
-                                        ).strip()
+                                    # Si la colonne Promotion n'existe pas, on conserve une
+                                    # catégorie unique afin que la recherche par matricule
+                                    # continue de fonctionner.
+                                    df_etu["_promotion_recherche_ett"] = "Toutes les promotions"
 
-                                    # Recherche du compte institutionnel par N° inscription.
-                                    compte = COMPTES_ETUDIANTS_INDEX.get(
-                                        normaliser_mat_etudiant(sel_mat)
+                                promotions_valides = sorted(
+                                    {
+                                        str(p).strip()
+                                        for p in df_etu["_promotion_recherche_ett"].tolist()
+                                        if str(p).strip()
+                                    },
+                                    key=lambda x: x.lower()
+                                )
+
+                                if not promotions_valides:
+                                    promotions_valides = ["Toutes les promotions"]
+
+                                c1, c2 = st.columns([3, 1])
+
+                                with c1:
+                                    sel_promotion = st.selectbox(
+                                        "🎓 Sélectionner la promotion :",
+                                        [""] + promotions_valides,
+                                        key="sel_promotion_etudiant_tab4",
                                     )
 
-                                    # Carte d'identité stylisée
-                                    st.markdown(
-                                        f"""
-                                        <div style="background: linear-gradient(135deg, #1E3A8A 0%, #3B82F6 100%);
-                                                    padding: 20px; border-radius: 14px; color: white; margin-bottom: 20px;">
-                                            <div style="font-size: 12px; opacity: 0.9; text-transform: uppercase; letter-spacing: 1px;">
-                                                Fiche Étudiant — département d'Électrotechnique — Année 2026-2027
-                                            </div>
-                                            <div style="font-size: 26px; font-weight: bold; margin-top: 8px;">
-                                                {nom_affiche}
-                                            </div>
-                                            <div style="font-size: 14px; margin-top: 8px; opacity: 0.95;">
-                                                Mat. Étudiant / N° inscription : <strong>{sel_mat}</strong>
-                                            </div>
-                                        </div>
-                                        """,
-                                        unsafe_allow_html=True,
-                                    )
+                                with c2:
+                                    st.markdown("<br>", unsafe_allow_html=True)
+                                    st.caption(f"Total : {len(promotions_valides)} promotions")
 
-                                    # Informations du fichier Excel étudiant.
-                                    col_a, col_b, col_c = st.columns(3)
+                                # Filtrage des étudiants selon la promotion sélectionnée.
+                                if sel_promotion:
+                                    df_promo = df_etu[
+                                        df_etu["_promotion_recherche_ett"] == sel_promotion
+                                    ].copy()
+                                else:
+                                    df_promo = df_etu.iloc[0:0].copy()
 
-                                    with col_a:
-                                        st.markdown("#### 🎓 Scolarité")
-                                        st.markdown(
-                                            f"**Promotion :** `{row.get(cols_map.get('promotion'), 'N/A')}`"
-                                        )
-                                        st.markdown(
-                                            f"**Mat. BAC :** `{row.get(cols_map.get('mat_bac'), 'N/A')}`"
-                                        )
-                                        st.markdown(f"**Mat. Étudiant :** `{sel_mat}`")
-                                        st.markdown(
-                                            f"**Situation d'inscription :** "
-                                            f"`{row.get(cols_map.get('sit_ins'), 'N/A')}`"
+                                mats_promotion = sorted(
+                                    {
+                                        m for m in df_promo["_mat_recherche_ett"].tolist() if m
+                                    }
+                                )
+
+                                if sel_promotion:
+                                    c3, c4 = st.columns([3, 1])
+
+                                    with c3:
+                                        sel_mat = st.selectbox(
+                                            "🔎 Sélectionner le Mat. Étudiant (N° inscription) :",
+                                            [""] + mats_promotion,
+                                            key="sel_mat_etudiant_tab4",
                                         )
 
-                                    with col_b:
-                                        st.markdown("#### 👥 Groupement")
-                                        st.markdown(
-                                            f"**Groupe :** `{row.get(cols_map.get('groupe'), 'N/A')}`"
-                                        )
-                                        st.markdown(
-                                            f"**Sous groupe :** `{row.get(cols_map.get('sous_groupe'), 'N/A')}`"
-                                        )
-                                        st.markdown(
-                                            f"**Année du bac :** `{row.get('Année du bac', 'N/A')}`"
-                                        )
-                                        st.markdown(
-                                            f"**Moyenne du bac :** `{row.get('Moyenne du bac', 'N/A')}`"
-                                        )
+                                    with c4:
+                                        st.markdown("<br>", unsafe_allow_html=True)
+                                        st.caption(f"Total : {len(mats_promotion)} matricules")
 
-                                    with col_c:
-                                        st.markdown("#### 📋 État civil")
-                                        naiss_raw = row.get(cols_map.get("date_naiss"), None)
-                                        naiss_str = format_date_naissance(naiss_raw)
-                                        lieu = row.get(cols_map.get("lieu_naiss"), "N/A")
-                                        try:
-                                            if pd.isna(lieu):
-                                                lieu = "N/A"
-                                        except Exception:
-                                            pass
-                                        st.markdown(f"**Date de naiss. :** `{naiss_str}`")
-                                        st.markdown(f"**Lieu de naissance :** `{lieu}`")
-                                        st.markdown(f"**Sexe :** `{row.get('Sexe', 'N/A')}`")
+                                    # La recherche détaillée ne démarre qu'après sélection
+                                    # de la promotion ET du matricule.
+                                else:
+                                    sel_mat = ""
+                                    st.info("👆 Sélectionnez d'abord une promotion pour afficher ses matricules.")
 
-                                    st.divider()
+                                if sel_mat:
+                                    lignes = df_etu[
+                                        df_etu["_mat_recherche_ett"] == normaliser_mat_etudiant(sel_mat)
+                                    ]
 
-                                    # =========================================================
-                                    # COMPTE INSTITUTIONNEL / E-LEARNING
-                                    # =========================================================
-                                    st.markdown("### 🔐 Compte institutionnel & E-Learning")
-
-                                    if compte:
-                                        compte_nom = (
-                                            f"{compte.get('Nom', '').strip()} "
-                                            f"{compte.get('Prénom', '').strip()}"
-                                        ).strip()
-                                        groupe_compte = compte.get("Groupe compte", "PDF")
-                                        email_compte = compte.get("E-mail", "").strip()
-                                        utilisateur = compte.get("Nom utilisateur", "").strip()
-                                        mot_de_passe = compte.get("Mot de passe", "").strip()
-                                        lien_learning = compte.get(
-                                            "Lien plateforme e-learning", ""
-                                        ).strip()
-                                        lien_webmail = compte.get("Lien webmail", "").strip()
-
-                                        if compte_nom:
-                                            st.info(
-                                                f"📄 Compte trouvé dans le fichier **{groupe_compte}** "
-                                                f"pour **{compte_nom}** — N° inscription **{sel_mat}**."
-                                            )
-                                        else:
-                                            st.info(
-                                                f"📄 Compte trouvé dans le fichier **{groupe_compte}** "
-                                                f"— N° inscription **{sel_mat}**."
-                                            )
-
-                                        acc1, acc2 = st.columns(2)
-
-                                        with acc1:
-                                            with st.container(border=True):
-                                                st.markdown("#### 📧 Identifiants")
-                                                st.markdown(
-                                                    f"**E-mail universitaire :** `{email_compte or 'Non renseigné'}`"
-                                                )
-                                                st.markdown(
-                                                    f"**Nom utilisateur :** `{utilisateur or 'Non renseigné'}`"
-                                                )
-
-                                                afficher_mdp = st.checkbox(
-                                                    "👁️ Afficher le mot de passe",
-                                                    value=False,
-                                                    key=f"show_pwd_{normaliser_mat_etudiant(sel_mat)}",
-                                                )
-                                                if mot_de_passe:
-                                                    mdp_affiche = (
-                                                        mot_de_passe
-                                                        if afficher_mdp
-                                                        else "•" * max(8, len(mot_de_passe))
-                                                    )
-                                                    st.markdown(f"**Mot de passe :** `{mdp_affiche}`")
-                                                else:
-                                                    st.markdown("**Mot de passe :** *Non renseigné*")
-
-                                        with acc2:
-                                            with st.container(border=True):
-                                                st.markdown("#### 🌐 Accès aux services")
-                                                if lien_learning:
-                                                    st.markdown(
-                                                        f"**🎓 Plateforme E-Learning (http://learn.univ-sba.dz/) :** "
-                                                        f"[Ouvrir la plateforme]({lien_learning})"
-                                                    )
-                                                else:
-                                                    st.markdown(
-                                                        "**🎓 Plateforme E-Learning :** *Non renseignée*"
-                                                    )
-
-                                                if lien_webmail:
-                                                    st.markdown(
-                                                        f"**📬 Webmail (https://mail.univ-sba.dz/static/login/) :** [Ouvrir le webmail]({lien_webmail})"
-                                                    )
-                                                else:
-                                                    st.markdown("**📬 Webmail :** *Non renseigné*")
-
-                                                st.caption(
-                                                    "Le même mot de passe est indiqué dans les PDF "
-                                                    "pour les services E-Learning et Webmail."
-                                                )
-
-                                        with st.expander("ℹ️ Détails du compte source"):
-                                            st.write(f"**N° inscription :** {compte.get('N° inscription', 'N/A')}")
-                                            st.write(f"**Nom :** {compte.get('Nom', 'N/A')}")
-                                            st.write(f"**Prénom :** {compte.get('Prénom', 'N/A')}")
-                                            st.write(f"**Domaine :** {compte.get('Domaine', 'N/A')}")
-                                            st.write(f"**Filière :** {compte.get('Filière', 'N/A')}")
-                                            st.write(f"**Groupe de comptes :** {groupe_compte}")
+                                    if lignes.empty:
+                                        st.error(f"❌ Aucun étudiant trouvé pour le matricule {sel_mat}.")
                                     else:
-                                        st.warning(
-                                            "⚠️ Aucun compte institutionnel correspondant au "
-                                            f"Mat. Étudiant / N° inscription **{sel_mat}** n'a été trouvé "
-                                            "dans les deux fichiers de comptes fournis."
+                                        row = lignes.iloc[0]
+                                        nom_affiche = str(row.get("Nom_Complet", "")).strip()
+                                        if not nom_affiche or nom_affiche.lower() in ("nan", "none"):
+                                            nom_affiche = (
+                                                f"{row.get(cols_map.get('nom'), '')} "
+                                                f"{row.get(cols_map.get('prenom'), '')}"
+                                            ).strip()
+
+                                        # Recherche du compte institutionnel par N° inscription.
+                                        compte = COMPTES_ETUDIANTS_INDEX.get(
+                                            normaliser_mat_etudiant(sel_mat)
                                         )
 
-                                    st.divider()
-                                    email_excel = row.get(cols_map.get("email"), "")
-                                    if (
-                                        email_excel
-                                        and str(email_excel).strip().lower()
-                                        not in ["nan", "none", ""]
-                                    ):
+                                        # Carte d'identité stylisée
                                         st.markdown(
-                                            f"📧 **Email enregistré dans le fichier étudiant :** "
-                                            f"`{email_excel}`"
+                                            f"""
+                                            <div style="background: linear-gradient(135deg, #1E3A8A 0%, #3B82F6 100%);
+                                                        padding: 20px; border-radius: 14px; color: white; margin-bottom: 20px;">
+                                                <div style="font-size: 12px; opacity: 0.9; text-transform: uppercase; letter-spacing: 1px;">
+                                                    Fiche Étudiant — département d'Électrotechnique — Année 2026-2027
+                                                </div>
+                                                <div style="font-size: 26px; font-weight: bold; margin-top: 8px;">
+                                                    {nom_affiche}
+                                                </div>
+                                                <div style="font-size: 14px; margin-top: 8px; opacity: 0.95;">
+                                                    Mat. Étudiant / N° inscription : <strong>{sel_mat}</strong>
+                                                </div>
+                                            </div>
+                                            """,
+                                            unsafe_allow_html=True,
                                         )
 
-        # Le module Assiduité est appelé depuis le portail central. Lorsqu'il est
-        # ouvert normalement (sans portail forcé), on s'arrête après ses quatre
-        # onglets. Cela évite de réafficher une seconde navigation et l'ancien
-        # portail EDT complet sous la page des justificatifs.
+                                        # Informations du fichier Excel étudiant.
+                                        col_a, col_b, col_c = st.columns(3)
+
+                                        with col_a:
+                                            st.markdown("#### 🎓 Scolarité")
+                                            st.markdown(
+                                                f"**Promotion :** `{row.get(cols_map.get('promotion'), 'N/A')}`"
+                                            )
+                                            st.markdown(
+                                                f"**Mat. BAC :** `{row.get(cols_map.get('mat_bac'), 'N/A')}`"
+                                            )
+                                            st.markdown(f"**Mat. Étudiant :** `{sel_mat}`")
+                                            st.markdown(
+                                                f"**Situation d'inscription :** "
+                                                f"`{row.get(cols_map.get('sit_ins'), 'N/A')}`"
+                                            )
+
+                                        with col_b:
+                                            st.markdown("#### 👥 Groupement")
+                                            st.markdown(
+                                                f"**Groupe :** `{row.get(cols_map.get('groupe'), 'N/A')}`"
+                                            )
+                                            st.markdown(
+                                                f"**Sous groupe :** `{row.get(cols_map.get('sous_groupe'), 'N/A')}`"
+                                            )
+                                            st.markdown(
+                                                f"**Année du bac :** `{row.get('Année du bac', 'N/A')}`"
+                                            )
+                                            st.markdown(
+                                                f"**Moyenne du bac :** `{row.get('Moyenne du bac', 'N/A')}`"
+                                            )
+
+                                        with col_c:
+                                            st.markdown("#### 📋 État civil")
+                                            naiss_raw = row.get(cols_map.get("date_naiss"), None)
+                                            naiss_str = format_date_naissance(naiss_raw)
+                                            lieu = row.get(cols_map.get("lieu_naiss"), "N/A")
+                                            try:
+                                                if pd.isna(lieu):
+                                                    lieu = "N/A"
+                                            except Exception:
+                                                pass
+                                            st.markdown(f"**Date de naiss. :** `{naiss_str}`")
+                                            st.markdown(f"**Lieu de naissance :** `{lieu}`")
+                                            st.markdown(f"**Sexe :** `{row.get('Sexe', 'N/A')}`")
+
+                                        st.divider()
+
+                                        # =========================================================
+                                        # COMPTE INSTITUTIONNEL / E-LEARNING
+                                        # =========================================================
+                                        st.markdown("### 🔐 Compte institutionnel & E-Learning")
+
+                                        if compte:
+                                            compte_nom = (
+                                                f"{compte.get('Nom', '').strip()} "
+                                                f"{compte.get('Prénom', '').strip()}"
+                                            ).strip()
+                                            groupe_compte = compte.get("Groupe compte", "PDF")
+                                            email_compte = compte.get("E-mail", "").strip()
+                                            utilisateur = compte.get("Nom utilisateur", "").strip()
+                                            mot_de_passe = compte.get("Mot de passe", "").strip()
+                                            lien_learning = compte.get(
+                                                "Lien plateforme e-learning", ""
+                                            ).strip()
+                                            lien_webmail = compte.get("Lien webmail", "").strip()
+
+                                            if compte_nom:
+                                                st.info(
+                                                    f"📄 Compte trouvé dans le fichier **{groupe_compte}** "
+                                                    f"pour **{compte_nom}** — N° inscription **{sel_mat}**."
+                                                )
+                                            else:
+                                                st.info(
+                                                    f"📄 Compte trouvé dans le fichier **{groupe_compte}** "
+                                                    f"— N° inscription **{sel_mat}**."
+                                                )
+
+                                            acc1, acc2 = st.columns(2)
+
+                                            with acc1:
+                                                with st.container(border=True):
+                                                    st.markdown("#### 📧 Identifiants")
+                                                    st.markdown(
+                                                        f"**E-mail universitaire :** `{email_compte or 'Non renseigné'}`"
+                                                    )
+                                                    st.markdown(
+                                                        f"**Nom utilisateur :** `{utilisateur or 'Non renseigné'}`"
+                                                    )
+
+                                                    afficher_mdp = st.checkbox(
+                                                        "👁️ Afficher le mot de passe",
+                                                        value=False,
+                                                        key=f"show_pwd_{normaliser_mat_etudiant(sel_mat)}",
+                                                    )
+                                                    if mot_de_passe:
+                                                        mdp_affiche = (
+                                                            mot_de_passe
+                                                            if afficher_mdp
+                                                            else "•" * max(8, len(mot_de_passe))
+                                                        )
+                                                        st.markdown(f"**Mot de passe :** `{mdp_affiche}`")
+                                                    else:
+                                                        st.markdown("**Mot de passe :** *Non renseigné*")
+
+                                            with acc2:
+                                                with st.container(border=True):
+                                                    st.markdown("#### 🌐 Accès aux services")
+                                                    if lien_learning:
+                                                        st.markdown(
+                                                            f"**🎓 Plateforme E-Learning (http://learn.univ-sba.dz/) :** "
+                                                            f"[Ouvrir la plateforme]({lien_learning})"
+                                                        )
+                                                    else:
+                                                        st.markdown(
+                                                            "**🎓 Plateforme E-Learning :** *Non renseignée*"
+                                                        )
+
+                                                    if lien_webmail:
+                                                        st.markdown(
+                                                            f"**📬 Webmail (https://mail.univ-sba.dz/static/login/) :** [Ouvrir le webmail]({lien_webmail})"
+                                                        )
+                                                    else:
+                                                        st.markdown("**📬 Webmail :** *Non renseigné*")
+
+                                                    st.caption(
+                                                        "Le même mot de passe est indiqué dans les PDF "
+                                                        "pour les services E-Learning et Webmail."
+                                                    )
+
+                                            with st.expander("ℹ️ Détails du compte source"):
+                                                st.write(f"**N° inscription :** {compte.get('N° inscription', 'N/A')}")
+                                                st.write(f"**Nom :** {compte.get('Nom', 'N/A')}")
+                                                st.write(f"**Prénom :** {compte.get('Prénom', 'N/A')}")
+                                                st.write(f"**Domaine :** {compte.get('Domaine', 'N/A')}")
+                                                st.write(f"**Filière :** {compte.get('Filière', 'N/A')}")
+                                                st.write(f"**Groupe de comptes :** {groupe_compte}")
+                                        else:
+                                            st.warning(
+                                                "⚠️ Aucun compte institutionnel correspondant au "
+                                                f"Mat. Étudiant / N° inscription **{sel_mat}** n'a été trouvé "
+                                                "dans les deux fichiers de comptes fournis."
+                                            )
+
+                                        st.divider()
+                                        email_excel = row.get(cols_map.get("email"), "")
+                                        if (
+                                            email_excel
+                                            and str(email_excel).strip().lower()
+                                            not in ["nan", "none", ""]
+                                        ):
+                                            st.markdown(
+                                                f"📧 **Email enregistré dans le fichier étudiant :** "
+                                                f"`{email_excel}`"
+                                            )
+
+            # Le module Assiduité est appelé depuis le portail central. Lorsqu'il est
+            # ouvert normalement (sans portail forcé), on s'arrête après ses quatre
+            # onglets. Cela évite de réafficher une seconde navigation et l'ancien
+            # portail EDT complet sous la page des justificatifs.
     if forced_portal is None:
         return
 
