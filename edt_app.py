@@ -26041,18 +26041,27 @@ def _portail_afficher_edt_etudiant(preview_student=None, df_edt_source=None):
         st.error("Colonnes indispensables absentes du fichier EDT : " + ", ".join(absentes))
         return
 
-    promo = str(fiche.get("promotion", "")).strip()
-    groupe = re.sub(r"\s+", "", str(fiche.get("groupe", "")).strip().upper())
-    sous_groupe = re.sub(r"\s+", "", str(fiche.get("sous_groupe", "")).strip().upper())
-    departement = str(fiche.get("departement", "")).strip()
+    # La correspondance étudiant ↔ EDT repose exclusivement sur les trois
+    # champs présents dans les deux sources : Promotion, Groupe et Sous groupe.
+    # Ne PAS filtrer sur le département : le fichier étudiant contient une
+    # Structure descriptive (ex. « Département d’Electrotechnique »), alors
+    # que le fichier EDT utilise un code court (ex. « ELT »).
+    promo = re.sub(r"\\s+", "", str(fiche.get("promotion", "")).strip().upper())
+    groupe = re.sub(r"\\s+", "", str(fiche.get("groupe", "")).strip().upper())
+    sous_groupe = re.sub(r"\\s+", "", str(fiche.get("sous_groupe", "")).strip().upper())
     st.caption(f"{fiche.get('nom_complet', '')} · {promo} · Groupe {groupe or '—'} · Sous-groupe {sous_groupe or '—'}")
 
     data = df_edt_source.copy()
-    data = data[data[cols["promotion"]].fillna("").astype(str).str.strip().str.casefold().eq(promo.casefold())]
-    if cols["departement"] and departement:
-        data = data[data[cols["departement"]].fillna("").astype(str).str.strip().str.casefold().eq(departement.casefold())]
+    data["_promo_etu_edt_norm"] = (
+        data[cols["promotion"]].fillna("").astype(str)
+        .str.strip().str.upper().str.replace(r"\\s+", "", regex=True)
+    )
+    data = data[data["_promo_etu_edt_norm"].eq(promo)].copy()
     if data.empty:
-        st.warning(f"Aucune séance EDT trouvée pour la promotion {promo}.")
+        st.warning(
+            f"Aucune séance EDT trouvée pour la promotion {promo}. "
+            "Vérifiez que la promotion du fichier étudiant correspond à celle du fichier EDT."
+        )
         return
 
     def _val(row, key):
@@ -26071,17 +26080,18 @@ def _portail_afficher_edt_etudiant(preview_student=None, df_edt_source=None):
         return "AUTRE"
 
     def _groupes_cours(matiere):
-        m = re.search(r"\(([^)]*)\)\s*$", str(matiere).upper())
-        if not m:
-            return set()
-        return {f"G{x}" for x in re.findall(r"G\s*(\d+)", m.group(1))}
+        # Accepte les groupes indiqués en suffixe ou entre parenthèses
+        # (ex. « Cours-Matière-G1 » ou « Cours-Matière (G1/G2) »).
+        texte = str(matiere).upper()
+        return {f"G{x}" for x in re.findall(r"(?<![A-Z])G\\s*(\\d+)(?!\\d)", texte)}
 
     def _groupe_td(matiere):
-        m = re.search(r"(?:-|\s)G\s*(\d+)\s*$", str(matiere).upper())
-        return f"G{m.group(1)}" if m else ""
+        groupes = _groupes_cours(matiere)
+        return next(iter(groupes)) if len(groupes) == 1 else ""
 
     def _sous_groupes_tp(matiere):
-        return {f"SG{x}" for x in re.findall(r"SG\s*(\d+)", str(matiere).upper())}
+        texte = str(matiere).upper()
+        return {f"SG{x}" for x in re.findall(r"SG\\s*(\\d+)", texte)}
 
     retenues = []
     for _, row in data.iterrows():
@@ -26109,7 +26119,12 @@ def _portail_afficher_edt_etudiant(preview_student=None, df_edt_source=None):
         })
 
     if not retenues:
-        st.warning("Aucune séance ne correspond à votre promotion, groupe et sous-groupe dans le fichier EDT.")
+        st.warning(
+            "Aucune séance ne correspond au profil "
+            f"{promo} / {groupe or 'groupe non renseigné'} / {sous_groupe or 'sous-groupe non renseigné'}. "
+            "Vérifiez les valeurs Groupe et Sous groupe dans le fichier officiel des étudiants "
+            "et les suffixes G/SG dans la colonne Enseignements du fichier EDT."
+        )
         return
 
     resultat = pd.DataFrame(retenues)
