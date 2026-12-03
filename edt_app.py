@@ -27419,8 +27419,8 @@ ADMIN_NAV = {
     "Gestion des EDT et des locaux": [
         ("Emploi du temps par promotion", "📖 Emploi du Temps"),
         ("Emploi du temps par enseignant", "📖 Emploi du Temps"),
-        ("Conflits et chevauchements de lieux", "📖 Emploi du Temps"),
-        ("Disponibilité des locaux", "📖 Emploi du Temps"),
+        ("🔴 Chevauchements par lieu", "📖 Emploi du Temps"),
+        ("🟢 Lieux non occupés", "📖 Emploi du Temps"),
         ("Éditeur des données EDT", "📖 Emploi du Temps"),
         ("EDT par groupe et sous-groupe", "🧠 EDT par groupe"),
         ("Consulter toutes les promotions", "🎓 Consulter EDT Toutes Promotions"),
@@ -27440,6 +27440,7 @@ ADMIN_NAV = {
         ("Effectifs par promotion", "📊 Statistiques & Données"),
         ("Bordereaux et procès-verbaux", "📢 Gestion Administrative - Bordereaux & PVs"),
         ("Répertoire des étudiants", "🎓 Répertoire Étudiants"),
+        ("Recherche Étudiant — consulter et télécharger la fiche PDF", "🎓 Recherche Étudiant"),
     ],
 }
 TEACHER_NAV = {
@@ -27451,6 +27452,7 @@ TEACHER_NAV = {
         ("Sujets de fin d'études et propositions étudiantes", "🎓 Gestion PFE Enseignant"),
         ("Suivi de l'assiduité et des absences", "📝 Suivi d'Assiduité"),
         ("Surveillances des examens", "📅 Surveillances Examens"),
+        ("Recherche Étudiant — consulter et télécharger la fiche PDF", "🎓 Recherche Étudiant"),
     ],
     "Ressources pédagogiques": [
         ("Dépôt des cours, TD, TP et annonces", "📚 Ressources pédagogiques"),
@@ -27473,8 +27475,8 @@ STUDENT_NAV = {
 _NAV_MODE_BY_LABEL = {
     "Emploi du temps par promotion": "Promotion",
     "Emploi du temps par enseignant": "Enseignant",
-    "Conflits et chevauchements de lieux": "🏢 Chevauchements par Lieu",
-    "Disponibilité des locaux": "🟢 Lieux Non Occupés",
+    "🔴 Chevauchements par lieu": "🏢 Chevauchements par Lieu",
+    "🟢 Lieux non occupés": "🟢 Lieux Non Occupés",
     "Éditeur des données EDT": "✍️ Éditeur de données",
 }
 
@@ -27696,7 +27698,7 @@ if portail == "👤 Mon Espace Enseignant":
     poste_sup = _est_poste_superieur(user.get("nom_officiel", ""))
 
 # La vue avancée de chevauchements par lieu est conservée depuis le module complet historique.
-if _page_choisie == "Conflits et chevauchements de lieux" and is_admin:
+if _page_choisie == "🔴 Chevauchements par lieu" and is_admin:
     if not st.session_state.get("_assiduite_rendered_this_run", False):
         st.session_state["_assiduite_rendered_this_run"] = True
         run_Assiduité_complet(forced_portal="📖 Emploi du Temps", forced_mode_view="🏢 Chevauchements par Lieu")
