@@ -27617,37 +27617,47 @@ with st.container():
           <div class="subline">{_desc}</div></div>""", unsafe_allow_html=True)
     _categorie_key = f"nav_categorie_{_espace_key}_v3"
 
-    # Dans le portail étudiant, les deux listes de navigation (Rubrique et
-    # Ouvrir une fonctionnalité) sont entièrement masquées. Toutes les entrées
-    # étudiantes ouvrent le même portail sécurisé : on fixe donc directement
-    # la destination interne sans afficher de menus de sélection.
-    if espace_choisi == "Étudiant":
-        _categorie = "Mon parcours universitaire"
-        _pages_nav = nav_structure[_categorie]
-        _page_choisie = "Mon compte étudiant"
-        _portail_map = {label: legacy for label, legacy in _pages_nav}
-        portail = _portail_map[_page_choisie]
+    # Navigation globale : une seule liste déroulante regroupe toutes les
+    # fonctionnalités autorisées pour l'espace actif. Les catégories sont
+    # conservées dans le libellé afin de faciliter le repérage sans multiplier
+    # les menus. Les destinations historiques et leurs droits restent inchangés.
+    _navigation_globale = []
+    _navigation_globale_map = {}
+    for _cat_nav, _items_nav in nav_structure.items():
+        for _label_nav, _legacy_nav in _items_nav:
+            _option_nav = f"{_cat_nav}  ›  {_label_nav}"
+            # Éviter toute collision de libellé sans perdre une entrée existante.
+            _base_option_nav = _option_nav
+            _suffixe_option_nav = 2
+            while _option_nav in _navigation_globale_map:
+                _option_nav = f"{_base_option_nav} ({_suffixe_option_nav})"
+                _suffixe_option_nav += 1
+            _navigation_globale.append(_option_nav)
+            _navigation_globale_map[_option_nav] = (_cat_nav, _label_nav, _legacy_nav)
+
+    _nav_global_key = f"nav_fonctionnalite_globale_{_espace_key}_v1"
+    if _nav_global_key in st.session_state and st.session_state[_nav_global_key] not in _navigation_globale:
+        st.session_state.pop(_nav_global_key, None)
+    _selection_globale = st.selectbox(
+        "🧭 Accéder directement à une fonctionnalité",
+        _navigation_globale,
+        key=_nav_global_key,
+        help="Toutes les fonctionnalités disponibles dans votre espace sont regroupées ici. Choisissez une entrée pour l'ouvrir directement."
+    ) if _navigation_globale else None
+
+    if _selection_globale:
+        _categorie, _page_choisie, portail = _navigation_globale_map[_selection_globale]
         mode_view = _NAV_MODE_BY_LABEL.get(_page_choisie, "Personnel")
     else:
-        _nav_col1, _nav_col2 = st.columns([1, 1.35], gap="medium")
-        with _nav_col1:
-            _categorie = st.selectbox("📂 Rubrique", list(nav_structure.keys()), key=_categorie_key)
-        _pages_nav = nav_structure[_categorie]
-        _page_labels = [x[0] for x in _pages_nav]
-        _page_key = f"nav_page_{_espace_key}_{re.sub(r'[^a-z0-9]+', '_', _categorie.casefold())}_v3"
-        with _nav_col2:
-            _page_choisie = st.selectbox("📄 Ouvrir une fonctionnalité", _page_labels, key=_page_key)
-        _portail_map = {label: legacy for label, legacy in _pages_nav}
-        portail = _portail_map[_page_choisie]
-        mode_view = _NAV_MODE_BY_LABEL.get(_page_choisie, "Personnel")
+        _categorie = next(iter(nav_structure), "")
+        _page_choisie = ""
+        portail = ""
+        mode_view = "Personnel"
 
-    # Le callback s'exécute avant la reconstruction des widgets au prochain rerun.
-    # Modifier directement la clé d'un selectbox après sa création déclenche
-    # StreamlitWidgetAlreadyInstantiatedError.
-    def _reinitialiser_categorie_navigation(_key=_categorie_key, _structure=nav_structure):
-        _categories_accueil = list(_structure.keys())
-        if _categories_accueil:
-            st.session_state[_key] = _categories_accueil[0]
+    # Le bouton Accueil réinitialise la liste globale sur sa première entrée.
+    def _reinitialiser_categorie_navigation(_key=_nav_global_key, _options=_navigation_globale):
+        if _options:
+            st.session_state[_key] = _options[0]
 
     # Les boutons Accueil et Déconnexion sont masqués dans le portail étudiant,
     # conformément à la présentation demandée. Ils restent disponibles ailleurs.
@@ -31931,13 +31941,123 @@ def _edt_creer_image_cadre_pper03(infos):
     return tampon
 
 
-def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None):
+def _edt_duree_minutes_creneau(valeur):
+    """Retourne la durée réelle du créneau, en minutes, si elle est lisible."""
+    heures = re.findall(r"(\d{1,2})h(?:([0-5]\d))?", str(valeur or "").lower().replace(" ", ""))
+    if len(heures) < 2:
+        return 90
+    debut = int(heures[0][0]) * 60 + int(heures[0][1] or 0)
+    fin = int(heures[1][0]) * 60 + int(heures[1][1] or 0)
+    return fin - debut if fin > debut else 90
+
+
+def _edt_annoter_seances_service(df_source, grille, nom_enseignant="", seuil_service=None):
+    """Grise les cellules affectées au service statutaire et détaille la fraction utilisée.
+
+    La règle est strictement celle du calcul de charge de l'application :
+    Cours prioritaires (1,5 équivalent par séance), puis TD/TP (1 équivalent
+    par séance). Une cellule n'est comptée qu'une fois, avec priorité Cours > TD > TP.
+    """
+    import pandas as pd
+    if grille is None or grille.empty or df_source is None or df_source.empty:
+        return grille
+    seuil = seuil_service
+    if seuil is None:
+        try:
+            seuil = _seuil_charge_enseignant(nom_enseignant)
+        except Exception:
+            seuil = 7.0
+    try:
+        seuil = float(seuil)
+    except Exception:
+        seuil = 7.0
+
+    d = df_source.copy()
+    if not {"Jours", "Horaire", "Code"}.issubset(d.columns):
+        return grille
+    jours_ordre = {str(j).strip().casefold(): i for i, j in enumerate(
+        ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"])}
+    cellules = {}
+    for (jour, horaire), bloc in d.groupby(["Jours", "Horaire"], dropna=False, sort=False):
+        jour_txt = "" if pd.isna(jour) else str(jour).strip()
+        horaire_txt = "" if pd.isna(horaire) else str(horaire).strip()
+        if not jour_txt or not horaire_txt:
+            continue
+        codes = " ".join(bloc["Code"].fillna("").astype(str).tolist()).upper()
+        if "COURS" in codes:
+            nature, eq = "COURS", 1.5
+        elif "TD" in codes:
+            nature, eq = "TD", 1.0
+        elif "TP" in codes:
+            nature, eq = "TP", 1.0
+        else:
+            continue
+        h_norm, ordre = _edt_normaliser_creneau_export(horaire_txt)
+        cle = (jour_txt.casefold(), h_norm.casefold())
+        cellules[cle] = {
+            "jour": jour_txt, "horaire": h_norm, "nature": nature,
+            "equivalent": eq, "minutes_total": _edt_duree_minutes_creneau(horaire_txt),
+            "ordre_jour": jours_ordre.get(jour_txt.casefold(), 99),
+            "ordre_heure": ordre[0] if isinstance(ordre, tuple) else 9999,
+        }
+
+    # Cours d'abord, puis TD/TP ; ordre chronologique à l'intérieur de chaque catégorie.
+    ordre_cellules = sorted(cellules.values(), key=lambda x: (
+        0 if x["nature"] == "COURS" else 1,
+        x["ordre_jour"], x["ordre_heure"], x["jour"].casefold(), x["horaire"].casefold()
+    ))
+    restant = max(0.0, seuil)
+    annotations = {}
+    for cellule in ordre_cellules:
+        if restant <= 1e-9:
+            break
+        eq_total = cellule["equivalent"]
+        eq_utilise = min(eq_total, restant)
+        if cellule["nature"] == "COURS":
+            minutes_utilisees = cellule["minutes_total"] * (eq_utilise / eq_total)
+        else:
+            minutes_utilisees = cellule["minutes_total"] * (eq_utilise / eq_total)
+        minutes_utilisees = int(round(minutes_utilisees))
+        h, m = divmod(minutes_utilisees, 60)
+        duree = (f"{h}h{m:02d}" if h else f"{m} min")
+        complet = eq_utilise >= eq_total - 1e-9
+        if complet:
+            note = (f"SERVICE STATUTAIRE — séance entièrement comptabilisée : "
+                    f"durée retenue {duree} ; équivalent {eq_total:.2f} h cours.")
+        else:
+            note = (f"SERVICE STATUTAIRE — {duree} retenues sur "
+                    f"{cellule['minutes_total']//60}h{cellule['minutes_total']%60:02d} "
+                    f"pour compléter le seuil de {seuil:g} h équivalent cours "
+                    f"({eq_utilise:.2f} h équivalent cours).")
+        cle = (cellule["jour"].casefold(), cellule["horaire"].casefold())
+        annotations[cle] = note
+        restant = max(0.0, restant - eq_utilise)
+
+    if not annotations:
+        return grille
+    resultat = grille.copy()
+    for idx, ligne in resultat.iterrows():
+        jour = str(ligne.get("JOUR", "")).strip().casefold()
+        for colonne in resultat.columns:
+            if colonne == "JOUR":
+                continue
+            cle = (jour, str(colonne).strip().casefold())
+            note = annotations.get(cle)
+            if note:
+                contenu = str(resultat.at[idx, colonne] or "").strip()
+                resultat.at[idx, colonne] = (contenu + "\n\n" if contenu else "") + note
+    return resultat
+
+
+def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None, afficher_service=False, seuil_service=None):
     """Génère un Excel avec le cadre officiel PPER.03 et la grille hebdomadaire."""
     import io
     import os
     import pandas as pd
 
     grille = _edt_grille_jours_lignes(df_source, jours_ordre)
+    if afficher_service:
+        grille = _edt_annoter_seances_service(df_source, grille, nom_enseignant, seuil_service)
     infos = _edt_donnees_entete_document(df_source, nom_enseignant, grade, qualite)
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
@@ -31981,6 +32101,7 @@ def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", j
         fmt_cell_cours = wb.add_format({"font_name":"Arial","font_size":8,"border":1,"border_color":"#B7B7B7","align":"left","valign":"vcenter","text_wrap":True,"bg_color":"#E1EEFF"})
         fmt_cell_td = wb.add_format({"font_name":"Arial","font_size":8,"border":1,"border_color":"#B7B7B7","align":"left","valign":"vcenter","text_wrap":True,"bg_color":"#E8FCEB"})
         fmt_cell_tp = wb.add_format({"font_name":"Arial","font_size":8,"border":1,"border_color":"#B7B7B7","align":"left","valign":"vcenter","text_wrap":True,"bg_color":"#FFEBEB"})
+        fmt_cell_service = wb.add_format({"font_name":"Arial","font_size":8,"border":1,"border_color":"#8C8C8C","align":"left","valign":"vcenter","text_wrap":True,"bg_color":"#D9D9D9","font_color":"#333333"})
 
         nb_cols = max(1, len(grille.columns))
         ws.merge_range(4, 0, 4, nb_cols - 1,
@@ -32004,7 +32125,10 @@ def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", j
                     ws.write(ri, ci, valeur, fmt_jour)
                 else:
                     haut = valeur.upper()
-                    fmt = fmt_cell_cours if "COURS" in haut else (fmt_cell_td if "TD-" in haut or haut.startswith("TD") else (fmt_cell_tp if "TP-" in haut or haut.startswith("TP") else fmt_cell))
+                    if "SERVICE STATUTAIRE" in haut:
+                        fmt = fmt_cell_service
+                    else:
+                        fmt = fmt_cell_cours if "COURS" in haut else (fmt_cell_td if "TD-" in haut or haut.startswith("TD") else (fmt_cell_tp if "TP-" in haut or haut.startswith("TP") else fmt_cell))
                     ws.write(ri, ci, valeur, fmt)
                     max_lines = max(max_lines, len(valeur.splitlines()))
             ws.set_row(ri, min(150, max(48, 13 * max_lines)))
@@ -32017,12 +32141,14 @@ def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", j
     return buf.getvalue()
 
 
-def _edt_generer_pdf_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None):
+def _edt_generer_pdf_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None, afficher_service=False, seuil_service=None):
     """Génère un PDF A4 paysage avec cadre officiel PPER.03 et grille alignée."""
     from fpdf import FPDF
     import os
 
     grille = _edt_grille_jours_lignes(df_source, jours_ordre)
+    if afficher_service:
+        grille = _edt_annoter_seances_service(df_source, grille, nom_enseignant, seuil_service)
     infos = _edt_donnees_entete_document(df_source, nom_enseignant, grade, qualite)
     pdf = FPDF(orientation="L", unit="mm", format="A4")
     pdf.set_margins(8, 8, 8)
@@ -32140,7 +32266,9 @@ def _edt_generer_pdf_grille(df_source, nom_enseignant, grade="", qualite="", jou
         x = x0 + largeur_jour
         for k, contenu in enumerate(cellules):
             up = contenu.upper()
-            if "COURS" in up:
+            if "SERVICE STATUTAIRE" in up:
+                pdf.set_fill_color(217, 217, 217)
+            elif "COURS" in up:
                 pdf.set_fill_color(225, 238, 255)
             elif "TD" in up:
                 pdf.set_fill_color(232, 252, 235)
@@ -32163,13 +32291,15 @@ def _edt_generer_pdf_grille(df_source, nom_enseignant, grade="", qualite="", jou
     return bytes(pdf.output())
 
 
-def _edt_generer_html_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None):
+def _edt_generer_html_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None, afficher_service=False, seuil_service=None):
     """Génère une version HTML imprimable reprenant le cadre et les couleurs PPER.03."""
     import base64
     import html
     import os
 
     grille = _edt_grille_jours_lignes(df_source, jours_ordre)
+    if afficher_service:
+        grille = _edt_annoter_seances_service(df_source, grille, nom_enseignant, seuil_service)
     infos = _edt_donnees_entete_document(df_source, nom_enseignant, grade, qualite)
     logo_html = ""
     if infos["logo"] and os.path.exists(infos["logo"]):
@@ -32187,7 +32317,7 @@ def _edt_generer_html_grille(df_source, nom_enseignant, grade="", qualite="", jo
                 cells.append(f"<th class='jour'>{esc(val)}</th>")
             else:
                 up = val.upper()
-                classe = "cours" if "COURS" in up else ("td" if "TD" in up else ("tp" if "TP" in up else "vide"))
+                classe = "service" if "SERVICE STATUTAIRE" in up else ("cours" if "COURS" in up else ("td" if "TD" in up else ("tp" if "TP" in up else "vide")))
                 cells.append(f"<td class='{classe}'>{esc(val).replace(chr(10), '<br>')}</td>")
         rows.append("<tr>" + "".join(cells) + "</tr>")
     return f"""<!doctype html>
@@ -32202,7 +32332,7 @@ def _edt_generer_html_grille(df_source, nom_enseignant, grade="", qualite="", jo
 .meta{{grid-column:3;grid-row:1/3;display:grid;grid-template-rows:repeat(4,1fr);font-size:9pt;padding:1mm}}
 .meta div{{display:flex;align-items:center}}
 h2{{text-align:center;color:#203f8a;font-size:11pt;margin:0 0 2mm}}.sous{{text-align:center;font-size:8pt;font-style:italic;color:#666;margin-bottom:1mm}}.qualite{{text-align:center;font-size:8pt;font-weight:bold;color:#666;margin-bottom:3mm}}
-table{{width:100%;border-collapse:collapse;table-layout:fixed;font-size:7.5pt}}th,td{{border:.25mm solid #aaa;padding:3mm 2mm;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:middle}}thead th{{background:#203f8a;color:#fff;text-align:center;height:9mm}}th.jour{{background:#f1f5f9;color:#222;width:24mm;text-align:center}}td.cours{{background:#e1eeff}}td.td{{background:#e8fceb}}td.tp{{background:#ffebeb}}td.vide{{background:#fff}}
+table{{width:100%;border-collapse:collapse;table-layout:fixed;font-size:7.5pt}}th,td{{border:.25mm solid #aaa;padding:3mm 2mm;white-space:pre-wrap;overflow-wrap:anywhere;vertical-align:middle}}thead th{{background:#203f8a;color:#fff;text-align:center;height:9mm}}th.jour{{background:#f1f5f9;color:#222;width:24mm;text-align:center}}td.cours{{background:#e1eeff}}td.td{{background:#e8fceb}}td.tp{{background:#ffebeb}}td.service{{background:#d9d9d9!important;color:#333;font-weight:600}}td.vide{{background:#fff}}
 @media print{{body{{padding:0}}}}
 </style></head><body>
 <div class="entete"><div class="logo">{f'<img src="{logo_html}" alt="Logo UDL">' if logo_html else ''}</div>
@@ -32222,6 +32352,7 @@ def _edt_generer_zip_tous_enseignants(
     qualites=None,
     jours_ordre=None,
     departement=None,
+    afficher_service=False,
 ):
     """Crée une archive ZIP des EDT individuels, filtrable par département."""
     import io
@@ -32285,9 +32416,10 @@ def _edt_generer_zip_tous_enseignants(
 
             grade = grades.get(enseignant_brut.strip().upper(), "")
             qualite = qualites.get(enseignant_brut.strip().upper(), "")
-            fichier_excel = _edt_generer_excel_grille(sous_ensemble, nom_affiche, grade, qualite, jours_ordre)
-            fichier_pdf = _edt_generer_pdf_grille(sous_ensemble, nom_affiche, grade, qualite, jours_ordre)
-            fichier_html = _edt_generer_html_grille(sous_ensemble, nom_affiche, grade, qualite, jours_ordre)
+            _seuil_export = _seuil_charge_enseignant(enseignant_brut) if afficher_service else None
+            fichier_excel = _edt_generer_excel_grille(sous_ensemble, nom_affiche, grade, qualite, jours_ordre, afficher_service, _seuil_export)
+            fichier_pdf = _edt_generer_pdf_grille(sous_ensemble, nom_affiche, grade, qualite, jours_ordre, afficher_service, _seuil_export)
+            fichier_html = _edt_generer_html_grille(sous_ensemble, nom_affiche, grade, qualite, jours_ordre, afficher_service, _seuil_export)
 
             prefixe = f"{racine_archive}/{numero:03d}_{nom_fichier}"
             chemin_excel = f"{prefixe}/EDT_{numero:03d}_{nom_fichier}.xlsx"
@@ -32664,15 +32796,24 @@ if df is not None:
                 st.markdown("#### 📥 Télécharger l'emploi du temps individuel")
                 _grade_export = grade_entete
                 _qualite_export = statut_entete
+                _afficher_service_indiv = st.checkbox(
+                    "Mettre en gris les séances comptabilisées dans le service statutaire (seuil réglementaire)",
+                    value=False, key=f"edt_afficher_service_indiv_{re.sub(r'[^A-Za-z0-9]+', '_', str(cible))}",
+                    help="Les séances qui remplissent le seuil sont grisées. Si seule une partie de la dernière séance est nécessaire, la durée réellement utilisée est indiquée dans la cellule."
+                )
+                _seuil_service_indiv = _seuil_charge_enseignant(cible) if _afficher_service_indiv else None
                 try:
                     _excel_grille = _edt_generer_excel_grille(
-                        df_f, nom_complet_entete, _grade_export, _qualite_export, jours_list
+                        df_f, nom_complet_entete, _grade_export, _qualite_export, jours_list,
+                        _afficher_service_indiv, _seuil_service_indiv
                     )
                     _pdf_grille = _edt_generer_pdf_grille(
-                        df_f, nom_complet_entete, _grade_export, _qualite_export, jours_list
+                        df_f, nom_complet_entete, _grade_export, _qualite_export, jours_list,
+                        _afficher_service_indiv, _seuil_service_indiv
                     )
                     _html_grille = _edt_generer_html_grille(
-                        df_f, nom_complet_entete, _grade_export, _qualite_export, jours_list
+                        df_f, nom_complet_entete, _grade_export, _qualite_export, jours_list,
+                        _afficher_service_indiv, _seuil_service_indiv
                     )
                     _c_excel, _c_pdf, _c_html = st.columns(3)
                     _nom_fichier_export = re.sub(r"[^A-Za-z0-9_-]+", "_", str(nom_complet_entete)).strip("_") or "Enseignant"
@@ -32721,9 +32862,15 @@ if df is not None:
                         key="select_departement_zip_edt_enseignants",
                         help="Tous les départements : inclut tous les enseignants. Un département précis : inclut uniquement les enseignants ayant des séances dans ce département."
                     )
+                    _afficher_service_zip = st.checkbox(
+                        "Inclure le repérage gris des séances comptabilisées dans le service statutaire",
+                        value=False, key="edt_afficher_service_zip",
+                        help="Applique le calcul du seuil propre à chaque enseignant et ajoute la durée utilisée si une séance est partiellement comptabilisée."
+                    )
                     _cle_departement_zip = re.sub(r"[^A-Za-z0-9_-]+", "_", _departement_zip_choisi).strip("_") or "tous"
-                    _cle_session_zip = f"zip_edt_enseignants_{_cle_departement_zip}"
-                    _cle_session_zip_nb = f"zip_edt_enseignants_nb_{_cle_departement_zip}"
+                    _suffixe_service_zip = "_service" if _afficher_service_zip else "_standard"
+                    _cle_session_zip = f"zip_edt_enseignants_{_cle_departement_zip}{_suffixe_service_zip}"
+                    _cle_session_zip_nb = f"zip_edt_enseignants_nb_{_cle_departement_zip}{_suffixe_service_zip}"
 
                     if st.button(
                         "📦 Préparer le ZIP des EDT individuels",
@@ -32738,7 +32885,8 @@ if df is not None:
                                     repertoire_grades,
                                     repertoire_qualites,
                                     jours_list,
-                                    None if _departement_zip_choisi == "Tous les départements" else _departement_zip_choisi
+                                    None if _departement_zip_choisi == "Tous les départements" else _departement_zip_choisi,
+                                    _afficher_service_zip
                                 )
                                 st.session_state[_cle_session_zip] = _zip_edt
                                 st.session_state[_cle_session_zip_nb] = _nb_edt_zip
@@ -32756,7 +32904,7 @@ if df is not None:
                         st.download_button(
                             "📦 Télécharger le ZIP des EDT individuels",
                             st.session_state[_cle_session_zip],
-                            f"EDT_Individuels_{_nom_zip_departement}_2026_2027.zip",
+                            f"EDT_Individuels_{_nom_zip_departement}{'_ServiceStatutaire' if _afficher_service_zip else ''}_2026_2027.zip",
                             "application/zip",
                             use_container_width=True,
                             key=f"btn_telecharger_zip_edt_enseignants_{_cle_departement_zip}"
