@@ -26007,7 +26007,11 @@ def _portail_afficher_compte_etudiant(preview_student=None):
 
 
 def _portail_afficher_edt_etudiant(preview_student=None, df_edt_source=None):
-    """Construit l'emploi du temps individuel à partir de la promotion, du groupe et du sous-groupe officiels."""
+    """Affiche l'EDT étudiant sous forme de grille hebdomadaire colorée et exportable en PDF/HTML."""
+    import html as _html_etu
+    import io as _io_etu
+    import unicodedata as _unicodedata_etu
+
     st.markdown("## 🗓️ Mon emploi du temps")
     fiche = _pfe_etudiant_connecte(preview_student=preview_student)
     if not fiche:
@@ -26017,22 +26021,23 @@ def _portail_afficher_edt_etudiant(preview_student=None, df_edt_source=None):
         st.error("Le fichier source de l'emploi du temps est indisponible ou vide.")
         return
 
-    def _norm_col_etu_edt(v):
-        import unicodedata
-        t = unicodedata.normalize("NFKD", str(v or ""))
-        t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    def _norm_txt(v):
+        t = _unicodedata_etu.normalize("NFKD", str(v or ""))
+        t = "".join(ch for ch in t if not _unicodedata_etu.combining(ch))
         return re.sub(r"[^a-z0-9]", "", t.casefold())
 
-    colonnes = {_norm_col_etu_edt(c): c for c in df_edt_source.columns}
+    def _norm_code(v):
+        return re.sub(r"\s+", "", str(v or "").strip().upper())
+
+    colonnes = {_norm_txt(c): c for c in df_edt_source.columns}
     aliases = {
         "matiere": ("enseignements", "enseignement", "matiere"),
         "code": ("code", "type", "typeenseignement"),
-        "enseignant": ("enseignants", "enseignant", "charge dematiere"),
+        "enseignant": ("enseignants", "enseignant", "chargedematiere"),
         "horaire": ("horaire", "heures", "creneau"),
         "jour": ("jours", "jour"),
         "lieu": ("lieu", "salle", "local"),
         "promotion": ("promotion", "promotions"),
-        "departement": ("departement", "department", "dept"),
     }
     cols = {k: next((colonnes[a] for a in opts if a in colonnes), None) for k, opts in aliases.items()}
     indispensables = ["matiere", "horaire", "jour", "promotion"]
@@ -26041,76 +26046,64 @@ def _portail_afficher_edt_etudiant(preview_student=None, df_edt_source=None):
         st.error("Colonnes indispensables absentes du fichier EDT : " + ", ".join(absentes))
         return
 
-    # La correspondance étudiant ↔ EDT repose exclusivement sur les trois
-    # champs présents dans les deux sources : Promotion, Groupe et Sous groupe.
-    # Ne PAS filtrer sur le département : le fichier étudiant contient une
-    # Structure descriptive (ex. « Département d’Electrotechnique »), alors
-    # que le fichier EDT utilise un code court (ex. « ELT »).
-    promo = re.sub(r"\\s+", "", str(fiche.get("promotion", "")).strip().upper())
-    groupe = re.sub(r"\\s+", "", str(fiche.get("groupe", "")).strip().upper())
-    sous_groupe = re.sub(r"\\s+", "", str(fiche.get("sous_groupe", "")).strip().upper())
-    st.caption(f"{fiche.get('nom_complet', '')} · {promo} · Groupe {groupe or '—'} · Sous-groupe {sous_groupe or '—'}")
+    promo = _norm_code(fiche.get("promotion", ""))
+    groupe = _norm_code(fiche.get("groupe", ""))
+    sous_groupe = _norm_code(fiche.get("sous_groupe", ""))
+    nom = str(fiche.get("nom_complet") or fiche.get("nom") or "Étudiant").strip()
+    matricule = str(fiche.get("matricule") or "").strip()
+    st.caption(f"{nom} · {promo} · Groupe {groupe or '—'} · Sous-groupe {sous_groupe or '—'}")
 
     data = df_edt_source.copy()
-    data["_promo_etu_edt_norm"] = (
-        data[cols["promotion"]].fillna("").astype(str)
-        .str.strip().str.upper().str.replace(r"\\s+", "", regex=True)
-    )
-    data = data[data["_promo_etu_edt_norm"].eq(promo)].copy()
+    data["_promo_norm_etu"] = data[cols["promotion"]].fillna("").astype(str).map(_norm_code)
+    data = data[data["_promo_norm_etu"].eq(promo)].copy()
     if data.empty:
-        st.warning(
-            f"Aucune séance EDT trouvée pour la promotion {promo}. "
-            "Vérifiez que la promotion du fichier étudiant correspond à celle du fichier EDT."
-        )
+        st.warning(f"Aucune séance EDT trouvée pour la promotion {promo}. Vérifiez la correspondance Promotion entre les deux fichiers sources.")
         return
 
     def _val(row, key):
         c = cols.get(key)
-        return str(row.get(c, "") if c else "").strip()
+        value = row.get(c, "") if c else ""
+        return "" if pd.isna(value) else str(value).strip()
 
     def _type(row):
         code = _val(row, "code").upper()
         mat = _val(row, "matiere").upper()
-        if "COURS" in code or mat.startswith("COURS") or mat.startswith("COUR "):
+        if "COURS" in code or re.search(r"\bCOURS?\b", mat):
             return "COURS"
-        if "TD" in code or re.search(r"\bTD\b", mat):
+        if re.search(r"\bTD\b", code) or re.search(r"\bTD\b", mat):
             return "TD"
-        if "TP" in code or re.search(r"\bTP\b", mat):
+        if re.search(r"\bTP\b", code) or re.search(r"\bTP\b", mat):
             return "TP"
         return "AUTRE"
 
-    def _groupes_cours(matiere):
-        # Accepte les groupes indiqués en suffixe ou entre parenthèses
-        # (ex. « Cours-Matière-G1 » ou « Cours-Matière (G1/G2) »).
-        texte = str(matiere).upper()
-        return {f"G{x}" for x in re.findall(r"(?<![A-Z])G\\s*(\\d+)(?!\\d)", texte)}
+    def _groupes_mentionnes(texte):
+        texte = str(texte or "").upper()
+        return {f"G{n}" for n in re.findall(r"(?<![A-Z0-9])G\s*(\d+)(?!\d)", texte)}
 
-    def _groupe_td(matiere):
-        groupes = _groupes_cours(matiere)
-        return next(iter(groupes)) if len(groupes) == 1 else ""
-
-    def _sous_groupes_tp(matiere):
-        texte = str(matiere).upper()
-        return {f"SG{x}" for x in re.findall(r"SG\\s*(\\d+)", texte)}
+    def _sous_groupes_mentionnes(texte):
+        texte = str(texte or "").upper()
+        return {f"SG{n}" for n in re.findall(r"(?<![A-Z0-9])SG\s*(\d+)(?!\d)", texte)}
 
     retenues = []
     for _, row in data.iterrows():
         matiere = _val(row, "matiere")
         nature = _type(row)
-        if nature == "COURS":
-            groupes_cours = _groupes_cours(matiere)
-            if groupes_cours and (not groupe or groupe not in groupes_cours):
-                continue
-        elif nature == "TD":
-            groupe_ligne = _groupe_td(matiere)
-            if groupe_ligne and (not groupe or groupe_ligne != groupe):
-                continue
-        elif nature == "TP":
-            sous_groupes = _sous_groupes_tp(matiere)
-            if sous_groupes and (not sous_groupe or sous_groupe not in sous_groupes):
-                continue
+        groupes_ligne = _groupes_mentionnes(matiere)
+        sous_groupes_ligne = _sous_groupes_mentionnes(matiere)
+
+        # Cours sans groupe explicite : communs à toute la promotion.
+        # Cours avec liste de groupes : uniquement ceux du groupe de l'étudiant.
+        if nature == "COURS" and groupes_ligne and groupe not in groupes_ligne:
+            continue
+        # TD : si un groupe est indiqué dans l'intitulé, appliquer ce groupe.
+        if nature == "TD" and groupes_ligne and groupe not in groupes_ligne:
+            continue
+        # TP : si un sous-groupe est indiqué, appliquer le sous-groupe exact.
+        if nature == "TP" and sous_groupes_ligne and sous_groupe not in sous_groupes_ligne:
+            continue
+
         retenues.append({
-            "Jour": _val(row, "jour"),
+            "Jour": _val(row, "jour").strip().capitalize(),
             "Horaire": _val(row, "horaire"),
             "Type": nature,
             "Enseignement": matiere,
@@ -26122,54 +26115,212 @@ def _portail_afficher_edt_etudiant(preview_student=None, df_edt_source=None):
         st.warning(
             "Aucune séance ne correspond au profil "
             f"{promo} / {groupe or 'groupe non renseigné'} / {sous_groupe or 'sous-groupe non renseigné'}. "
-            "Vérifiez les valeurs Groupe et Sous groupe dans le fichier officiel des étudiants "
-            "et les suffixes G/SG dans la colonne Enseignements du fichier EDT."
+            "Vérifiez les champs Groupe et Sous groupe dans le fichier étudiant et les mentions G/SG dans Enseignements."
         )
         return
 
     resultat = pd.DataFrame(retenues)
-    ordre_jours = {j: i for i, j in enumerate(["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"])}
-    resultat["_jour_tri"] = resultat["Jour"].str.strip().str.casefold().map(ordre_jours).fillna(99)
-    def _minutes(h):
-        m = re.search(r"(\d{1,2})\s*[h:]\s*(\d{0,2})", str(h).casefold())
-        return int(m.group(1))*60 + int(m.group(2) or 0) if m else 9999
+
+    jours_ordre = ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"]
+    resultat["_jour_tri"] = resultat["Jour"].map({j: i for i, j in enumerate(jours_ordre)}).fillna(99)
+
+    def _minutes(horaire):
+        m = re.search(r"(\d{1,2})\s*[h:]\s*(\d{1,2})?", str(horaire).casefold())
+        return int(m.group(1)) * 60 + int(m.group(2) or 0) if m else 99999
+
     resultat["_heure_tri"] = resultat["Horaire"].map(_minutes)
-    resultat = resultat.sort_values(["_jour_tri", "_heure_tri", "Enseignement"], kind="stable")
+    resultat = resultat.sort_values(["_jour_tri", "_heure_tri", "Enseignement"], kind="stable").reset_index(drop=True)
     st.success(f"{len(resultat)} séance(s) trouvée(s) pour votre profil étudiant.")
-    resultat["_bloc_edt"] = resultat.apply(
-        lambda r: f"{r['Type']} · {r['Enseignement']}\n👤 {r['Enseignant']}\n📍 {r['Lieu']}", axis=1
-    )
-    grille = resultat.pivot_table(
-        index=["_jour_tri", "Jour"], columns="Horaire", values="_bloc_edt",
-        aggfunc=lambda valeurs: "\n\n────────────\n\n".join(str(x) for x in valeurs),
-        fill_value="", sort=False,
-    )
-    if not grille.empty:
-        grille = grille.sort_index(level=0).reset_index(level=0, drop=True)
-        grille.index.name = "Jour"
-        st.markdown("### 📅 Grille hebdomadaire")
-        st.dataframe(grille, use_container_width=True, hide_index=False, height=420)
-    st.markdown("### 📋 Détail des séances")
-    st.dataframe(resultat.drop(columns=["_jour_tri", "_heure_tri", "_bloc_edt"]), use_container_width=True, hide_index=True)
-    try:
-        import io as _io_etu_edt
-        buffer = _io_etu_edt.BytesIO()
-        with pd.ExcelWriter(buffer, engine="xlsxwriter") as writer:
-            resultat.drop(columns=["_jour_tri", "_heure_tri", "_bloc_edt"]).to_excel(writer, index=False, sheet_name="Mon EDT")
-            ws = writer.sheets["Mon EDT"]
-            ws.freeze_panes(1, 0)
-            ws.set_column("A:A", 16)
-            ws.set_column("B:B", 20)
-            ws.set_column("C:C", 12)
-            ws.set_column("D:D", 42)
-            ws.set_column("E:F", 28)
-            ws.set_default_row(24)
-        st.download_button("📥 Télécharger mon emploi du temps (Excel)", buffer.getvalue(),
-                           f"EDT_{fiche.get('matricule', 'Etudiant')}.xlsx",
-                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                           use_container_width=True, key="dl_edt_etudiant_portail_v1")
-    except Exception as exc:
-        st.warning(f"L'export Excel de l'EDT n'a pas pu être préparé : {exc}")
+
+    horaires = sorted(resultat["Horaire"].dropna().astype(str).unique(), key=_minutes)
+    jours_presents = [j for j in jours_ordre if j in set(resultat["Jour"])]
+    if not jours_presents:
+        jours_presents = sorted(resultat["Jour"].dropna().astype(str).unique())
+
+    couleurs = {
+        "COURS": ("#DBEAFE", "#1D4ED8"),
+        "TD": ("#DCFCE7", "#15803D"),
+        "TP": ("#FCE7F3", "#BE185D"),
+        "AUTRE": ("#EDE9FE", "#6D28D9"),
+    }
+
+    def _bloc_html(ligne):
+        fond, accent = couleurs.get(ligne["Type"], couleurs["AUTRE"])
+        return (
+            f'<div class="seance" style="background:{fond};border-left:5px solid {accent}">'
+            f'<div class="type">{_html_etu.escape(ligne["Type"])}</div>'
+            f'<div class="matiere">{_html_etu.escape(ligne["Enseignement"])}</div>'
+            f'<div class="meta"><b>Enseignant :</b> {_html_etu.escape(ligne["Enseignant"])}</div>'
+            f'<div class="meta"><b>Promotion :</b> {_html_etu.escape(promo)}</div>'
+            f'<div class="meta"><b>Lieu :</b> {_html_etu.escape(ligne["Lieu"])}</div>'
+            '</div>'
+        )
+
+    # Indexation jour/créneau : plusieurs séances simultanées restent toutes visibles.
+    cellules = {}
+    for _, ligne in resultat.iterrows():
+        cle = (ligne["Jour"], ligne["Horaire"])
+        cellules.setdefault(cle, []).append(_bloc_html(ligne))
+
+    st.markdown("### 📅 Grille hebdomadaire")
+    st.caption("Présentation individuelle : cours en bleu, TD en vert et TP en rose. Les cellules s'adaptent au contenu.")
+
+    entetes = "".join(f"<th>{_html_etu.escape(h)}</th>" for h in horaires)
+    lignes_html = []
+    for jour in jours_presents:
+        cellules_html = []
+        for horaire in horaires:
+            contenu = "<div class='vide'>—</div>"
+            blocs = cellules.get((jour, horaire), [])
+            if blocs:
+                contenu = "".join(blocs)
+            cellules_html.append(f"<td>{contenu}</td>")
+        lignes_html.append(f"<tr><th class='jour'>{_html_etu.escape(jour)}</th>{''.join(cellules_html)}</tr>")
+
+    html_document = f"""<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emploi du temps - {_html_etu.escape(nom)}</title>
+<style>
+@page{{size:A3 landscape;margin:12mm}}
+*{{box-sizing:border-box}} body{{font-family:Arial,Helvetica,sans-serif;color:#172033;margin:18px;background:#fff}}
+.entete{{border:2px solid #1e3a8a;padding:14px 18px;text-align:center;margin-bottom:14px}}
+.entete .universite{{font-size:17px;font-weight:700;color:#17365d}}
+.entete h1{{font-size:22px;color:#17365d;margin:9px 0 5px}}
+.identite{{font-size:14px;color:#475569;font-weight:600}}
+table{{width:100%;border-collapse:collapse;table-layout:auto}}
+th,td{{border:1px solid #334155;padding:7px;vertical-align:top}}
+thead th{{background:#1e3a8a;color:white;text-align:center;font-size:12px;min-width:145px}}
+th.jour{{background:#e2e8f0;color:#172033;text-align:center;vertical-align:middle;min-width:95px;width:95px;font-weight:700}}
+td{{min-width:145px;height:78px}}
+.seance{{border-radius:5px;padding:8px;margin:2px 0 6px;break-inside:avoid;overflow-wrap:anywhere}}
+.type{{font-size:10px;font-weight:800;letter-spacing:.5px;margin-bottom:4px}}
+.matiere{{font-size:12px;font-weight:700;line-height:1.35;margin-bottom:6px}}
+.meta{{font-size:10px;line-height:1.4}}
+.vide{{color:#94a3b8;text-align:center;padding:12px}}
+.pied{{margin-top:10px;font-size:10px;color:#64748b;text-align:right}}
+@media screen{{body{{max-width:1800px;margin:20px auto}}}}
+</style></head><body>
+<div class="entete"><div class="universite">Université Djillali Liabès · Faculté de génie électrique · UDL-SBA</div>
+<h1>EMPLOI DU TEMPS INDIVIDUEL</h1>
+<div class="identite">{_html_etu.escape(nom)} · { _html_etu.escape(promo) } · Groupe {_html_etu.escape(groupe or "—")} · Sous-groupe {_html_etu.escape(sous_groupe or "—")}</div>
+<div class="identite">Matricule : {_html_etu.escape(matricule or "—")}</div></div>
+<table><thead><tr><th>JOUR</th>{entetes}</tr></thead><tbody>{''.join(lignes_html)}</tbody></table>
+<div class="pied">{len(resultat)} séance(s) · Document généré depuis l'emploi du temps officiel</div>
+</body></html>"""
+
+    # Affichage Streamlit : tableau HTML natif pour garder les couleurs, les retours à la ligne
+    # et la hauteur automatique des cellules (contrairement à st.dataframe).
+    st.components.v1.html(html_document, height=min(1050, max(480, 150 + 125 * len(jours_presents))), scrolling=True)
+
+    c_pdf, c_html = st.columns(2)
+    with c_html:
+        st.download_button(
+            "🌐 Télécharger mon emploi du temps (HTML)",
+            data=html_document.encode("utf-8"),
+            file_name=f"EDT_{matricule or 'Etudiant'}_{promo}.html",
+            mime="text/html",
+            use_container_width=True,
+            key="dl_edt_etudiant_html_v2",
+        )
+    with c_pdf:
+        try:
+            from reportlab.lib import colors as _pdf_colors_etu
+            from reportlab.lib.pagesizes import A3 as _A3_etu, landscape as _landscape_etu
+            from reportlab.lib.styles import getSampleStyleSheet as _get_styles_etu, ParagraphStyle as _ParagraphStyle_etu
+            from reportlab.lib.enums import TA_CENTER as _TA_CENTER_etu
+            from reportlab.lib.units import mm as _mm_etu
+            from reportlab.platypus import SimpleDocTemplate as _SimpleDoc_etu, Table as _Table_etu, TableStyle as _TableStyle_etu, Paragraph as _Paragraph_etu, Spacer as _Spacer_etu
+            from xml.sax.saxutils import escape as _xml_escape_etu
+
+            pdf_buffer = _io_etu.BytesIO()
+            doc = _SimpleDoc_etu(pdf_buffer, pagesize=_landscape_etu(_A3_etu),
+                                 rightMargin=10*_mm_etu, leftMargin=10*_mm_etu,
+                                 topMargin=10*_mm_etu, bottomMargin=10*_mm_etu)
+            styles = _get_styles_etu()
+            title_style = _ParagraphStyle_etu("TitreEDTEtudiant", parent=styles["Title"], fontName="Helvetica-Bold",
+                                              fontSize=15, leading=18, textColor=_pdf_colors_etu.HexColor("#17365D"),
+                                              alignment=_TA_CENTER_etu, spaceAfter=4)
+            sub_style = _ParagraphStyle_etu("SousTitreEDTEtudiant", parent=styles["Normal"], fontName="Helvetica",
+                                            fontSize=8, leading=10, alignment=_TA_CENTER_etu, textColor=_pdf_colors_etu.HexColor("#475569"))
+            cell_style = _ParagraphStyle_etu("CellEDTEtudiant", parent=styles["Normal"], fontName="Helvetica",
+                                             fontSize=6.8, leading=8.2, wordWrap="CJK", spaceAfter=2)
+            type_style = _ParagraphStyle_etu("TypeEDTEtudiant", parent=cell_style, fontName="Helvetica-Bold", fontSize=7.2, leading=9)
+            head_style = _ParagraphStyle_etu("HeadEDTEtudiant", parent=styles["Normal"], fontName="Helvetica-Bold",
+                                             fontSize=8, leading=10, textColor=_pdf_colors_etu.white, alignment=_TA_CENTER_etu)
+            story = [
+                _Paragraph_etu("EMPLOI DU TEMPS INDIVIDUEL", title_style),
+                _Paragraph_etu(_xml_escape_etu(f"{nom} · {promo} · Groupe {groupe or '—'} · Sous-groupe {sous_groupe or '—'} · Matricule {matricule or '—'}"), sub_style),
+                _Spacer_etu(1, 7),
+            ]
+            pdf_data = [[_Paragraph_etu("JOUR", head_style)] +
+                        [_Paragraph_etu(_xml_escape_etu(h), head_style) for h in horaires]]
+            for jour in jours_presents:
+                row_pdf = [_Paragraph_etu(_xml_escape_etu(jour), head_style)]
+                for horaire in horaires:
+                    blocs_pdf = []
+                    for _, ligne in resultat[(resultat["Jour"] == jour) & (resultat["Horaire"] == horaire)].iterrows():
+                        texte_matiere = _xml_escape_etu(ligne["Enseignement"])
+                        texte_enseignant = _xml_escape_etu(ligne["Enseignant"])
+                        texte_lieu = _xml_escape_etu(ligne["Lieu"])
+                        blocs_pdf.append(
+                            f'<b>{_xml_escape_etu(ligne["Type"])}</b><br/>'
+                            f'<b>{texte_matiere}</b><br/>'
+                            f'Enseignant : {texte_enseignant}<br/>'
+                            f'Promotion : {_xml_escape_etu(promo)}<br/>'
+                            f'Lieu : {texte_lieu}'
+                        )
+                    row_pdf.append(_Paragraph_etu("<br/><br/>".join(blocs_pdf) if blocs_pdf else "—", cell_style))
+                pdf_data.append(row_pdf)
+
+            first_col = 23 * _mm_etu
+            available = doc.width - first_col
+            widths = [first_col] + [available / max(1, len(horaires))] * len(horaires)
+            table = _Table_etu(pdf_data, colWidths=widths, repeatRows=1, hAlign="LEFT")
+            commands = [
+                ("BACKGROUND", (0, 0), (-1, 0), _pdf_colors_etu.HexColor("#1E3A8A")),
+                ("BACKGROUND", (0, 1), (0, -1), _pdf_colors_etu.HexColor("#E2E8F0")),
+                ("TEXTCOLOR", (0, 1), (0, -1), _pdf_colors_etu.HexColor("#172033")),
+                ("GRID", (0, 0), (-1, -1), 0.55, _pdf_colors_etu.HexColor("#64748B")),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("ALIGN", (0, 0), (-1, 0), "CENTER"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+            for ri, jour in enumerate(jours_presents, start=1):
+                for ci, horaire in enumerate(horaires, start=1):
+                    types = resultat[(resultat["Jour"] == jour) & (resultat["Horaire"] == horaire)]["Type"].tolist()
+                    if not types:
+                        fill = "#F8FAFC"
+                    elif "TP" in types:
+                        fill = "#FCE7F3"
+                    elif "TD" in types:
+                        fill = "#DCFCE7"
+                    elif "COURS" in types:
+                        fill = "#DBEAFE"
+                    else:
+                        fill = "#EDE9FE"
+                    commands.append(("BACKGROUND", (ci, ri), (ci, ri), _pdf_colors_etu.HexColor(fill)))
+            table.setStyle(_TableStyle_etu(commands))
+            story.append(table)
+            story.append(_Spacer_etu(1, 5))
+            story.append(_Paragraph_etu(f"{len(resultat)} séance(s) · Université Djillali Liabès · Faculté de génie électrique", sub_style))
+            doc.build(story)
+            st.download_button(
+                "📄 Télécharger mon emploi du temps (PDF)",
+                data=pdf_buffer.getvalue(),
+                file_name=f"EDT_{matricule or 'Etudiant'}_{promo}.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+                key="dl_edt_etudiant_pdf_v2",
+            )
+        except Exception as exc:
+            st.error(f"Impossible de préparer le PDF de l'emploi du temps : {exc}")
+
+    with st.expander("📋 Consulter le détail des séances", expanded=False):
+        st.dataframe(
+            resultat.drop(columns=["_jour_tri", "_heure_tri"]),
+            use_container_width=True, hide_index=True
+        )
 
 
 # =============================================================================
