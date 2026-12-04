@@ -34251,6 +34251,101 @@ if df is not None:
                         ["📊 Vue globale — tous les lieux"] + tous_lieux_lx,
                         key="lx2_cible")
                     salle_lx = None if cible_lx.startswith("📊") else cible_lx
+
+                    # ============================================================
+                    # EXPORT PDF GROUPÉ PAR LIEU : un lieu, plusieurs lieux
+                    # ou tous les lieux, avec index HTML de recherche dans le ZIP.
+                    # ============================================================
+                    st.markdown("### 📦 Télécharger les grilles PDF par lieu")
+                    st.caption(
+                        "Choisissez un seul lieu, plusieurs lieux ou tous les lieux. "
+                        "Chaque lieu possède son propre PDF en grille (jours en vertical, "
+                        "horaires en horizontal) et l'archive contient un index de recherche."
+                    )
+                    _col_all_lx, _col_pick_lx = st.columns([1, 2])
+                    _tout_lieux_export_lx = _col_all_lx.checkbox(
+                        f"Sélectionner tous les lieux ({len(tous_lieux_lx)})",
+                        value=False, key="lx_export_tous_lieux_v2"
+                    )
+                    _selection_lieux_export_lx = _col_pick_lx.multiselect(
+                        "Choisir un ou plusieurs lieux :",
+                        options=tous_lieux_lx,
+                        default=([salle_lx] if salle_lx in tous_lieux_lx else []),
+                        disabled=_tout_lieux_export_lx,
+                        key="lx_export_selection_lieux_v2",
+                        placeholder="Rechercher et sélectionner des lieux…"
+                    )
+                    _lieux_a_exporter_lx = (
+                        list(tous_lieux_lx) if _tout_lieux_export_lx
+                        else list(_selection_lieux_export_lx)
+                    )
+                    if _lieux_a_exporter_lx:
+                        st.caption(f"{len(_lieux_a_exporter_lx)} lieu(x) sélectionné(s) pour l'export.")
+                        if st.button(
+                            "📦 Préparer le ZIP des lieux sélectionnés",
+                            key="lx_export_preparer_zip_v2", use_container_width=True
+                        ):
+                            import io as _io_sel_lx
+                            import zipfile as _zip_sel_lx
+                            import html as _html_sel_lx
+                            _zip_buffer_sel_lx = _io_sel_lx.BytesIO()
+                            _date_sel_lx = datetime.now().strftime("%d/%m/%Y")
+                            _erreurs_sel_lx = []
+                            _index_sel_lx = [
+                                "<!doctype html><html lang='fr'><head><meta charset='utf-8'>",
+                                "<meta name='viewport' content='width=device-width,initial-scale=1'>",
+                                "<title>Index des disponibilités par lieu</title>",
+                                "<style>body{font-family:Arial,sans-serif;margin:28px;color:#1e293b}"
+                                "h1{color:#1e3a8a}input{width:min(600px,95%);padding:11px;margin:12px 0;"
+                                "border:1px solid #94a3b8;border-radius:7px}table{border-collapse:collapse;"
+                                "width:100%}th,td{padding:10px;border:1px solid #cbd5e1;text-align:left}"
+                                "th{background:#1e3a8a;color:white}tr:nth-child(even){background:#f1f5f9}"
+                                "a{color:#1d4ed8;font-weight:bold}</style></head><body>",
+                                "<h1>Disponibilité des lieux — index de recherche</h1>",
+                                f"<p>Université Djillali Liabès · FGE · Édition : {_date_sel_lx}</p>",
+                                "<input id='q' type='search' placeholder='Rechercher un lieu (ex. AS01, Amphi 01, Labo...)' oninput='filtrer()'>",
+                                "<table><thead><tr><th>Lieu</th><th>Document PDF</th></tr></thead><tbody id='liste'>"
+                            ]
+                            with _zip_sel_lx.ZipFile(_zip_buffer_sel_lx, "w", _zip_sel_lx.ZIP_DEFLATED) as _zf_sel_lx:
+                                for _lieu_sel_lx in _lieux_a_exporter_lx:
+                                    try:
+                                        _pdf_sel_lx = _lieux_pdf_departement_salle_bytes(
+                                            jours_list_lx, horaires_list_lx, occupes_lx,
+                                            _lieu_sel_lx, "Tous départements", _date_sel_lx
+                                        )
+                                        _base_sel_lx = "".join(
+                                            c if c.isalnum() or c in "-_" else "_"
+                                            for c in str(_lieu_sel_lx)
+                                        ).strip("_") or "Lieu"
+                                        _chemin_pdf_sel_lx = f"PDF/{_base_sel_lx}.pdf"
+                                        _zf_sel_lx.writestr(_chemin_pdf_sel_lx, _pdf_sel_lx)
+                                        _lieu_html_sel_lx = _html_sel_lx.escape(str(_lieu_sel_lx))
+                                        _chemin_html_sel_lx = _html_sel_lx.escape(_chemin_pdf_sel_lx, quote=True)
+                                        _index_sel_lx.append(
+                                            f"<tr data-name='{_lieu_html_sel_lx.lower()}'><td>{_lieu_html_sel_lx}</td>"
+                                            f"<td><a href='{_chemin_html_sel_lx}'>Ouvrir / télécharger le PDF</a></td></tr>"
+                                        )
+                                    except Exception as _err_sel_lx:
+                                        _erreurs_sel_lx.append(f"{_lieu_sel_lx}: {_err_sel_lx}")
+                                _index_sel_lx.extend([
+                                    "</tbody></table><script>function filtrer(){const q=document.getElementById('q').value.toLowerCase();"
+                                    "document.querySelectorAll('#liste tr').forEach(r=>r.style.display=r.dataset.name.includes(q)?'':'none');}</script>",
+                                    "</body></html>"
+                                ])
+                                _zf_sel_lx.writestr("index.html", "\n".join(_index_sel_lx))
+                            if _erreurs_sel_lx:
+                                st.warning("Certains PDF n'ont pas pu être générés : " + " ; ".join(_erreurs_sel_lx[:5]))
+                            if len(_lieux_a_exporter_lx) > len(_erreurs_sel_lx):
+                                st.download_button(
+                                    "⬇️ Télécharger le ZIP — grilles PDF et index de recherche",
+                                    data=_zip_buffer_sel_lx.getvalue(),
+                                    file_name="Disponibilites_lieux_selectionnes_2026-2027.zip",
+                                    mime="application/zip", use_container_width=True,
+                                    key="lx_export_telecharger_zip_v2"
+                                )
+                    else:
+                        st.info("Sélectionnez au moins un lieu ou cochez « Sélectionner tous les lieux ».")
+
                     date_lx = datetime.now().strftime("%d/%m/%Y")
                     etab_lx = ("Département d'Électrotechnique — Faculté de Génie "
                                "Électrique — UDL-SBA")
