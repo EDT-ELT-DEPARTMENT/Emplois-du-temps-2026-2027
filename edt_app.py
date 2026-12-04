@@ -36670,7 +36670,7 @@ if df is not None:
                     # Les laboratoires, ateliers, bureaux et autres lieux de DATA sont exclus.
                     def _exam_code_local_autorise(valeur):
                         code = re.sub(r"[^A-Z0-9]", "", _exam_norm(valeur))
-                        return bool(re.fullmatch(r"AS0?(?:[1-9]|1[0-9]|20)|A0?(?:[1-9]|1[0-2])", code))
+                        return bool(re.fullmatch(r"AS0?(?:[1-9]|1[0-9]|20)|Amphi 0?(?:[1-9]|1[0-2])", code))
 
                     def _exam_local_est_amphi(valeur):
                         code = re.sub(r"[^A-Z0-9]", "", _exam_norm(valeur))
@@ -36691,7 +36691,7 @@ if df is not None:
 
                     st.caption(
                         f"Locaux d'examen autorisés détectés dans DATA pour le département {_loc_dept} : "
-                        f"{len(_lieux_reels)} au total — {len(_amphis_reels)} amphithéâtre(s) A01 à A12 "
+                        f"{len(_lieux_reels)} au total — {len(_amphis_reels)} amphithéâtre(s) Amphi 01 à Amphi 12 "
                         f"et {len(_salles_reelles)} salle(s) AS01 à AS20. Tous les autres types de lieux sont exclus."
                     )
 
