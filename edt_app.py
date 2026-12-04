@@ -29170,6 +29170,12 @@ def _pe_plage(creneau):
     return None
 
 
+def _pe_est_apres_midi(creneau):
+    """Vrai si le créneau commence à 12h00 ou après."""
+    plage = _pe_plage(creneau)
+    return bool(plage and plage[0] >= 12 * 60)
+
+
 def _pe_chevauche(c1, c2):
     p1, p2 = _pe_plage(c1), _pe_plage(c2)
     if p1 and p2:
@@ -29190,6 +29196,9 @@ def _pe_params_defaut():
         # Créneaux autorisés par défaut pour chaque promotion lors de la répartition auto.
         # Une promotion absente de ce dictionnaire conserve tous les créneaux généraux.
         "creneaux_par_promo": {},
+        # Créneau préféré pour la programmation automatique des matières communes.
+        # Les matières communes restent obligatoirement l'après-midi.
+        "creneau_commun_defaut": "13h30 - 15h30",
         "max_par_jour": 2,
         "inclure_td_tp": False,
     }
@@ -30292,29 +30301,45 @@ def _pe_repartir(store, params, promos, conserver=True):
 
     for m in unites:
         promo_txt, mat_txt = _decrire(m)
-        # Pour une matière commune, un créneau doit être autorisé pour TOUTES
-        # les promotions liées : on utilise donc l'intersection de leurs choix.
-        autorisations = []
-        for k in m:
-            promo_m = ep[k]["promo"]
-            choix = creneaux_par_promo.get(promo_m)
-            autorisations.append(set(choix) if choix else set(slots))
-        slots_unite = [slot for slot in slots if all(slot in choix for choix in autorisations)]
+        # Pour les matières ordinaires, les créneaux personnalisés par promotion
+        # continuent de s'appliquer. Pour une matière commune, le créneau préféré
+        # choisi par l'administrateur est essayé en premier, matin ou après-midi,
+        # puis les autres créneaux généraux sont utilisés en secours.
+        est_commune = len(m) > 1
+        if est_commune:
+            slot_commun_defaut = _pe_txt(params.get("creneau_commun_defaut", ""))
+            slots_unite = ([slot_commun_defaut] if slot_commun_defaut in slots else [])
+            slots_unite.extend(slot for slot in slots if slot not in slots_unite)
+        else:
+            autorisations = []
+            for k in m:
+                promo_m = ep[k]["promo"]
+                choix = creneaux_par_promo.get(promo_m)
+                autorisations.append(set(choix) if choix else set(slots))
+            slots_unite = [slot for slot in slots if all(slot in choix for choix in autorisations)]
+
         programmes = [k for k in m if _pe_est_programme(ep[k])]
         if conserver and programmes:
             ref = ep[programmes[0]]
             sched = (ref["date"], ref["creneau"])
-            if all(_pe_est_programme(ep[k]) and (ep[k]["date"], ep[k]["creneau"]) == sched for k in m):
+            tous_identiques = all(
+                _pe_est_programme(ep[k]) and (ep[k]["date"], ep[k]["creneau"]) == sched
+                for k in m
+            )
+            # Une matière commune déjà programmée est conservée, qu'elle soit
+            # placée le matin ou l'après-midi, dès lors que ses entrées sont synchronisées.
+            if tous_identiques:
                 resultat["conserves"] += 1
                 continue
-            erreurs = _pe_verifier(store, params, m, sched[0], sched[1], dispos_set, slots)
-            if erreurs:
-                resultat["non_resolues"].append(
-                    {"Promotion": promo_txt, "Matière": mat_txt, "Raison": " ".join(erreurs)})
             else:
-                _pe_poser(store, m, sched[0], sched[1])
-                resultat["places"] += 1
-            continue
+                erreurs = _pe_verifier(store, params, m, sched[0], sched[1], dispos_set, slots)
+                if erreurs:
+                    resultat["non_resolues"].append(
+                        {"Promotion": promo_txt, "Matière": mat_txt, "Raison": " ".join(erreurs)})
+                else:
+                    _pe_poser(store, m, sched[0], sched[1])
+                    resultat["places"] += 1
+                continue
 
         for k in m:
             ep[k]["date"] = ""
@@ -31359,6 +31384,24 @@ def run_programmation_examens():
         )
         _cren_lignes_ui = [_pe_txt(x) for x in ncren_txt.splitlines() if _pe_txt(x)]
         _cren_opts_ui = _pe_creneaux({"creneaux": _cren_lignes_ui})
+        st.markdown("**🔗 Créneau par défaut des matières communes**")
+        st.caption(
+            "Vous choisissez librement l'horaire préféré des matières communes, le matin ou l'après-midi. "
+            "La répartition automatique essaie d'abord ce créneau, puis les autres créneaux disponibles. "
+            "La programmation manuelle reste entièrement libre pour chaque matière commune."
+        )
+        _commun_defaut_actuel = _pe_txt(params.get("creneau_commun_defaut", ""))
+        if _cren_opts_ui:
+            _idx_commun = _cren_opts_ui.index(_commun_defaut_actuel) if _commun_defaut_actuel in _cren_opts_ui else 0
+            _creneau_commun_ui = st.selectbox(
+                "🕒 Horaire préféré pour toutes les matières communes",
+                _cren_opts_ui,
+                index=_idx_commun,
+                key=f"pe_p_creneau_commun_{pver}_{hashlib.md5('|'.join(_cren_opts_ui).encode('utf-8')).hexdigest()[:8]}",
+            )
+        else:
+            _creneau_commun_ui = ""
+            st.warning("Aucun créneau horaire n'est défini. Ajoutez au moins un créneau dans la liste générale.")
         _info_cren = _pe_promotions_info(df_edt)
         _dept_cren = st.session_state.get("pe_dept_sel")
         _promos_cren = sorted(
@@ -31471,6 +31514,7 @@ def run_programmation_examens():
                     "date_debut": nd0.isoformat(), "date_fin": nd1.isoformat(),
                     "jours_exclus": list(njours_excl), "dates_exclues": list(ndates_excl),
                     "creneaux": lignes_cren, "max_par_jour": int(nmax), "inclure_td_tp": bool(ninclure),
+                    "creneau_commun_defaut": _pe_txt(_creneau_commun_ui),
                 })
                 _pe_sauver(store)
                 _pe_flash("success", "Paramètres enregistrés. Les examens déjà programmés sont conservés ; "
@@ -31839,6 +31883,63 @@ def run_programmation_examens():
                 _pe_flash("warning", f"{len(res['non_resolues'])} matière(s) n'ont pas pu être placées :\n{lignes_nr}")
         st.session_state["pe_ver"] = ver + 1
         st.rerun()
+
+    with st.expander("🧹 Déprogrammer un ou plusieurs plannings", expanded=False):
+        st.caption(
+            "Choisissez une ou plusieurs promotions pour effacer leurs dates et horaires. "
+            "Les liaisons de matières communes sont conservées, mais la déprogrammation d'une matière commune "
+            "efface aussi son créneau dans toutes les promotions qui lui sont liées."
+        )
+        _promos_a_deprogrammer = st.multiselect(
+            "🎓 Promotions à déprogrammer",
+            promos,
+            default=[],
+            key=f"pe_clear_multi_sel_{dtag}_{ver}",
+            placeholder="Sélectionner une ou plusieurs promotions",
+        )
+        _cd1, _cd2 = st.columns(2)
+        if _cd1.button(
+            "🗑️ Déprogrammer les promotions sélectionnées",
+            key=f"pe_clear_multi_{dtag}_{ver}",
+            disabled=not _promos_a_deprogrammer,
+            use_container_width=True,
+            type="primary",
+        ):
+            _cibles_clear = set(_promos_a_deprogrammer)
+            _cles_clear = [k for k, e in _pe_actives(store) if e.get("promo") in _cibles_clear]
+            _groupes_clear = set()
+            for _k_clear in _cles_clear:
+                _membres_clear = _pe_membres(store, _k_clear)
+                _groupes_clear.add(tuple(sorted(_membres_clear)))
+                _pe_deprogrammer(store, _k_clear)
+            _pe_sauver(store)
+            _pe_flash(
+                "success",
+                f"{len(_groupes_clear)} planning(s) de matière(s) déprogrammé(s) pour : "
+                + ", ".join(sorted(_cibles_clear, key=_pe_cle_nat))
+                + ". Les liaisons entre promotions sont conservées."
+            )
+            st.session_state["pe_ver"] = ver + 1
+            st.rerun()
+        if _cd2.button(
+            "🗑️ Déprogrammer toutes les promotions",
+            key=f"pe_clear_all_{dtag}_{ver}",
+            use_container_width=True,
+            help="Efface toutes les dates et tous les horaires du département actuellement sélectionné, sans supprimer les matières ni leurs liaisons.",
+        ):
+            _groupes_clear_all = set()
+            for _k_clear_all, _e_clear_all in list(_pe_actives(store)):
+                if _e_clear_all.get("promo") in set(promos):
+                    _groupes_clear_all.add(tuple(sorted(_pe_membres(store, _k_clear_all))))
+                    _pe_deprogrammer(store, _k_clear_all)
+            _pe_sauver(store)
+            _pe_flash(
+                "success",
+                f"Tous les plannings ont été déprogrammés ({len(_groupes_clear_all)} matière(s)). "
+                "Les matières et leurs liaisons communes sont conservées."
+            )
+            st.session_state["pe_ver"] = ver + 1
+            st.rerun()
 
     # ── Vue semaine de la promotion ────────────────────────────────────────
     with st.expander(f"📆 Vue semaine — {promo}", expanded=True):
