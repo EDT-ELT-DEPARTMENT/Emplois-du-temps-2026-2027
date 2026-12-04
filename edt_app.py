@@ -31532,6 +31532,145 @@ def run_programmation_examens():
               delta=f"{stats['communes_total'] - stats['communes_sync']} en attente", delta_color="off")
     m4.metric("📆 Jours disponibles", len(dispos), delta=f"{len(slots)} créneau(x)/jour", delta_color="off")
 
+    # ── Gestion groupée des matières communes (toutes promotions) ──────────
+    # Cet éditeur global complète l'éditeur individuel conservé plus bas.
+    # Il permet de valider plusieurs liaisons dans une seule sauvegarde JSON.
+    with st.expander("🔗 Gestion groupée des matières communes — toutes les promotions", expanded=False):
+        st.caption(
+            "Sélectionnez toutes les promotions ou seulement celles à traiter. "
+            "Vous pouvez ensuite appliquer toutes les suggestions DATA à toutes les matières visibles, "
+            "ajuster les liaisons une par une et enregistrer l'ensemble en une seule fois. "
+            "Les liaisons déjà enregistrées sont conservées ; leur retrait reste possible dans l'éditeur "
+            "individuel de chaque promotion."
+        )
+        _pe_promos_bulk_sel = st.multiselect(
+            "🎓 Promotions à inclure", promos, default=promos,
+            key=f"pe_com_bulk_promos_{dtag}_{ver}",
+            help="Laissez toutes les promotions sélectionnées pour gérer toutes les matières communes du département."
+        )
+        _pe_bulk_rows = []
+        for _pe_k_bulk, _pe_e_bulk in sorted(
+            list(_pe_actives(store)),
+            key=lambda item: (_pe_cle_nat(item[1].get("promo", "")), _pe_norm(item[1].get("matiere", "")))
+        ):
+            _pe_p_bulk = _pe_e_bulk.get("promo", "")
+            if _pe_p_bulk not in _pe_promos_bulk_sel:
+                continue
+            _pe_sugg_bulk = [
+                _p for _p in suggestions_communes_cours.get((_pe_p_bulk, _pe_e_bulk.get("base", "")), [])
+                if _p in promos and _p != _pe_p_bulk
+            ]
+            _pe_liees_bulk = [
+                _p for _p in _pe_commune_avec(store, _pe_k_bulk)
+                if _p in promos and _p != _pe_p_bulk
+            ]
+            # Afficher les matières qui ont une suggestion DATA ou une liaison déjà créée.
+            if _pe_sugg_bulk or _pe_liees_bulk:
+                _pe_bulk_rows.append((_pe_k_bulk, _pe_e_bulk, _pe_sugg_bulk, _pe_liees_bulk))
+
+        _pe_nb_sugg_bulk = sum(bool(r[2]) for r in _pe_bulk_rows)
+        _pe_nb_liaisons_sugg_bulk = sum(len(r[2]) for r in _pe_bulk_rows)
+        st.caption(
+            f"{len(_pe_bulk_rows)} matière(s) affichée(s) · "
+            f"{_pe_nb_sugg_bulk} matière(s) avec suggestion(s) · "
+            f"{_pe_nb_liaisons_sugg_bulk} liaison(s) suggérée(s)."
+        )
+
+        if not _pe_promos_bulk_sel:
+            st.info("Sélectionnez au moins une promotion pour afficher ses matières communes.")
+        elif not _pe_bulk_rows:
+            st.info("Aucune suggestion DATA ni liaison existante pour les promotions sélectionnées.")
+        else:
+            _pe_bulk_prefix = f"pe_com_bulk_{dtag}_{ver}"
+            _pe_bulk_values = {}
+            # Bouton hors formulaire : il préremplit les sélections avant l'affichage du formulaire.
+            if st.button(
+                "✅ Tout sélectionner — toutes les suggestions de toutes les matières visibles",
+                key=f"{_pe_bulk_prefix}_select_all", type="primary", use_container_width=True,
+                help="Ajoute toutes les promotions suggérées dans chaque matière affichée, sans retirer les liaisons déjà enregistrées."
+            ):
+                for _pe_k_bulk, _pe_e_bulk, _pe_sugg_bulk, _pe_liees_bulk in _pe_bulk_rows:
+                    _pe_wkey = f"{_pe_bulk_prefix}_{hashlib.md5(_pe_k_bulk.encode('utf-8')).hexdigest()[:12]}"
+                    st.session_state[_pe_wkey] = list(dict.fromkeys(_pe_liees_bulk + _pe_sugg_bulk))
+                st.rerun()
+
+            with st.form(f"{_pe_bulk_prefix}_form"):
+                for _pe_k_bulk, _pe_e_bulk, _pe_sugg_bulk, _pe_liees_bulk in _pe_bulk_rows:
+                    _pe_wkey = f"{_pe_bulk_prefix}_{hashlib.md5(_pe_k_bulk.encode('utf-8')).hexdigest()[:12]}"
+                    _pe_label_bulk = (
+                        f"📘 {_pe_e_bulk.get('matiere', 'Matière')} · {_pe_e_bulk.get('promo', '')} "
+                        f"· {_pe_e_bulk.get('charge') or 'chargé non renseigné'}"
+                    )
+                    _pe_bulk_values[_pe_k_bulk] = st.multiselect(
+                        _pe_label_bulk, promos, default=list(dict.fromkeys(_pe_liees_bulk)),
+                        key=_pe_wkey,
+                        placeholder="Matière commune avec… (laisser vide si propre à cette promotion)",
+                        help=(
+                            "Suggestions DATA : " + (", ".join(_pe_sugg_bulk) if _pe_sugg_bulk else "aucune")
+                            + ". Les liaisons déjà enregistrées sont pré-sélectionnées."
+                        ),
+                    )
+                    if _pe_sugg_bulk:
+                        st.caption("🔎 Suggestions DATA : " + " / ".join(_pe_sugg_bulk))
+                _pe_bulk_submit = st.form_submit_button(
+                    "💾 Enregistrer toutes les liaisons sélectionnées en une seule fois",
+                    type="primary", use_container_width=True
+                )
+
+            if _pe_bulk_submit:
+                _pe_backup_bulk = _pe_copy.deepcopy(store.get("epreuves", {}))
+                _pe_backup_actifs_bulk = set(st.session_state.get("pe_actifs") or set())
+                _pe_bulk_added = 0
+                _pe_bulk_errors = []
+                _pe_pairs_done = set()
+                for _pe_k_bulk, _pe_targets_bulk in _pe_bulk_values.items():
+                    if _pe_k_bulk not in store.get("epreuves", {}):
+                        continue
+                    _pe_src_bulk = store["epreuves"][_pe_k_bulk]
+                    for _pe_target_bulk in (_pe_targets_bulk or []):
+                        if _pe_target_bulk == _pe_src_bulk.get("promo"):
+                            continue
+                        _pe_pair = tuple(sorted((
+                            _pe_norm(_pe_src_bulk.get("promo", "")),
+                            _pe_norm(_pe_target_bulk),
+                            _pe_norm(_pe_src_bulk.get("base", "")),
+                        )))
+                        if _pe_pair in _pe_pairs_done:
+                            continue
+                        _pe_pairs_done.add(_pe_pair)
+                        if _pe_target_bulk in _pe_commune_avec(store, _pe_k_bulk):
+                            continue
+                        _pe_ok_lien, _pe_err_lien = _pe_lier_une(store, params, _pe_k_bulk, _pe_target_bulk)
+                        if _pe_ok_lien:
+                            _pe_bulk_added += 1
+                        else:
+                            _pe_bulk_errors.append(
+                                f"{_pe_src_bulk.get('promo')} — {_pe_src_bulk.get('matiere')} → {_pe_target_bulk} : "
+                                + " ".join(_pe_err_lien)
+                            )
+                if _pe_bulk_errors:
+                    # Validation atomique : aucune liaison partielle n'est conservée si une liaison échoue.
+                    store["epreuves"].clear()
+                    store["epreuves"].update(_pe_backup_bulk)
+                    st.session_state["pe_actifs"] = _pe_backup_actifs_bulk
+                    st.error(
+                        "Enregistrement annulé : au moins une liaison est incompatible avec une programmation "
+                        "existante. Aucune modification de ce lot n'a été conservée.\n\n"
+                        + "\n".join(f"- {x}" for x in _pe_bulk_errors[:20])
+                    )
+                elif _pe_bulk_added:
+                    if _pe_sauver(store):
+                        _pe_flash("success", f"{_pe_bulk_added} liaison(s) de matières communes enregistrée(s) en une seule fois.")
+                    else:
+                        store["epreuves"].clear()
+                        store["epreuves"].update(_pe_backup_bulk)
+                        st.session_state["pe_actifs"] = _pe_backup_actifs_bulk
+                        _pe_flash("error", "Échec de sauvegarde : les modifications de ce lot ont été annulées en mémoire.")
+                else:
+                    _pe_flash("info", "Aucune nouvelle liaison à enregistrer : les sélections sont déjà appliquées.")
+                st.session_state["pe_ver"] = ver + 1
+                st.rerun()
+
     st.divider()
 
     # ── 3. Choix de la promotion ───────────────────────────────────────────
