@@ -31674,7 +31674,16 @@ def run_programmation_examens():
     st.divider()
 
     # ── 3. Choix de la promotion ───────────────────────────────────────────
-    promo = st.selectbox("🎓 Promotion", promos, key=_surv_cle(f"pe_promo_sel_{dtag}", promos))
+    # Le sélecteur affiche également l'avancement numérique de chaque promotion.
+    def _pe_libelle_promotion_avancement(_promo):
+        _v = stats["par_promo"].get(_promo, {"total": 0, "prog": 0})
+        return f"{_promo} — {_v.get('prog', 0)} / {_v.get('total', 0)} matières programmées"
+
+    promo = st.selectbox(
+        "🎓 Promotion", promos,
+        key=_surv_cle(f"pe_promo_sel_{dtag}", promos),
+        format_func=_pe_libelle_promotion_avancement,
+    )
     cles = _pe_cles_promo(store, promo)
     sp = stats["par_promo"].get(promo, {"total": 0, "prog": 0, "communes": 0, "sync": 0})
     synchronisees_depuis_autres = sum(
@@ -31682,9 +31691,14 @@ def run_programmation_examens():
     )
     p1, p2, p3, p4 = st.columns(4)
     p1.metric(f"📘 Matières de {promo}", sp["total"])
-    p2.metric("✅ Programmées", f"{sp['prog']} / {sp['total']}")
+    p2.metric("✅ Matières programmées / total", f"{sp['prog']} / {sp['total']}")
     p3.metric("🔗 Communes synchronisées", f"{sp['sync']} / {sp['communes']}")
     p4.metric("⏳ À programmer", sp["total"] - sp["prog"])
+    if sp["total"]:
+        st.progress(
+            min(1.0, max(0.0, sp["prog"] / sp["total"])),
+            text=f"Avancement de {promo} : {sp['prog']} matière(s) programmée(s) sur {sp['total']}"
+        )
     if synchronisees_depuis_autres:
         st.info(f"🔗 {synchronisees_depuis_autres} matière(s) de {promo} sont communes avec d'autres promotions et "
                 f"déjà programmées (synchronisées) : inutile de les programmer une deuxième fois.")
@@ -31728,7 +31742,7 @@ def run_programmation_examens():
         })
     df_tab = pd.DataFrame(lignes)
 
-    st.markdown(f"### 📋 Matières de {promo}")
+    st.markdown(f"### 📋 Matières de {promo} — {sp['prog']} / {sp['total']} programmées")
     st.caption("Modifiez la date et/ou le créneau d'une matière directement dans le tableau, puis cliquez sur "
                "« Enregistrer ». Les règles (jours exclus, créneaux définis, maximum par jour, chevauchements) sont vérifiées.")
     edite = st.data_editor(
