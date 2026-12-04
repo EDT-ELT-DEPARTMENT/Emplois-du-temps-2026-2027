@@ -36527,9 +36527,9 @@ if df is not None:
 
         st.markdown("#### 🏛️ Locaux : amphis, salles et étudiants attribués")
         st.caption(
-            "Choisissez le département et la promotion, indiquez le nombre d'amphis et de salles, "
-            "puis sélectionnez uniquement les locaux autorisés présents dans le fichier EDT : AS01 à AS20 "
-            "et Amphi 01 à Amphi 12. Un local réservé sur un même jour et un même horaire pour une autre "
+            "Les lieux sont repris du fichier DATA pour le département sélectionné. Vous pouvez conserver "
+            "la répartition automatique globale ou ajuster manuellement les locaux d'une promotion. Un local "
+            "réservé sur un même jour et un même horaire pour une autre "
             "promotion est automatiquement écarté. Les étudiants validés restent répartis une seule fois "
             "par local et chaque liste Excel contient toutes les matières d'examen de la promotion."
         )
@@ -36665,31 +36665,332 @@ if df is not None:
                             _entetes_presence_par_matiere[_m_tri] = [
                                 d for _, _, d in sorted(_liste_tri, key=lambda x: (x[0], x[1]))
                             ]
-                    # La liste des locaux dépend uniquement du département sélectionné,
-                    # et non de la promotion. On conserve exclusivement AS01-AS20 et Amphi 01-Amphi 12.
+                    # Seuls les locaux d'examen autorisés sont retenus :
+                    # salles AS01 à AS20 et amphithéâtres A01 à A12.
+                    # Les laboratoires, ateliers, bureaux et autres lieux de DATA sont exclus.
+                    def _exam_code_local_autorise(valeur):
+                        code = re.sub(r"[^A-Z0-9]", "", _exam_norm(valeur))
+                        return bool(re.fullmatch(r"AS0?(?:[1-9]|1[0-9]|20)|A0?(?:[1-9]|1[0-2])", code))
+
+                    def _exam_local_est_amphi(valeur):
+                        code = re.sub(r"[^A-Z0-9]", "", _exam_norm(valeur))
+                        return bool(re.fullmatch(r"A0?(?:[1-9]|1[0-2])", code))
+
                     _loc_dept_lieux = sorted(
-                        {_exam_txt(v) for v in _loc_dept_rows[_loc_col_lieu] if _exam_txt(v)},
+                        {
+                            _exam_txt(v) for v in _loc_dept_rows[_loc_col_lieu]
+                            if _exam_txt(v)
+                            and _lieu_controle_edt(_exam_txt(v))
+                            and _exam_code_local_autorise(_exam_txt(v))
+                        },
                         key=_pe_cle_nat
                     )
-                    def _local_exam_autorise(_nom):
-                        _n = _exam_txt(_nom).strip()
-                        return bool(
-                            re.fullmatch(r"AS\s*0?(?:[1-9]|1[0-9]|20)", _n, flags=re.IGNORECASE)
-                            or re.fullmatch(r"Amphi\s*0?(?:[1-9]|1[0-2])", _n, flags=re.IGNORECASE)
-                        )
-                    _lieux_reels = [x for x in _loc_dept_lieux if _local_exam_autorise(x)]
-                    _amphis_reels = [l for l in _lieux_reels if _exam_norm(l).startswith("AMPHI")]
-                    _salles_reelles = [l for l in _lieux_reels if re.match(r"^AS", _exam_norm(l))]
+                    _lieux_reels = list(_loc_dept_lieux)
+                    _amphis_reels = [l for l in _lieux_reels if _exam_local_est_amphi(l)]
+                    _salles_reelles = [l for l in _lieux_reels if l not in _amphis_reels]
 
                     st.caption(
-                        f"Locaux autorisés dans le département {_loc_dept} : "
-                        f"{len(_amphis_reels)} amphi(s), {len(_salles_reelles)} salle(s). "
-                        "Seuls Amphi 01 à Amphi 12 et AS01 à AS20 sont proposés."
+                        f"Locaux d'examen autorisés détectés dans DATA pour le département {_loc_dept} : "
+                        f"{len(_lieux_reels)} au total — {len(_amphis_reels)} amphithéâtre(s) A01 à A12 "
+                        f"et {len(_salles_reelles)} salle(s) AS01 à AS20. Tous les autres types de lieux sont exclus."
                     )
+
+                    # --------------------------------------------------------------
+                    # CAPACITÉS MAXIMALES ET RÉPARTITION AUTOMATIQUE GLOBALE
+                    # --------------------------------------------------------------
+                    st.markdown("#### 🧠 Répartition intelligente des lieux — toutes les promotions")
+                    st.caption(
+                        "Attribuez à chaque lieu sa capacité maximale d'accueil. Le moteur affecte ensuite "
+                        "un ensemble de lieux à chaque promotion, suffisant pour son effectif, et conserve "
+                        "cet ensemble pour tous ses examens. Un même lieu peut être réutilisé par deux "
+                        "promotions uniquement si leurs examens ne se chevauchent pas."
+                    )
+                    _sig_cap = _exam_norm(_loc_dept)
+                    _capacites_stock = st.session_state.setdefault("exam_loc_capacites", {})
+                    _capacites_dept = _capacites_stock.setdefault(_sig_cap, {})
+                    _df_capacites = pd.DataFrame([
+                        {"Lieu": _lieu_cap, "Capacité maximale (étudiants)": int(_capacites_dept.get(_lieu_cap, 0) or 0)}
+                        for _lieu_cap in _lieux_reels
+                    ])
+                    if _lieux_reels:
+                        _cap_edit = st.data_editor(
+                            _df_capacites, hide_index=True, use_container_width=True,
+                            disabled=["Lieu"],
+                            column_config={"Capacité maximale (étudiants)": st.column_config.NumberColumn(
+                                "Capacité maximale (étudiants)", min_value=0, max_value=5000, step=1,
+                                required=True, help="Saisir la capacité réelle maximale de ce local.")},
+                            key=f"exam_loc_capacites_editor_{_sig_cap}_{len(_lieux_reels)}"
+                        )
+                        _capacites_saisies = {
+                            _exam_txt(_r_cap["Lieu"]): max(0, int(_r_cap["Capacité maximale (étudiants)"]))
+                            for _, _r_cap in _cap_edit.iterrows()
+                        }
+                        _capacites_stock[_sig_cap] = _capacites_saisies
+                        _nb_cap_renseigne = sum(1 for _v_cap in _capacites_saisies.values() if _v_cap > 0)
+                        _capacite_totale = sum(_capacites_saisies.values())
+                        _c_cap1, _c_cap2, _c_cap3 = st.columns(3)
+                        _c_cap1.metric("Lieux recensés", len(_lieux_reels))
+                        _c_cap2.metric("Lieux avec capacité", _nb_cap_renseigne)
+                        _c_cap3.metric("Capacité cumulée", _capacite_totale)
+
+                        _df_exam_auto = df_exam_source.copy()
+                        _promos_auto = sorted(
+                            {_exam_txt(v) for v in _df_exam_auto[col_promo].tolist() if _exam_txt(v)},
+                            key=_pe_cle_nat
+                        )
+                        _eff_auto = {p: int(effectifs_par_promo.get(p, 0)) for p in _promos_auto}
+                        _promos_auto_a_traiter = [p for p in _promos_auto if _eff_auto.get(p, 0) > 0]
+                        _reservations_auto_existantes = st.session_state.setdefault("exam_loc_reservations", {})
+                        _cle_dept_auto = _exam_norm(_loc_dept)
+                        _reservations_autres_depts = [
+                            r for k, r in _reservations_auto_existantes.items()
+                            if _exam_norm(r.get("departement", "")) != _cle_dept_auto
+                        ]
+
+                        def _exam_date_auto(v):
+                            _txt_date = _exam_txt(v)
+                            if not _txt_date:
+                                return ""
+                            try:
+                                # ISO (YYYY-MM-DD) d'abord : dayfirst=True l'interpréterait
+                                # à tort comme YYYY-DD-MM dans certains cas.
+                                _iso_match = re.search(r"\b(\d{4}-\d{1,2}-\d{1,2})\b", _txt_date)
+                                if _iso_match:
+                                    _dt_date = pd.to_datetime(_iso_match.group(1), format="%Y-%m-%d", errors="coerce")
+                                else:
+                                    _jour_match = re.search(r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{4})\b", _txt_date)
+                                    _dt_date = pd.to_datetime(_jour_match.group(1), dayfirst=True, errors="coerce") if _jour_match else pd.NaT
+                                if pd.notna(_dt_date):
+                                    return _dt_date.strftime("%Y-%m-%d")
+                            except Exception:
+                                pass
+                            return _exam_norm(_txt_date)
+
+                        def _exam_slots_auto(_df, _promo):
+                            _lignes = _df[_df[col_promo].map(_exam_norm).eq(_exam_norm(_promo))]
+                            _slots = []
+                            _vus_slots = set()
+                            for _, _r_slot in _lignes.iterrows():
+                                _date_brute = _exam_txt(_r_slot.get(col_date, ""))
+                                _heure_brute = _exam_txt(_r_slot.get(col_heure, ""))
+                                if not _date_brute or not _heure_brute:
+                                    continue
+                                _date_key_auto = _exam_date_auto(_date_brute)
+                                _plage_auto = _exam_plage(_heure_brute) or (0, 24 * 60)
+                                _raw_key = (_exam_norm(_date_brute), _exam_norm(_heure_brute))
+                                _unique = (_date_key_auto, _plage_auto[0], _plage_auto[1])
+                                if _unique not in _vus_slots:
+                                    _vus_slots.add(_unique)
+                                    _slots.append({"date": _date_key_auto, "plage": _plage_auto,
+                                                   "raw_key": _raw_key, "display": (_date_brute, _heure_brute)})
+                            return _slots
+
+                        _slots_auto_par_promo = {p: _exam_slots_auto(_df_exam_auto, p) for p in _promos_auto_a_traiter}
+                        _conflits_auto = {p: set() for p in _promos_auto_a_traiter}
+                        for _i_auto, _pa in enumerate(_promos_auto_a_traiter):
+                            for _pb in _promos_auto_a_traiter[_i_auto + 1:]:
+                                _chevauche = any(
+                                    _sa["date"] == _sb["date"]
+                                    and _sa["plage"][0] < _sb["plage"][1]
+                                    and _sb["plage"][0] < _sa["plage"][1]
+                                    for _sa in _slots_auto_par_promo.get(_pa, [])
+                                    for _sb in _slots_auto_par_promo.get(_pb, [])
+                                )
+                                if _chevauche:
+                                    _conflits_auto[_pa].add(_pb)
+                                    _conflits_auto[_pb].add(_pa)
+
+                        # Les réservations d'autres départements déjà posées dans la session
+                        # sont prises en compte pour ne pas leur attribuer le même local au même moment.
+                        _slots_autres_depts = []
+                        for _r_ext in _reservations_autres_depts:
+                            _liste_ext = []
+                            for _date_ext, _heure_ext in (_r_ext.get("slots_display", {}) or {}).values():
+                                _liste_ext.append((_exam_date_auto(_date_ext), _exam_plage(_heure_ext) or (0, 24 * 60)))
+                            _slots_autres_depts.append((set(_r_ext.get("lieux", [])), _liste_ext, _r_ext.get("promotion", "Autre département")))
+
+                        _capacites_valides = {l: c for l, c in _capacites_saisies.items() if c > 0}
+                        _manque_capacites = [l for l in _lieux_reels if _capacites_saisies.get(l, 0) <= 0]
+                        _peut_lancer_auto = bool(_promos_auto_a_traiter and _capacites_valides)
+                        if _manque_capacites:
+                            st.warning(f"Capacité non renseignée pour {len(_manque_capacites)} lieu(x) : " + ", ".join(_manque_capacites))
+
+                        if st.button(
+                            f"🤖 Répartir automatiquement les {len(_promos_auto_a_traiter)} promotions",
+                            type="primary", use_container_width=True,
+                            disabled=not _peut_lancer_auto,
+                            key=f"exam_loc_auto_assign_{_sig_cap}_{len(_promos_auto_a_traiter)}"
+                        ):
+                            from itertools import combinations as _combinaisons_lieux_auto
+                            _affectations_auto = {}
+                            _echecs_auto = []
+                            _ordre_auto = sorted(
+                                _promos_auto_a_traiter,
+                                key=lambda p: (-len(_conflits_auto.get(p, set())), -_eff_auto.get(p, 0), _exam_norm(p))
+                            )
+                            _sans_creneaux_auto = [p for p in _ordre_auto if not _slots_auto_par_promo.get(p)]
+                            for _p_sans_slot in _sans_creneaux_auto:
+                                _echecs_auto.append({"Promotion": _p_sans_slot, "Effectif": _eff_auto[_p_sans_slot],
+                                                     "Motif": "Aucun créneau d'examen exploitable dans la source."})
+
+                            _interdits_externes_auto = {}
+                            for _promo_ext_cible in _ordre_auto:
+                                _slots_cible_ext = _slots_auto_par_promo.get(_promo_ext_cible, [])
+                                _interdits_ext = set()
+                                for _lieux_ext, _slots_ext, _nom_ext in _slots_autres_depts:
+                                    if any(
+                                        _s_cible["date"] == _d_ext
+                                        and _s_cible["plage"][0] < _p_ext[1]
+                                        and _p_ext[0] < _s_cible["plage"][1]
+                                        for _s_cible in _slots_cible_ext for _d_ext, _p_ext in _slots_ext
+                                    ):
+                                        _interdits_ext.update(_lieux_ext)
+                                _interdits_externes_auto[_promo_ext_cible] = _interdits_ext
+
+                            _noeuds_recherche_auto = [0]
+                            _limite_noeuds_auto = 30000
+                            def _candidats_lieux_auto(_promo_cand, _interdits_cand):
+                                _dispos = [l for l, c in _capacites_valides.items() if l not in _interdits_cand]
+                                _anciens = _reservations_auto_existantes.get(
+                                    f"{_exam_norm(_loc_dept)}|{_exam_norm(_promo_cand)}", {}
+                                ).get("lieux", [])
+                                _dispos = sorted(_dispos, key=lambda l: (-_capacites_valides[l], _pe_cle_nat(l)))
+                                _effectif_cand = _eff_auto[_promo_cand]
+                                _candidats = []
+                                _max_combo = min(4, len(_dispos))
+                                for _nb_combo in range(1, _max_combo + 1):
+                                    for _combo in _combinaisons_lieux_auto(_dispos, _nb_combo):
+                                        _cap_combo = sum(_capacites_valides[l] for l in _combo)
+                                        if _cap_combo >= _effectif_cand:
+                                            _nb_anciens = sum(1 for l in _combo if l in _anciens)
+                                            _candidats.append((
+                                                _nb_combo,
+                                                _cap_combo - _effectif_cand,
+                                                -_nb_anciens,
+                                                tuple(_pe_cle_nat(l).__str__() for l in _combo),
+                                                list(_combo),
+                                            ))
+                                    # Dès qu'une taille de combinaison est possible, on conserve
+                                    # quelques alternatives de cette taille et des tailles suivantes
+                                    # pour permettre au moteur de revenir en arrière si nécessaire.
+                                _candidats.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+                                _listes = [x[4] for x in _candidats[:160]]
+                                # Variantes de secours avec plus de quatre locaux : elles ne sont
+                                # essayées qu'après les combinaisons courtes, si le retour arrière
+                                # montre qu'aucune combinaison plus compacte ne convient.
+                                _variantes = []
+                                if _dispos:
+                                    for _premier in _dispos:
+                                        _ordre_locaux = [_premier] + [l for l in _dispos if l != _premier]
+                                        _choix_locaux, _cap_locale = [], 0
+                                        for _l_secours in _ordre_locaux:
+                                            _choix_locaux.append(_l_secours)
+                                            _cap_locale += _capacites_valides[_l_secours]
+                                            if _cap_locale >= _effectif_cand:
+                                                break
+                                        if _cap_locale >= _effectif_cand:
+                                            _cle_variante = tuple(sorted(_choix_locaux, key=_pe_cle_nat))
+                                            if _cle_variante not in _variantes:
+                                                _variantes.append(_cle_variante)
+                                for _variante in _variantes[:80]:
+                                    _variante_liste = list(_variante)
+                                    if not any(set(_variante_liste) == set(_x) for _x in _listes):
+                                        _listes.append(_variante_liste)
+                                return _listes
+
+                            def _resoudre_affectations_auto(_position):
+                                _noeuds_recherche_auto[0] += 1
+                                if _noeuds_recherche_auto[0] > _limite_noeuds_auto:
+                                    return False
+                                if _position >= len(_ordre_auto):
+                                    return True
+                                _promo_cand = _ordre_auto[_position]
+                                if not _slots_auto_par_promo.get(_promo_cand):
+                                    return False
+                                _lieux_interdits_cand = set(_interdits_externes_auto.get(_promo_cand, set()))
+                                for _promo_deja, _lieux_deja in _affectations_auto.items():
+                                    if _promo_deja in _conflits_auto.get(_promo_cand, set()):
+                                        _lieux_interdits_cand.update(_lieux_deja)
+                                for _combo_cand in _candidats_lieux_auto(_promo_cand, _lieux_interdits_cand):
+                                    _affectations_auto[_promo_cand] = _combo_cand
+                                    if _resoudre_affectations_auto(_position + 1):
+                                        return True
+                                    _affectations_auto.pop(_promo_cand, None)
+                                return False
+
+                            _solution_auto = False
+                            if not _echecs_auto:
+                                _solution_auto = _resoudre_affectations_auto(0)
+                            if not _solution_auto and not _echecs_auto:
+                                _echecs_auto.append({
+                                    "Promotion": "Répartition globale",
+                                    "Effectif": sum(_eff_auto.get(p, 0) for p in _promos_auto_a_traiter),
+                                    "Motif": (
+                                        "Aucune combinaison de lieux ne permet de respecter simultanément les capacités "
+                                        "et les chevauchements de toutes les promotions. Augmentez certaines capacités, "
+                                        "ajoutez des lieux ou vérifiez les créneaux."
+                                    ),
+                                })
+
+                            if _echecs_auto:
+                                st.session_state["exam_loc_auto_erreurs"] = _echecs_auto
+                                st.error("Répartition automatique incomplète : augmente les capacités ou ajoute des lieux disponibles. Aucune réservation partielle n'a été enregistrée.")
+                            else:
+                                _nouvelles_reservations = dict(_reservations_auto_existantes)
+                                _nouveaux_plans = dict(st.session_state.setdefault("exam_loc_plan", {}))
+                                _resume_auto = []
+                                for _promo_auto in _promos_auto_a_traiter:
+                                    _slots_p_auto = _slots_auto_par_promo[_promo_auto]
+                                    _lieux_p_auto = _affectations_auto[_promo_auto]
+                                    _cle_p_auto = f"{_exam_norm(_loc_dept)}|{_exam_norm(_promo_auto)}"
+                                    _slots_keys_p = list(dict.fromkeys(x["raw_key"] for x in _slots_p_auto))
+                                    _slots_display_p = {x["raw_key"]: x["display"] for x in _slots_p_auto}
+                                    _reste_etu_auto = list(_matricules_par_promo.get(_exam_norm(_promo_auto), []))
+                                    _effectif_restant_auto = int(_eff_auto[_promo_auto])
+                                    _effectifs_loc_auto = {}
+                                    _matricules_loc_auto = {}
+                                    for _lieu_p in _lieux_p_auto:
+                                        _nb_p_lieu = min(_capacites_valides[_lieu_p], _effectif_restant_auto)
+                                        _effectifs_loc_auto[_lieu_p] = _nb_p_lieu
+                                        _matricules_loc_auto[_lieu_p] = _reste_etu_auto[:_nb_p_lieu]
+                                        _reste_etu_auto = _reste_etu_auto[_nb_p_lieu:]
+                                        _effectif_restant_auto -= _nb_p_lieu
+                                    _nouvelles_reservations[_cle_p_auto] = {
+                                        "departement": _loc_dept, "promotion": _promo_auto,
+                                        "lieux": list(_lieux_p_auto), "slots_keys": _slots_keys_p,
+                                        "slots_display": _slots_display_p,
+                                        "capacites_max": {l: _capacites_valides[l] for l in _lieux_p_auto},
+                                        "origine": "repartition_automatique_globale",
+                                    }
+                                    _nouveaux_plans[_cle_p_auto] = {
+                                        "departement": _loc_dept, "promotion": _promo_auto,
+                                        "effectifs": _effectifs_loc_auto,
+                                        "matricules": _matricules_loc_auto,
+                                    }
+                                    _resume_auto.append({
+                                        "Promotion": _promo_auto, "Effectif": _eff_auto[_promo_auto],
+                                        "Lieux attribués": " + ".join(_lieux_p_auto),
+                                        "Capacité totale": sum(_capacites_valides[l] for l in _lieux_p_auto),
+                                        "Nombre de lieux": len(_lieux_p_auto),
+                                        "Créneaux d'examen": len(_slots_p_auto),
+                                    })
+                                st.session_state["exam_loc_reservations"] = _nouvelles_reservations
+                                st.session_state["exam_loc_plan"] = _nouveaux_plans
+                                st.session_state["exam_loc_auto_resume"] = _resume_auto
+                                st.session_state["exam_loc_auto_erreurs"] = []
+                                st.success(f"Répartition terminée : {len(_resume_auto)} promotions disposent de lieux fixes pour tous leurs examens, sans chevauchement.")
+
+                        if st.session_state.get("exam_loc_auto_erreurs"):
+                            st.dataframe(pd.DataFrame(st.session_state["exam_loc_auto_erreurs"]), hide_index=True, use_container_width=True)
+                        _resume_auto_aff = st.session_state.get("exam_loc_auto_resume", [])
+                        if _resume_auto_aff:
+                            st.markdown("**📋 Résultat de la répartition globale enregistrée**")
+                            st.dataframe(pd.DataFrame(_resume_auto_aff), hide_index=True, use_container_width=True)
+                    else:
+                        st.warning("Aucun lieu n'a été trouvé dans le fichier DATA pour ce département.")
                     if not _lieux_reels:
                         st.warning(
-                            "Aucun des locaux autorisés (AS01-AS20 ou Amphi 01-Amphi 12) "
-                            "n'a été trouvé dans le fichier EDT pour ce département."
+                            "Aucun lieu n'a été trouvé dans le fichier DATA pour ce département."
                         )
                     else:
                         _loc_etudiants_source = df_etudiants_source
@@ -37215,11 +37516,10 @@ if df is not None:
                         _df_lieux_common = _df_lieux_common[_df_lieux_common[_col_dept_edt_common].map(_exam_norm).isin({_exam_norm(exam_dept_label), _exam_norm(exam_dept)})]
                     for _v_common in _df_lieux_common[_col_lieu_edt_common].tolist():
                         _nom_common = _exam_txt(_v_common)
-                        if re.fullmatch(r"AS\s*0?(?:[1-9]|1[0-9]|20)", _nom_common, flags=re.I) or re.fullmatch(r"Amphi\s*0?(?:[1-9]|1[0-2])", _nom_common, flags=re.I):
-                            if _nom_common not in _lieux_common:
-                                _lieux_common.append(_nom_common)
+                        if _nom_common and _nom_common not in _lieux_common:
+                            _lieux_common.append(_nom_common)
                 _amphis_common = sorted([x for x in _lieux_common if _exam_norm(x).startswith("AMPHI")], key=_pe_cle_nat)
-                _salles_common = sorted([x for x in _lieux_common if _exam_norm(x).startswith("AS")], key=_pe_cle_nat)
+                _salles_common = sorted([x for x in _lieux_common if not _exam_norm(x).startswith("AMPHI")], key=_pe_cle_nat)
 
                 # ------------------------------------------------------------------
                 # CLASSEMENT ET ENREGISTREMENT GROUPE PAR NOMBRE DE PROMOTIONS
@@ -37573,7 +37873,7 @@ if df is not None:
                     for _nom_loc_override in _override_common.get("lieux", []):
                         locaux.append({
                             "lieu": _nom_loc_override,
-                            "type": "Amphi" if "AMPHI" in _exam_norm(_nom_loc_override) else "Salle",
+                            "type": "Amphi" if _exam_local_est_amphi(_nom_loc_override) else "Salle",
                             "capacite": int(_effectifs_override.get(_nom_loc_override, 0)),
                             "attribue": int(_effectifs_override.get(_nom_loc_override, 0)),
                             "matricules": None,
@@ -37594,7 +37894,7 @@ if df is not None:
                         for _n_loc in _lieux_res:
                             locaux.append({
                                 "lieu": _n_loc,
-                                "type": "Amphi" if "AMPHI" in _exam_norm(_n_loc) else "Salle",
+                                "type": "Amphi" if _exam_local_est_amphi(_n_loc) else "Salle",
                                 "capacite": int(_effs_loc.get(_n_loc, 0)),
                                 "attribue": int(_effs_loc.get(_n_loc, 0)),
                                 "matricules": (_plan_loc.get("matricules", {}) or {}).get(_n_loc),
