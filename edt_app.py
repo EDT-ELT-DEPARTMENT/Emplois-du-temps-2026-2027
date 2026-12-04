@@ -33808,27 +33808,50 @@ if df is not None:
             # --- Téléchargement groupé par département : PDF / Excel / HTML ZIP ---
             st.markdown("---")
             st.subheader("📦 Téléchargement des EDT par département")
+            # Le téléchargement reprend strictement le département sélectionné
+            # dans le filtre principal situé en haut de cette page.
+            _df_export_dept = df_dept.copy() if "df_dept" in locals() else df.copy()
+            _promotions_dept_export = sorted(
+                [str(v).strip() for v in _df_export_dept["Promotion"].dropna().unique()
+                 if str(v).strip() and str(v).strip().casefold() not in {"nan", "none"}],
+                key=str.casefold
+            )
+            _dept_key_export = re.sub(r"[^A-Za-z0-9_-]+", "_", str(_departement_sel)).strip("_") or "tous_depts"
+            _multi_key_export = f"edt_promotions_export_multi_{_dept_key_export}"
+            _c_export_all, _c_export_none = st.columns(2)
+            with _c_export_all:
+                if st.button("☑️ Sélectionner toutes les promotions", key=f"edt_export_tout_{_dept_key_export}", use_container_width=True):
+                    st.session_state[_multi_key_export] = list(_promotions_dept_export)
+                    st.rerun()
+            with _c_export_none:
+                if st.button("✖️ Tout désélectionner", key=f"edt_export_aucune_{_dept_key_export}", use_container_width=True):
+                    st.session_state[_multi_key_export] = []
+                    st.rerun()
+            _selection_initiale_export = [p_sel] if p_sel and p_sel in _promotions_dept_export else []
             _promos_export = st.multiselect(
                 "Choisir une ou plusieurs promotions à exporter :",
-                options=_promotions_disponibles,
-                default=([p_sel] if p_sel else []),
-                key="edt_promotions_export_multi_v1",
-                help="La liste est limitée au département sélectionné ci-dessus."
+                options=_promotions_dept_export,
+                default=_selection_initiale_export,
+                key=_multi_key_export,
+                help=(f"La liste est limitée au département « {_departement_sel} ». "
+                      "Vous pouvez choisir une promotion, plusieurs ou toutes les promotions de ce département."),
             )
+            if not _promotions_dept_export:
+                st.info(f"Aucune promotion disponible pour le département {_departement_sel}.")
             if _promos_export:
                 import io as _io_promo
                 import zipfile as _zip_promo
                 import re as _re_promo
                 import html as _html_promo
 
-                _safe_dept = _re_promo.sub(r"[^A-Za-z0-9_-]+", "_", str(_departement_sel)).strip("_") or "Tous_departements"
+                _safe_dept = re.sub(r"[^A-Za-z0-9_-]+", "_", str(_departement_sel)).strip("_") or "Tous_departements"
                 _safe_promos = [_re_promo.sub(r"[^A-Za-z0-9_-]+", "_", str(x)).strip("_") or "Promotion" for x in _promos_export]
 
                 # Classeur Excel : une feuille officielle PPER.03 par promotion.
                 _excel_multi = _io_promo.BytesIO()
                 with pd.ExcelWriter(_excel_multi, engine="xlsxwriter") as _writer_multi:
                     for _promo in _promos_export:
-                        _df_export_promo = df_dept[df_dept["Promotion"].fillna("").astype(str).str.strip() == str(_promo).strip()].copy()
+                        _df_export_promo = _df_export_dept[_df_export_dept["Promotion"].fillna("").astype(str).str.strip() == str(_promo).strip()].copy()
                         _grille_promo = _edt_grille_jours_lignes(_df_export_promo, jours_list if "jours_list" in globals() else None)
                         _sheet = _re_promo.sub(r"[\[\]:*?/\\]", "_", str(_promo))[:31] or "Promotion"
                         _grille_promo.to_excel(_writer_multi, sheet_name=_sheet, index=False, startrow=8)
@@ -33868,7 +33891,7 @@ if df is not None:
                 with _zip_promo.ZipFile(_zip_multi, "w", compression=_zip_promo.ZIP_DEFLATED) as _archive_multi:
                     _index_rows = []
                     for _num, _promo in enumerate(_promos_export, start=1):
-                        _df_export_promo = df_dept[df_dept["Promotion"].fillna("").astype(str).str.strip() == str(_promo).strip()].copy()
+                        _df_export_promo = _df_export_dept[_df_export_dept["Promotion"].fillna("").astype(str).str.strip() == str(_promo).strip()].copy()
                         _titre_promo = f"EMPLOI DU TEMPS PAR PROMOTION - {_promo}"
                         _nom_safe = _safe_promos[_num - 1]
                         _pdf_promo = _edt_generer_pdf_grille(_df_export_promo, _promo, jours_ordre=jours_list if "jours_list" in globals() else None, titre_document=_titre_promo)
