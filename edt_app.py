@@ -36666,7 +36666,7 @@ if df is not None:
                                 d for _, _, d in sorted(_liste_tri, key=lambda x: (x[0], x[1]))
                             ]
                     # Seuls les locaux d'examen autorisés sont retenus :
-                    # salles AS01 à AS20 et amphithéâtres A01 à A12.
+                    # salles AS01 à AS20 et amphithéâtres Amphi 01 à Amphi 12.
                     # Les laboratoires, ateliers, bureaux et autres lieux de DATA sont exclus.
                     def _exam_code_local_autorise(valeur):
                         code = re.sub(r"[^A-Z0-9]", "", _exam_norm(valeur))
@@ -36674,7 +36674,7 @@ if df is not None:
 
                     def _exam_local_est_amphi(valeur):
                         code = re.sub(r"[^A-Z0-9]", "", _exam_norm(valeur))
-                        return bool(re.fullmatch(r"A0?(?:[1-9]|1[0-2])", code))
+                        return bool(re.fullmatch(r"Amphi 0?(?:[1-9]|1[0-2])", code))
 
                     _loc_dept_lieux = sorted(
                         {
