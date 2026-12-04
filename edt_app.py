@@ -29187,6 +29187,9 @@ def _pe_params_defaut():
         "jours_exclus": ["Vendredi", "Samedi"],
         "dates_exclues": [],
         "creneaux": ["08h30 - 10h30", "11h00 - 13h00", "13h30 - 15h30", "16h00 - 18h00"],
+        # Créneaux autorisés par défaut pour chaque promotion lors de la répartition auto.
+        # Une promotion absente de ce dictionnaire conserve tous les créneaux généraux.
+        "creneaux_par_promo": {},
         "max_par_jour": 2,
         "inclure_td_tp": False,
     }
@@ -29232,6 +29235,14 @@ def _pe_normaliser_store(data):
                 "ajoutee": bool(e.get("ajoutee", False)),
                 "dept": _pe_txt(e.get("dept")),
             }
+    # Normalisation douce des créneaux spécifiques aux promotions.
+    mapping_creneaux = store["params"].get("creneaux_par_promo", {})
+    if not isinstance(mapping_creneaux, dict):
+        mapping_creneaux = {}
+    store["params"]["creneaux_par_promo"] = {
+        _pe_txt(p): [_pe_txt(c) for c in (liste or []) if _pe_txt(c)]
+        for p, liste in mapping_creneaux.items() if _pe_txt(p) and isinstance(liste, (list, tuple, set))
+    }
     return store
 
 
@@ -30277,8 +30288,18 @@ def _pe_repartir(store, params, promos, conserver=True):
     def _decrire(m):
         return ep[m[0]]["promo"], ep[m[0]]["matiere"]
 
+    creneaux_par_promo = params.get("creneaux_par_promo", {}) or {}
+
     for m in unites:
         promo_txt, mat_txt = _decrire(m)
+        # Pour une matière commune, un créneau doit être autorisé pour TOUTES
+        # les promotions liées : on utilise donc l'intersection de leurs choix.
+        autorisations = []
+        for k in m:
+            promo_m = ep[k]["promo"]
+            choix = creneaux_par_promo.get(promo_m)
+            autorisations.append(set(choix) if choix else set(slots))
+        slots_unite = [slot for slot in slots if all(slot in choix for choix in autorisations)]
         programmes = [k for k in m if _pe_est_programme(ep[k])]
         if conserver and programmes:
             ref = ep[programmes[0]]
@@ -30303,8 +30324,8 @@ def _pe_repartir(store, params, promos, conserver=True):
         noms_charge = {_pe_norm(n) for k in m for n in _pe_noms_enseignants(ep[k]["charge"])}
         meilleur = None
         for di, d in enumerate(dispos):
-            for si, s in enumerate(slots):
-                if _pe_verifier(store, params, m, d, s, dispos_set, slots):
+            for si, s in enumerate(slots_unite):
+                if _pe_verifier(store, params, m, d, s, dispos_set, slots_unite):
                     continue
                 cout = di * 0.01 + si * 0.001
                 for k in m:
@@ -30329,10 +30350,13 @@ def _pe_repartir(store, params, promos, conserver=True):
             resultat["places"] += 1
         else:
             promos_m = ", ".join(sorted({ep[k]["promo"] for k in m}, key=_pe_cle_nat))
-            resultat["non_resolues"].append({
-                "Promotion": promo_txt, "Matière": mat_txt,
-                "Raison": f"Aucun jour/créneau libre pour {promos_m} (maximum par jour atteint ou chevauchement). "
-                          f"Élargissez la période ou ajoutez des créneaux."})
+            if not slots_unite:
+                raison = (f"Aucun créneau commun autorisé pour {promos_m}. "
+                          "Vérifiez les créneaux par défaut sélectionnés pour chaque promotion liée.")
+            else:
+                raison = (f"Aucun jour/créneau libre pour {promos_m} (maximum par jour atteint ou chevauchement). "
+                          f"Élargissez la période ou ajoutez des créneaux.")
+            resultat["non_resolues"].append({"Promotion": promo_txt, "Matière": mat_txt, "Raison": raison})
     return resultat
 
 
@@ -31325,6 +31349,78 @@ def run_programmation_examens():
             "🕒 Créneaux horaires (un par ligne, ex. 08h30 - 10h00)",
             value="\n".join(params.get("creneaux", [])), height=120, key=f"pe_p_cren_{pver}"
         )
+
+        # Créneaux de préférence/autorisation par promotion pour la répartition automatique.
+        st.markdown("**🎯 Créneaux horaires par défaut selon la promotion**")
+        st.caption(
+            "Sélectionnez une ou plusieurs promotions, puis les créneaux que la répartition automatique "
+            "devra utiliser pour elles. Les promotions sans personnalisation utilisent tous les créneaux "
+            "généraux. Pour une matière commune, un créneau doit être autorisé pour toutes les promotions liées."
+        )
+        _cren_lignes_ui = [_pe_txt(x) for x in ncren_txt.splitlines() if _pe_txt(x)]
+        _cren_opts_ui = _pe_creneaux({"creneaux": _cren_lignes_ui})
+        _info_cren = _pe_promotions_info(df_edt)
+        _dept_cren = st.session_state.get("pe_dept_sel")
+        _promos_cren = sorted(
+            {i["label"] for i in _info_cren.values()
+             if not _dept_cren or i["proprio"] in ("", _dept_cren)},
+            key=_pe_cle_nat
+        )
+        _mapping_cren = params.setdefault("creneaux_par_promo", {})
+        if _promos_cren and _cren_opts_ui:
+            _csel1, _csel2 = st.columns(2)
+            _promos_cren_sel = _csel1.multiselect(
+                "🎓 Promotions concernées", _promos_cren,
+                key=f"pe_p_cren_promos_{pver}_{len(_mapping_cren)}"
+            )
+            _cren_sel = _csel2.multiselect(
+                "🕒 Créneaux à appliquer", _cren_opts_ui,
+                key=f"pe_p_cren_slots_{pver}_{len(_mapping_cren)}"
+            )
+            _cc1, _cc2 = st.columns(2)
+            if _cc1.button(
+                "✅ Appliquer les créneaux aux promotions sélectionnées",
+                key=f"pe_p_cren_apply_{pver}",
+                disabled=not _promos_cren_sel or not _cren_sel,
+                use_container_width=True,
+            ):
+                for _promo_cren in _promos_cren_sel:
+                    _mapping_cren[_promo_cren] = list(_cren_sel)
+                _pe_sauver(store)
+                st.session_state["pe_params_ver"] = pver + 1
+                st.session_state["pe_ver"] = ver + 1
+                _pe_flash("success", "Créneaux par défaut enregistrés pour : " + ", ".join(_promos_cren_sel))
+                st.rerun()
+            _promos_ret_cren = _cc2.multiselect(
+                "↩️ Promotions à rétablir (tous les créneaux)",
+                sorted(_mapping_cren, key=_pe_cle_nat),
+                key=f"pe_p_cren_reset_sel_{pver}_{len(_mapping_cren)}"
+            )
+            if st.button(
+                "↩️ Rétablir tous les créneaux pour les promotions sélectionnées",
+                key=f"pe_p_cren_reset_{pver}",
+                disabled=not _promos_ret_cren,
+                use_container_width=True,
+            ):
+                for _promo_cren in _promos_ret_cren:
+                    _mapping_cren.pop(_promo_cren, None)
+                _pe_sauver(store)
+                st.session_state["pe_params_ver"] = pver + 1
+                st.session_state["pe_ver"] = ver + 1
+                _pe_flash("success", "Tous les créneaux rétablis pour : " + ", ".join(_promos_ret_cren))
+                st.rerun()
+        elif not _cren_opts_ui:
+            st.info("Définissez d'abord au moins un créneau horaire valide ci-dessus.")
+        if _mapping_cren:
+            _lignes_mapping_cren = []
+            for _promo_cren, _slots_cren in sorted(_mapping_cren.items(), key=lambda kv: _pe_cle_nat(kv[0])):
+                _slots_valides = [c for c in _slots_cren if c in _cren_opts_ui]
+                _lignes_mapping_cren.append({
+                    "Promotion": _promo_cren,
+                    "Créneaux par défaut": " | ".join(_slots_valides) if _slots_valides else "Aucun créneau valide dans la configuration actuelle",
+                })
+            st.dataframe(pd.DataFrame(_lignes_mapping_cren), hide_index=True, use_container_width=True)
+
         c3, c4 = st.columns(2)
         nmax = c3.number_input("🔢 Maximum d'examens par jour et par promotion (valeur par défaut)", min_value=1, max_value=6,
                                value=int(params.get("max_par_jour", 2)), step=1, key=f"pe_p_max_{pver}")
