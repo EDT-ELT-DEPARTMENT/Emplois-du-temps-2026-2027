@@ -32060,7 +32060,7 @@ def _edt_annoter_seances_service(df_source, grille, nom_enseignant="", seuil_ser
     return resultat
 
 
-def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None, afficher_service=False, seuil_service=None):
+def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None, afficher_service=False, seuil_service=None, titre_document=None):
     """Génère un Excel avec le cadre officiel PPER.03 et la grille hebdomadaire."""
     import io
     import os
@@ -32116,7 +32116,7 @@ def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", j
 
         nb_cols = max(1, len(grille.columns))
         ws.merge_range(4, 0, 4, nb_cols - 1,
-                       f"EMPLOI DU TEMPS INDIVIDUEL - {infos['nom'].upper()}", fmt_titre)
+                       (titre_document or f"EMPLOI DU TEMPS INDIVIDUEL - {infos['nom'].upper()}"), fmt_titre)
         ws.merge_range(5, 0, 5, nb_cols - 1,
                        f"{infos['semestre']} - departement de {infos['departement']} - FGE/UDL-SBA",
                        fmt_sous_titre)
@@ -32152,7 +32152,7 @@ def _edt_generer_excel_grille(df_source, nom_enseignant, grade="", qualite="", j
     return buf.getvalue()
 
 
-def _edt_generer_pdf_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None, afficher_service=False, seuil_service=None):
+def _edt_generer_pdf_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None, afficher_service=False, seuil_service=None, titre_document=None):
     """Génère un PDF A4 paysage avec cadre officiel PPER.03 et grille alignée."""
     from fpdf import FPDF
     import os
@@ -32211,7 +32211,7 @@ def _edt_generer_pdf_grille(df_source, nom_enseignant, grade="", qualite="", jou
         pdf.set_y(y)
         pdf.set_font("Arial", "B", 11)
         pdf.set_text_color(30, 58, 138)
-        pdf.cell(0, 7, propre(f"EMPLOI DU TEMPS INDIVIDUEL - {infos['nom'].upper()}"), 0, 1, "C")
+        pdf.cell(0, 7, propre(titre_document or f"EMPLOI DU TEMPS INDIVIDUEL - {infos['nom'].upper()}"), 0, 1, "C")
         pdf.set_font("Arial", "I", 8)
         pdf.set_text_color(100, 100, 100)
         pdf.cell(0, 5, propre(f"{infos['semestre']} - departement de {infos['departement']} - FGE/UDL-SBA"), 0, 1, "C")
@@ -32302,7 +32302,7 @@ def _edt_generer_pdf_grille(df_source, nom_enseignant, grade="", qualite="", jou
     return bytes(pdf.output())
 
 
-def _edt_generer_html_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None, afficher_service=False, seuil_service=None):
+def _edt_generer_html_grille(df_source, nom_enseignant, grade="", qualite="", jours_ordre=None, afficher_service=False, seuil_service=None, titre_document=None):
     """Génère une version HTML imprimable reprenant le cadre et les couleurs PPER.03."""
     import base64
     import html
@@ -32332,7 +32332,7 @@ def _edt_generer_html_grille(df_source, nom_enseignant, grade="", qualite="", jo
                 cells.append(f"<td class='{classe}'>{esc(val).replace(chr(10), '<br>')}</td>")
         rows.append("<tr>" + "".join(cells) + "</tr>")
     return f"""<!doctype html>
-<html lang="fr"><head><meta charset="utf-8"><title>EDT individuel - {esc(infos['nom'])}</title>
+<html lang="fr"><head><meta charset="utf-8"><title>{esc(titre_document or ('EDT individuel - ' + infos['nom']))}</title>
 <style>
 @page{{size:A4 landscape;margin:8mm}}
 *{{box-sizing:border-box}}body{{font-family:Arial,sans-serif;color:#222;margin:0;padding:8mm}}
@@ -32349,7 +32349,7 @@ table{{width:100%;border-collapse:collapse;table-layout:fixed;font-size:7.5pt}}t
 <div class="entete"><div class="logo">{f'<img src="{logo_html}" alt="Logo UDL">' if logo_html else ''}</div>
 <div class="centre-haut">Universite Djillali Liabes<br>Sidi Bel Abbes</div><div class="centre-bas">EMPLOI DU TEMPS</div>
 <div class="meta"><div>Code : PPER.03</div><div>Revision : 00</div><div>Date : 16/05/2026</div><div>Pages : 1/1</div></div></div>
-<h2>EMPLOI DU TEMPS INDIVIDUEL - {esc(infos['nom'].upper())}</h2>
+<h2>{esc(titre_document or ('EMPLOI DU TEMPS INDIVIDUEL - ' + infos['nom'].upper()))}</h2>
 <div class="sous">{esc(infos['semestre'])} - departement de {esc(infos['departement'])} - FGE/UDL-SBA</div>
 <div class="qualite">Qualite : {esc(infos['qualite'])}</div>
 <table><thead><tr>{headers}</tr></thead><tbody>{''.join(rows)}</tbody></table>
@@ -33072,10 +33072,32 @@ if df is not None:
                 st.error("La colonne « Promotion » est absente du fichier EDT.")
                 st.stop()
 
+            # Filtre département placé avant la sélection de la promotion.
+            _col_departement_promo = "Département" if "Département" in df.columns else ("Departement" if "Departement" in df.columns else None)
+            if _col_departement_promo:
+                _departements_disponibles = sorted(
+                    [str(v).strip() for v in df[_col_departement_promo].dropna().unique()
+                     if str(v).strip() and str(v).strip().casefold() not in {"nan", "none"}],
+                    key=str.casefold
+                )
+                _options_departements = ["Tous les départements"] + _departements_disponibles
+                _departement_sel = st.selectbox(
+                    "Choisir le département :", _options_departements,
+                    key="edt_promotion_filtre_departement_v1"
+                )
+                if _departement_sel == "Tous les départements":
+                    df_dept = df.copy()
+                else:
+                    df_dept = df[df[_col_departement_promo].fillna("").astype(str).str.strip() == _departement_sel].copy()
+            else:
+                st.warning("La colonne « Département » est absente : les promotions de toutes les données seront proposées.")
+                _departement_sel = "Tous les départements"
+                df_dept = df.copy()
+
             _promotions_disponibles = sorted(
-                str(v).strip()
-                for v in df["Promotion"].dropna().unique()
-                if str(v).strip() and str(v).strip().casefold() not in {"nan", "none"}
+                [str(v).strip() for v in df_dept["Promotion"].dropna().unique()
+                 if str(v).strip() and str(v).strip().casefold() not in {"nan", "none"}],
+                key=str.casefold
             )
             if not _promotions_disponibles:
                 st.warning("Aucune promotion n'est disponible dans le fichier EDT.")
@@ -33084,699 +33106,803 @@ if df is not None:
             p_sel = st.selectbox(
                 "Choisir la promotion à consulter :",
                 _promotions_disponibles,
+                index=None,
+                placeholder="Sélectionner une promotion…",
                 key="edt_promotion_vue_complete"
             )
-            df_p = df[
-                df["Promotion"].fillna("").astype(str).str.strip() == str(p_sel).strip()
-            ].copy()
+            if p_sel is None:
+                st.info("Sélectionnez une promotion pour afficher son récapitulatif et son emploi du temps. Les téléchargements groupés restent disponibles ci-dessous.")
+            if p_sel is not None:
+                df_p = df_dept[
+                    df_dept["Promotion"].fillna("").astype(str).str.strip() == str(p_sel).strip()
+                ].copy()
 
-            if df_p.empty:
-                st.warning(f"Aucune séance trouvée pour la promotion {p_sel}.")
-                st.stop()
+                if df_p.empty:
+                    st.warning(f"Aucune séance trouvée pour la promotion {p_sel}.")
+                    st.stop()
 
-            # Garantir les colonnes normalisées nécessaires à la grille et aux exports.
-            if "j_norm" not in df_p.columns:
-                df_p["j_norm"] = df_p["Jours"].apply(normalize)
-            if "h_norm" not in df_p.columns:
-                df_p["h_norm"] = df_p["Horaire"].apply(normalize)
+                # Garantir les colonnes normalisées nécessaires à la grille et aux exports.
+                if "j_norm" not in df_p.columns:
+                    df_p["j_norm"] = df_p["Jours"].apply(normalize)
+                if "h_norm" not in df_p.columns:
+                    df_p["h_norm"] = df_p["Horaire"].apply(normalize)
 
-            # --- 2. CALCUL DES STATISTIQUES POUR L'EN-TÊTE ---
-            # Identification des types pour le décompte (Cours, TD, TP)
-            df_p['Type_Tmp'] = df_p['Code'].apply(lambda x: "COURS" if "COURS" in str(x).upper() else ("TD" if "TD" in str(x).upper() else "TP"))
+                # --- 2. CALCUL DES STATISTIQUES POUR L'EN-TÊTE ---
+                # Identification des types pour le décompte (Cours, TD, TP)
+                df_p['Type_Tmp'] = df_p['Code'].apply(lambda x: "COURS" if "COURS" in str(x).upper() else ("TD" if "TD" in str(x).upper() else "TP"))
             
-            # Décompte basé sur les séances uniques (évite les doublons par groupe sur un même créneau)
-            df_stats = df_p.drop_duplicates(subset=['j_norm', 'h_norm'])
-            n_p_co = len(df_stats[df_stats['Type_Tmp'] == 'COURS'])
-            n_p_td = len(df_stats[df_stats['Type_Tmp'] == 'TD'])
-            n_p_tp = len(df_stats[df_stats['Type_Tmp'] == 'TP'])
+                # Décompte basé sur les séances uniques (évite les doublons par groupe sur un même créneau)
+                df_stats = df_p.drop_duplicates(subset=['j_norm', 'h_norm'])
+                n_p_co = len(df_stats[df_stats['Type_Tmp'] == 'COURS'])
+                n_p_td = len(df_stats[df_stats['Type_Tmp'] == 'TD'])
+                n_p_tp = len(df_stats[df_stats['Type_Tmp'] == 'TP'])
 
-            # --- 3. FONCTION DE FORMATAGE DES CELLULES (HTML) ---
-            def fmt_p(rows):
-                items = []
-                for _, r in rows.iterrows():
-                    # Choix de la couleur selon la nature de l'enseignement
-                    code_up = str(r['Code']).upper()
-                    if 'COURS' in code_up:
-                        nat, color = '📘', '#1e40af' # Bleu
-                    elif 'TD' in code_up:
-                        nat, color = '📗', '#166534' # Vert
-                    else:
-                        nat, color = '🔴', '#991b1b' # Rouge
+                # --- 3. FONCTION DE FORMATAGE DES CELLULES (HTML) ---
+                def fmt_p(rows):
+                    items = []
+                    for _, r in rows.iterrows():
+                        # Choix de la couleur selon la nature de l'enseignement
+                        code_up = str(r['Code']).upper()
+                        if 'COURS' in code_up:
+                            nat, color = '📘', '#1e40af' # Bleu
+                        elif 'TD' in code_up:
+                            nat, color = '📗', '#166534' # Vert
+                        else:
+                            nat, color = '🔴', '#991b1b' # Rouge
                         
-                    # Structure HTML de la séance (identique au fichier exporté)
-                    txt = f"""
-                    <div style='margin-bottom:8px; padding:5px; border-left:3px solid {color}; background-color:#f8fafc; border-radius:4px;'>
-                        <b style='color:{color};'>{nat} {r['Enseignements']}</b><br>
-                        <span style='font-size:11px; font-weight:bold;'>👤 {r['Enseignants']}</span><br>
-                        <span style='font-size:11px;'>📍 {r['Lieu']}</span>
-                    </div>
-                    """
-                    items.append(txt)
-                return "".join(items)
-
-            # --- 4. CONSTRUCTION ET FILTRAGE DE LA GRILLE ---
-            # Groupement des données par horaire et par jour
-            grid_p = df_p.groupby(['h_norm', 'j_norm']).apply(fmt_p).unstack('j_norm')
-            
-            # Réindexation sur tous les créneaux et jours définis globalement
-            idx_h = [normalize(h) for h in horaires_list]
-            cols_j = [normalize(j) for j in jours_list]
-            grid_p = grid_p.reindex(index=idx_h, columns=cols_j).fillna("")
-
-            # FILTRAGE : Suppression des lignes horaires totalement vides pour cette promotion
-            grid_p = grid_p[grid_p.any(axis=1)]
-
-            # Application des noms réels (labels) sur les index et colonnes
-            grid_p.index = [map_h.get(i, i) for i in grid_p.index]
-            grid_p.columns = [map_j.get(c, c) for c in grid_p.columns]
-
-            # --- 5. DÉFINITION DU STYLE CSS (PARTAGÉ STREAMLIT / EXPORT) ---
-            style_css = """
-            <style>
-                .p-container { font-family: 'Segoe UI', Tahoma, sans-serif; padding: 20px; color: #1e293b; background-color: #ffffff; }
-                .p-header { text-align: center; margin-bottom: 20px; border-bottom: 2px solid #3b82f6; padding-bottom: 10px; }
-                .p-promo-name { font-size: 24px; font-weight: bold; color: #1e40af; text-transform: uppercase; }
-                .p-stats { margin-top: 10px; font-size: 16px; font-weight: 600; display: flex; justify-content: center; gap: 20px; }
-                .p-table { width: 100%; border-collapse: collapse; margin-top: 20px; table-layout: fixed; border: 1px solid #cbd5e1; }
-                .p-table th { background-color: #f1f5f9; border: 1px solid #cbd5e1; padding: 12px; font-size: 14px; text-align: center; }
-                .p-table td { border: 1px solid #cbd5e1; padding: 10px; vertical-align: top; min-height: 80px; word-wrap: break-word; }
-                .p-time-col { width: 120px; background-color: #f8fafc !important; font-weight: bold; text-align: center; vertical-align: middle !important; }
-            </style>
-            """
-
-            # --- 6. GÉNÉRATION DU CONTENU HTML DU TABLEAU ---
-            content_html = f"""
-            <div class="p-container">
-                <div class="p-header">
-                    <div class="p-promo-name">PROMOTION : {p_sel}</div>
-                    <div class="p-stats">
-                        <span>📘 COURS : {n_p_co}</span>
-                        <span>📗 TD : {n_p_td}</span>
-                        <span>🔴 TP : {n_p_tp}</span>
-                    </div>
-                </div>
-                <table class="p-table">
-                    <thead>
-                        <tr>
-                            <th style="width:120px;">HORAIRE</th>
-                            {" ".join([f"<th>{day}</th>" for day in grid_p.columns])}
-                        </tr>
-                    </thead>
-                    <tbody>
-            """
-
-            # Construction des lignes du tableau
-            for time_label, row in grid_p.iterrows():
-                content_html += f"<tr><td class='p-time-col'>{time_label}</td>"
-                for day_label in grid_p.columns:
-                    content_html += f"<td>{row[day_label]}</td>"
-                content_html += "</tr>"
-
-            content_html += "</tbody></table></div>"
-
-            # --- AFFICHAGE SYNTHÉTIQUE DES ENSEIGNEMENTS PAR ENSEIGNANT ---
-            
-            st.subheader(f"📚 Récapitulatif des enseignements : {p_sel}")
-            
-            # --- NOUVEAU : BILAN GLOBAL DE LA PROMOTION (SANS DOUBLONS) ---
-            # On retire les doublons basés sur le nom de l'enseignement et le code (type)
-            # pour ne compter chaque matiere qu'une seule fois pour toute la promo
-            df_unique_matieres = df_p.drop_duplicates(subset=['Enseignements', 'Code'])
-            
-            total_p_cours = len(df_unique_matieres[df_unique_matieres['Code'].str.contains('COURS', case=False, na=False)])
-            total_p_td = len(df_unique_matieres[df_unique_matieres['Code'].str.contains('TD', case=False, na=False)])
-            total_p_tp = len(df_unique_matieres[~df_unique_matieres['Code'].str.contains('COURS|TD', case=False, na=False)])
-                    # --- 8. BOUTONS DE TÉLÉCHARGEMENT ---
-            st.markdown("---")
-            cp1, cp2, cp3 = st.columns(3)
-
-            # --- 8.1. Export Excel Promotion ---
-            import io
-            buf_p = io.BytesIO()
-            df_export = df_p.drop(columns=['h_norm', 'j_norm', 'Type_Tmp'], errors='ignore')
-            df_export.to_excel(buf_p, index=False)
-            
-            cp1.download_button(
-                label=f"📥 Liste {p_sel} (Excel)",
-                data=buf_p.getvalue(),
-                file_name=f"EDT_{p_sel}_2027.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-                key=f"btn_xl_v8_{p_sel}" 
-            )
-
-            # --- 8.2. Export HTML Promotion ---
-            content_html_fixed = content_html.replace('\\n', '<br>').replace('\n', '<br>')
-            full_html_doc = f"<!DOCTYPE html><html lang='fr'><head><meta charset='UTF-8'><title>EDT {p_sel}</title>{style_css}</head><body>{content_html_fixed}</body></html>"
-            
-            cp2.download_button(
-                label=f"🌐 Tableau {p_sel} (HTML)",
-                data=full_html_doc,
-                file_name=f"EDT_{p_sel}_2027.html",
-                mime="text/html",
-                use_container_width=True,
-                key=f"btn_html_v8_{p_sel}"
-            )
-
-            # --- 8.3. Export PDF Promotion (Correction CoreFont) ---
-            try:
-                from fpdf import FPDF
-                import re
-
-                class EDT_PDF(FPDF):
-                    def header(self):
-                        self.set_font('Arial', 'B', 10)
-                        title = "Plateforme de gestion des EDTs-Semestre 01__2026-2027-département d'Électrotechnique-Faculté de génie électrique-UDL-SBA"
-                        self.cell(0, 8, title.encode('latin-1', 'replace').decode('latin-1'), 0, 1, 'C')
-                        self.ln(2)
-
-                    def get_nb_lines(self, w, txt):
-                        """Calcule le nombre de lignes réelles après retour à la ligne automatique"""
-                        if not txt: return 1
-                        lines = 0
-                        for paragraph in txt.split('\n'):
-                            # get_string_width donne la largeur totale du texte sans retours
-                            width = self.get_string_width(paragraph)
-                            # On ajoute le nombre de lignes créées par le wrap automatique
-                            lines += max(1, int((width + (2 * self.c_margin)) / (w - (2 * self.c_margin))) + 1)
-                        return lines
-
-                def clean_text_for_pdf(html_str):
-                    if not html_str: return ""
-                    t = str(html_str).replace('</div>', '\n').replace('<br>', '\n').replace('<br/>', '\n')
-                    t = t.replace('<b>','').replace('</b>','')
-                    t = t.replace('👤', '- ').replace('📘', '').replace('📗', '').replace('🔴', '').replace('📍', '').replace('Lieu:', '').replace('Lieu', '')
-                    t = re.sub(r'<[^>]+>', '', t)
-                    lines = [l.strip() for l in t.split('\n') if l.strip()]
-                    return "\n".join([line.encode('latin-1', 'replace').decode('latin-1') for line in lines])
-
-                pdf = EDT_PDF(orientation="L", unit="mm", format="A4")
-                pdf.set_margins(left=5, top=10, right=5)
-                pdf.add_page()
-
-                pdf.set_font("Arial", "B", 11)
-                pdf.cell(0, 8, f"PROMOTION : {p_sel}".encode('latin-1', 'replace').decode('latin-1'), 0, 1, "C")
-                pdf.ln(2)
-
-                grid_pdf = df_p.groupby(['h_norm', 'j_norm']).apply(fmt_p).unstack('j_norm')
-                grid_pdf = grid_pdf.reindex(index=idx_h, columns=cols_j).fillna("")
-                grid_pdf = grid_pdf[grid_pdf.any(axis=1)] 
-                grid_pdf.index = [map_h.get(i, i) for i in grid_pdf.index]
-                grid_pdf.columns = [map_j.get(c, c) for c in grid_pdf.columns]
-
-                # --- Dimensions ---
-                col_h_w = 25
-                col_j_w = (pdf.w - 35) / len(grid_pdf.columns)
-                interline = 3.5
-                padding_v = 2
-
-                # En-tête
-                pdf.set_font("Arial", "B", 8)
-                pdf.set_fill_color(220, 220, 220)
-                pdf.cell(col_h_w, 9, "HORAIRE", 1, 0, "C", True)
-                for jour in grid_pdf.columns:
-                    pdf.cell(col_j_w, 9, jour.encode('latin-1', 'replace').decode('latin-1'), 1, 0, "C", True)
-                pdf.ln()
-
-                # Corps
-                for heure, row in grid_pdf.iterrows():
-                    row_texts = []
-                    max_h = 10
-                    
-                    # Balayage pour hauteur
-                    pdf.set_font("Arial", "", 6)
-                    for jour in grid_pdf.columns:
-                        txt = clean_text_for_pdf(row[jour])
-                        row_texts.append(txt)
-                        nb_l = pdf.get_nb_lines(col_j_w, txt)
-                        h_calc = (nb_l * interline) + (padding_v * 2)
-                        if h_calc > max_h: max_h = h_calc
-
-                    # Rendu Heure
-                    pdf.set_font("Arial", "B", 7)
-                    pdf.set_fill_color(248, 248, 248)
-                    pdf.cell(col_h_w, max_h, str(heure), 1, 0, "C", True)
-
-                    # Rendu Cours
-                    pdf.set_font("Arial", "", 6)
-                    for idx, jour in enumerate(grid_pdf.columns):
-                        content = row_texts[idx]
-                        raw_c = str(row[jour]).upper()
-                        
-                        if "COURS" in raw_c: pdf.set_fill_color(225, 238, 255)
-                        elif "TD" in raw_c: pdf.set_fill_color(232, 252, 235)
-                        elif "TP" in raw_c: pdf.set_fill_color(255, 235, 235)
-                        else: pdf.set_fill_color(255, 255, 255)
-
-                        x, y = pdf.get_x(), pdf.get_y()
-                        pdf.rect(x, y, col_j_w, max_h, 'FD')
-                        
-                        nb_l = pdf.get_nb_lines(col_j_w, content)
-                        pdf.set_xy(x, y + (max_h - (nb_l * interline)) / 2)
-                        pdf.multi_cell(col_j_w, interline, content, 0, "C")
-                        pdf.set_xy(x + col_j_w, y)
-                    pdf.ln(max_h)
-
-                pdf_bytes = pdf.output()
-                cp3.download_button(
-                    label=f"📄 Emploi du temps {p_sel} (PDF)",
-                    data=bytes(pdf_bytes),
-                    file_name=f"EDT_{p_sel}_2027.pdf",
-                    mime="application/pdf",
-                    use_container_width=True,
-                    key=f"btn_pdf_v8_{p_sel}" 
-                )
-            except Exception as e:
-                cp3.error(f"Erreur technique PDF : {e}")
-            # Affichage du bandeau récapitulatif global
-            st.markdown(f"""
-            <div style='display: flex; justify-content: space-around; background-color: #f8fafc; padding: 15px; border-radius: 10px; border: 1px solid #e2e8f0; margin-bottom: 20px; text-align: center;'>
-                <div>
-                    <div style='font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: bold;'>Total Cours</div>
-                    <div style='font-size: 22px; font-weight: bold; color: #1e40af;'>📘 {total_p_cours}</div>
-                </div>
-                <div style='border-left: 1px solid #e2e8f0; height: 40px;'></div>
-                <div>
-                    <div style='font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: bold;'>Total TD</div>
-                    <div style='font-size: 22px; font-weight: bold; color: #166534;'>📗 {total_p_td}</div>
-                </div>
-                <div style='border-left: 1px solid #e2e8f0; height: 40px;'></div>
-                <div>
-                    <div style='font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: bold;'>Total TP</div>
-                    <div style='font-size: 22px; font-weight: bold; color: #991b1b;'>🔴 {total_p_tp}</div>
-                </div>
-            </div>
-            """, unsafe_allow_html=True)
-
-            # --- 1. Extraction et tri des enseignants uniques de la promotion ---
-            enseignants_promo = sorted(df_p["Enseignants"].unique())
-            
-            for ens in enseignants_promo:
-                # Filtrer les matieres pour cet enseignant précis
-                df_ens = df_p[df_p["Enseignants"] == ens].copy()
-                
-                # 2. Organisation par type (Ordre : COURS > TD > TP) sans doublons pour l'affichage des badges
-                matieres_brutes = df_ens.drop_duplicates(subset=['Enseignements', 'Code'])
-                
-                cours_list = matieres_brutes[matieres_brutes['Code'].str.contains('COURS', case=False, na=False)]['Enseignements'].unique()
-                td_list = matieres_brutes[matieres_brutes['Code'].str.contains('TD', case=False, na=False)]['Enseignements'].unique()
-                tp_list = matieres_brutes[~matieres_brutes['Code'].str.contains('COURS|TD', case=False, na=False)]['Enseignements'].unique()
-                
-                # 3. Calcul du nombre de séances par enseignant (avec groupes)
-                n_cours = len(df_ens[df_ens['Code'].str.contains('COURS', case=False, na=False)])
-                n_td = len(df_ens[df_ens['Code'].str.contains('TD', case=False, na=False)])
-                n_tp = len(df_ens[~df_ens['Code'].str.contains('COURS|TD', case=False, na=False)])
-                
-                # 4. Construction de l'affichage HTML pour l'enseignant (Couleurs claires)
-                items_html = ""
-                for c in cours_list:
-                    items_html += f"<span style='background-color:#dbeafe; color:#1e40af; padding:4px 10px; border-radius:15px; margin:3px; display:inline-block; font-size:12px; border:1px solid #bfdbfe;'>📘 {c}</span>"
-                for t in td_list:
-                    items_html += f"<span style='background-color:#dcfce7; color:#166534; padding:4px 10px; border-radius:15px; margin:3px; display:inline-block; font-size:12px; border:1px solid #bbf7d0;'>📗 {t}</span>"
-                for p in tp_list:
-                    items_html += f"<span style='background-color:#fee2e2; color:#991b1b; padding:4px 10px; border-radius:15px; margin:3px; display:inline-block; font-size:12px; border:1px solid #fecaca;'>🔴 {p}</span>"
-                
-                # 5. Affichage final dans un conteneur stylisé
-                if items_html: 
-                    st.markdown(f"""
-                    <div style='padding:15px; border:1px solid #e2e8f0; border-radius:10px; margin-bottom:15px; background-color:white; box-shadow: 0 2px 4px rgba(0,0,0,0.05);'>
-                        <div style='display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; border-bottom: 1px solid #f1f5f9; padding-bottom: 8px;'>
-                            <div style='font-weight:bold; color:#1e293b; font-size:16px;'>👤 M. {ens}</div>
-                            <div style='font-size:11px; color:#64748b; font-weight: 600;'>
-                                <span style='margin-left:8px;'>📘 {n_cours} Séc.</span>
-                                <span style='margin-left:8px;'>📗 {n_td} Groupes</span>
-                                <span style='margin-left:8px;'>🔴 {n_tp} Groupes</span>
-                            </div>
+                        # Structure HTML de la séance (identique au fichier exporté)
+                        txt = f"""
+                        <div style='margin-bottom:8px; padding:5px; border-left:3px solid {color}; background-color:#f8fafc; border-radius:4px;'>
+                            <b style='color:{color};'>{nat} {r['Enseignements']}</b><br>
+                            <span style='font-size:11px; font-weight:bold;'>👤 {r['Enseignants']}</span><br>
+                            <span style='font-size:11px;'>📍 {r['Lieu']}</span>
                         </div>
-                        <div>{items_html}</div>
+                        """
+                        items.append(txt)
+                    return "".join(items)
+
+                # --- 4. CONSTRUCTION ET FILTRAGE DE LA GRILLE ---
+                # Groupement des données par horaire et par jour
+                grid_p = df_p.groupby(['h_norm', 'j_norm']).apply(fmt_p).unstack('j_norm')
+            
+                # Réindexation sur tous les créneaux et jours définis globalement
+                idx_h = [normalize(h) for h in horaires_list]
+                cols_j = [normalize(j) for j in jours_list]
+                grid_p = grid_p.reindex(index=idx_h, columns=cols_j).fillna("")
+
+                # FILTRAGE : Suppression des lignes horaires totalement vides pour cette promotion
+                grid_p = grid_p[grid_p.any(axis=1)]
+
+                # Application des noms réels (labels) sur les index et colonnes
+                grid_p.index = [map_h.get(i, i) for i in grid_p.index]
+                grid_p.columns = [map_j.get(c, c) for c in grid_p.columns]
+
+                # --- 5. DÉFINITION DU STYLE CSS (PARTAGÉ STREAMLIT / EXPORT) ---
+                style_css = """
+                <style>
+                    .p-container { font-family: 'Segoe UI', Tahoma, sans-serif; padding: 20px; color: #1e293b; background-color: #ffffff; }
+                    .p-header { text-align: center; margin-bottom: 20px; border-bottom: 2px solid #3b82f6; padding-bottom: 10px; }
+                    .p-promo-name { font-size: 24px; font-weight: bold; color: #1e40af; text-transform: uppercase; }
+                    .p-stats { margin-top: 10px; font-size: 16px; font-weight: 600; display: flex; justify-content: center; gap: 20px; }
+                    .p-table { width: 100%; border-collapse: collapse; margin-top: 20px; table-layout: fixed; border: 1px solid #cbd5e1; }
+                    .p-table th { background-color: #f1f5f9; border: 1px solid #cbd5e1; padding: 12px; font-size: 14px; text-align: center; }
+                    .p-table td { border: 1px solid #cbd5e1; padding: 10px; vertical-align: top; min-height: 80px; word-wrap: break-word; }
+                    .p-time-col { width: 120px; background-color: #f8fafc !important; font-weight: bold; text-align: center; vertical-align: middle !important; }
+                </style>
+                """
+
+                # --- 6. GÉNÉRATION DU CONTENU HTML DU TABLEAU ---
+                content_html = f"""
+                <div class="p-container">
+                    <div class="p-header">
+                        <div class="p-promo-name">PROMOTION : {p_sel}</div>
+                        <div class="p-stats">
+                            <span>📘 COURS : {n_p_co}</span>
+                            <span>📗 TD : {n_p_td}</span>
+                            <span>🔴 TP : {n_p_tp}</span>
+                        </div>
                     </div>
-                    """, unsafe_allow_html=True)
+                    <table class="p-table">
+                        <thead>
+                            <tr>
+                                <th style="width:120px;">HORAIRE</th>
+                                {" ".join([f"<th>{day}</th>" for day in grid_p.columns])}
+                            </tr>
+                        </thead>
+                        <tbody>
+                """
 
-            # --- 8. BOUTONS DE TÉLÉCHARGEMENT ---
-            st.markdown("---")
-            cp1, cp2, cp3 = st.columns(3)
+                # Construction des lignes du tableau
+                for time_label, row in grid_p.iterrows():
+                    content_html += f"<tr><td class='p-time-col'>{time_label}</td>"
+                    for day_label in grid_p.columns:
+                        content_html += f"<td>{row[day_label]}</td>"
+                    content_html += "</tr>"
 
-            # --- 8.1. Export Excel Promotion ---
-            import io
-            buf_p = io.BytesIO()
-            df_export = df_p.drop(columns=['h_norm', 'j_norm', 'Type_Tmp'], errors='ignore')
-            df_export.to_excel(buf_p, index=False)
+                content_html += "</tbody></table></div>"
+
+                # --- AFFICHAGE SYNTHÉTIQUE DES ENSEIGNEMENTS PAR ENSEIGNANT ---
             
-            cp1.download_button(
-                label=f"📥 Liste {p_sel} (Excel)",
-                data=buf_p.getvalue(),
-                file_name=f"EDT_{p_sel}_2027.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-                key=f"btn_xl_{p_sel}"
-            )
-
-            # --- 8.2. Export HTML Promotion ---
-            content_html_fixed = content_html.replace('\\n', '<br>').replace('\n', '<br>')
-            full_html_doc = f"<!DOCTYPE html><html lang='fr'><head><meta charset='UTF-8'><title>EDT {p_sel}</title>{style_css}</head><body>{content_html_fixed}</body></html>"
+                st.subheader(f"📚 Récapitulatif des enseignements : {p_sel}")
             
-            cp2.download_button(
-                label=f"🌐 Tableau {p_sel} (HTML)",
-                data=full_html_doc,
-                file_name=f"EDT_{p_sel}_2027.html",
-                mime="text/html",
-                use_container_width=True,
-                key=f"btn_html_{p_sel}"
-            )
+                # --- NOUVEAU : BILAN GLOBAL DE LA PROMOTION (SANS DOUBLONS) ---
+                # On retire les doublons basés sur le nom de l'enseignement et le code (type)
+                # pour ne compter chaque matiere qu'une seule fois pour toute la promo
+                df_unique_matieres = df_p.drop_duplicates(subset=['Enseignements', 'Code'])
+            
+                total_p_cours = len(df_unique_matieres[df_unique_matieres['Code'].str.contains('COURS', case=False, na=False)])
+                total_p_td = len(df_unique_matieres[df_unique_matieres['Code'].str.contains('TD', case=False, na=False)])
+                total_p_tp = len(df_unique_matieres[~df_unique_matieres['Code'].str.contains('COURS|TD', case=False, na=False)])
+                        # --- 8. BOUTONS DE TÉLÉCHARGEMENT ---
+                st.markdown("---")
+                cp1, cp2, cp3 = st.columns(3)
 
-            # --- 8.3. Export PDF Promotion (Haute Lisibilité) ---
-            try:
-                from fpdf import FPDF
-                import re
-
-                class EDT_PDF(FPDF):
-                    def header(self):
-                        self.set_font('Arial', 'B', 10)
-                        # Rappel du titre officiel
-                        self.cell(0, 8, "Plateforme de gestion des EDTs-Semestre 01__2026-2027-département d'Électrotechnique-Faculté de génie électrique-UDL-SBA", 0, 1, 'C')
-                        self.ln(2)
-                    def footer(self): pass
-
-                def clean_text_for_pdf(html_str):
-                    if not html_str: return ""
-                    t = str(html_str).replace('</div>', '\n').replace('<br>', '\n').replace('<br/>', '\n')
-                    t = t.replace('<b>','').replace('</b>','')
-                    t = re.sub(r'<[^>]+>', '', t)
-                    t = re.sub(r'[^\x00-\x7F]+', '', t) 
-                    lines = [l.strip() for l in t.split('\n') if l.strip()]
-                    return "\n".join(lines)
-
-                # Initialisation PDF Paysage
-                pdf = EDT_PDF(orientation="L", unit="mm", format="A4")
-                pdf.set_margins(left=7, top=7, right=7)
-                pdf.set_auto_page_break(auto=True, margin=10)
-                pdf.add_page()
-
-                # Titre de la promotion
-                pdf.set_font("Arial", "B", 12)
-                pdf.cell(0, 10, f"PROMOTION : {p_sel}", 0, 1, "C")
-                pdf.ln(2)
-
-                # Reconstruction de la grille pour le PDF
-                grid_pdf = df_p.groupby(['h_norm', 'j_norm']).apply(fmt_p).unstack('j_norm')
-                grid_pdf = grid_pdf.reindex(index=idx_h, columns=cols_j).fillna("")
-                grid_pdf = grid_pdf[grid_pdf.any(axis=1)] 
-                grid_pdf.index = [map_h.get(i, i) for i in grid_pdf.index]
-                grid_pdf.columns = [map_j.get(c, c) for c in grid_pdf.columns]
-
-                # Paramètres de style
-                col_h_w = 26
-                col_j_w = (pdf.w - col_h_w - 20) / len(grid_pdf.columns)
-                interline = 3.5
-                padding_v = 3
-
-                # En-tête du tableau
-                pdf.set_font("Arial", "B", 9)
-                pdf.set_fill_color(230, 230, 230)
-                pdf.cell(col_h_w, 10, "HORAIRE", 1, 0, "C", True)
-                for jour in grid_pdf.columns:
-                    pdf.cell(col_j_w, 10, jour, 1, 0, "C", True)
-                pdf.ln()
-
-                # Remplissage du tableau
-                for heure, row in grid_pdf.iterrows():
-                    # Calcul hauteur de ligne
-                    max_h_needed = 14
-                    row_texts = []
-                    for jour in grid_pdf.columns:
-                        txt_propre = clean_text_for_pdf(row[jour])
-                        row_texts.append(txt_propre)
-                        nb_l = txt_propre.count('\n') + 1
-                        h_calc = (nb_l * interline) + (padding_v * 2)
-                        if h_calc > max_h_needed: max_h_needed = h_calc
-
-                    # Cellule Heure
-                    pdf.set_font("Arial", "B", 7.5)
-                    pdf.set_fill_color(245, 245, 245)
-                    pdf.cell(col_h_w, max_h_needed, heure, 1, 0, "C", True)
-
-                    # Cellules Cours
-                    pdf.set_font("Arial", "", 6.5)
-                    for idx, jour in enumerate(grid_pdf.columns):
-                        content = row_texts[idx]
-                        raw_val = str(row[jour]).upper()
-                        
-                        if "COURS" in raw_val: pdf.set_fill_color(225, 238, 255)
-                        elif "TD" in raw_val: pdf.set_fill_color(232, 252, 235)
-                        elif "TP" in raw_val: pdf.set_fill_color(255, 235, 235)
-                        else: pdf.set_fill_color(255, 255, 255)
-
-                        cur_x, cur_y = pdf.get_x(), pdf.get_y()
-                        pdf.rect(cur_x, cur_y, col_j_w, max_h_needed, 'FD')
-                        
-                        text_block_h = (content.count('\n') + 1) * interline
-                        margin_top = (max_h_needed - text_block_h) / 2
-                        
-                        pdf.set_xy(cur_x, cur_y + margin_top)
-                        pdf.multi_cell(col_j_w, interline, content, 0, "C")
-                        pdf.set_xy(cur_x + col_j_w, cur_y)
-                    pdf.ln(max_h_needed)
-
-                pdf_bytes = pdf.output()
-
-                cp3.download_button(
-                    label=f"📄 Emploi du temps {p_sel} (PDF)",
-                    data=bytes(pdf_bytes),
-                    file_name=f"EDT_{p_sel}_2027.pdf",
-                    mime="application/pdf",
+                # --- 8.1. Export Excel Promotion ---
+                import io
+                buf_p = io.BytesIO()
+                df_export = df_p.drop(columns=['h_norm', 'j_norm', 'Type_Tmp'], errors='ignore')
+                df_export.to_excel(buf_p, index=False)
+            
+                cp1.download_button(
+                    label=f"📥 Liste {p_sel} (Excel)",
+                    data=buf_p.getvalue(),
+                    file_name=f"EDT_{p_sel}_2027.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     use_container_width=True,
-                    key=f"btn_pdf_{p_sel}"
+                    key=f"btn_xl_v8_{p_sel}" 
                 )
-            except Exception as e:
-                cp3.error(f"Erreur lors de la génération PDF : {e}")
-            # --- 8.2. EXPORT PACK HTML (CORRIGÉ & NETTOYÉ) ---
-            st.markdown("---") # <--- Vérifiez que cette ligne est alignée avec le "if" précédent
-            if st.button("📦 Générer le Pack de fichiers HTML (Version Finale)", use_container_width=True):
-                try:
-                    import io
-                    import zipfile
-                    import re
 
-                    zip_buffer = io.BytesIO()
-                    promos_disponibles = sorted(df["Promotion"].unique())
+                # --- 8.2. Export HTML Promotion ---
+                content_html_fixed = content_html.replace('\\n', '<br>').replace('\n', '<br>')
+                full_html_doc = f"<!DOCTYPE html><html lang='fr'><head><meta charset='UTF-8'><title>EDT {p_sel}</title>{style_css}</head><body>{content_html_fixed}</body></html>"
+            
+                cp2.download_button(
+                    label=f"🌐 Tableau {p_sel} (HTML)",
+                    data=full_html_doc,
+                    file_name=f"EDT_{p_sel}_2027.html",
+                    mime="text/html",
+                    use_container_width=True,
+                    key=f"btn_html_v8_{p_sel}"
+                )
 
-                    # Style CSS amélioré
-                    style_edt_html = """
-                    <style>
-                        body { font-family: 'Segoe UI', Arial, sans-serif; background-color: #f8fafc; padding: 15px; }
-                        .container { max-width: 1000px; margin: auto; background: white; padding: 15px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
-                        h2 { color: #1e293b; text-align: center; border-bottom: 2px solid #3b82f6; padding-bottom: 10px; }
-                        table { width: 100%; border-collapse: collapse; margin-top: 15px; table-layout: fixed; }
-                        th { background-color: #1e293b; color: white; padding: 10px; border: 1px solid #cbd5e1; }
-                        td { border: 1px solid #cbd5e1; padding: 10px; vertical-align: top; text-align: center; font-size: 10px; line-height: 1.5; }
-                    </style>
-                    """
-
-                    def clean_html_content(text):
-                        """Remplace les \n par des sauts de ligne réels et nettoie le texte"""
-                        if not text or text == "None": return ""
-                        # Transforme les sauts de ligne en balises HTML <br>
-                        return str(text).replace('\\n', '<br>').replace('\n', '<br>')
-
-                    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-                        for p_name in promos_disponibles:
-                            df_p = df[df["Promotion"] == p_name].copy()
-                            
-                            # Reconstruction de la grille
-                            grid_p = df_p.groupby(['h_norm', 'j_norm']).apply(fmt_p).unstack('j_norm')
-                            grid_p = grid_p.reindex(index=idx_h, columns=cols_j).fillna("")
-                            grid_p = grid_p[grid_p.any(axis=1)]
-                            
-                            # Nettoyage des cellules avant conversion
-                            grid_p = grid_p.map(clean_html_content)
-                            
-                            grid_p.index = [map_h.get(i, i) for i in grid_p.index]
-                            grid_p.columns = [map_j.get(c, c) for c in grid_p.columns]
-
-                            # Conversion HTML (escape=False pour garder les <br>)
-                            table_html = grid_p.to_html(escape=False, classes='edt-table')
-
-                            full_html = f"""
-                            <!DOCTYPE html>
-                            <html lang='fr'>
-                            <head>
-                                <meta charset='UTF-8'>
-                                <title>EDT {p_name}</title>
-                                {style_edt_html}
-                            </head>
-                            <body>
-                                <div class='container'>
-                                    <h2>PROMOTION : {p_name}</h2>
-                                    <p style='text-align:center; color:#64748b;'>Faculté de Génie Électrique - UDL-SBA</p>
-                                    {table_html}
-                                </div>
-                            </body>
-                            </html>
-                            """
-                            zip_file.writestr(f"EDT_{p_name}_2027.html", full_html)
-
-                    st.success(f"✅ Pack généré ({len(promos_disponibles)} fichiers)")
-                    st.download_button(
-                        label="⬇️ Télécharger le Pack ZIP",
-                        data=zip_buffer.getvalue(),
-                        file_name="Pack_EDT_HTML_S1.zip",
-                        mime="application/zip",
-                        use_container_width=True
-                    )
-                except Exception as e:
-                    st.error(f"Erreur technique : {e}")
-            # --- 8.3. GÉNÉRATION DU PACK PDF (ANTI-COLLISION & HAUTEUR ADAPTATIVE) ---
-            st.markdown("---")
-            if st.button("📁 Générer le Pack PDF (Haute Lisibilité - Pleine Page)", use_container_width=True):
+                # --- 8.3. Export PDF Promotion (Correction CoreFont) ---
                 try:
                     from fpdf import FPDF
                     import re
 
                     class EDT_PDF(FPDF):
-                        def header(self): pass
+                        def header(self):
+                            self.set_font('Arial', 'B', 10)
+                            title = "Plateforme de gestion des EDTs-Semestre 01__2026-2027-département d'Électrotechnique-Faculté de génie électrique-UDL-SBA"
+                            self.cell(0, 8, title.encode('latin-1', 'replace').decode('latin-1'), 0, 1, 'C')
+                            self.ln(2)
+
+                        def get_nb_lines(self, w, txt):
+                            """Calcule le nombre de lignes réelles après retour à la ligne automatique"""
+                            if not txt: return 1
+                            lines = 0
+                            for paragraph in txt.split('\n'):
+                                # get_string_width donne la largeur totale du texte sans retours
+                                width = self.get_string_width(paragraph)
+                                # On ajoute le nombre de lignes créées par le wrap automatique
+                                lines += max(1, int((width + (2 * self.c_margin)) / (w - (2 * self.c_margin))) + 1)
+                            return lines
+
+                    def clean_text_for_pdf(html_str):
+                        if not html_str: return ""
+                        t = str(html_str).replace('</div>', '\n').replace('<br>', '\n').replace('<br/>', '\n')
+                        t = t.replace('<b>','').replace('</b>','')
+                        t = t.replace('👤', '- ').replace('📘', '').replace('📗', '').replace('🔴', '').replace('📍', '').replace('Lieu:', '').replace('Lieu', '')
+                        t = re.sub(r'<[^>]+>', '', t)
+                        lines = [l.strip() for l in t.split('\n') if l.strip()]
+                        return "\n".join([line.encode('latin-1', 'replace').decode('latin-1') for line in lines])
+
+                    pdf = EDT_PDF(orientation="L", unit="mm", format="A4")
+                    pdf.set_margins(left=5, top=10, right=5)
+                    pdf.add_page()
+
+                    pdf.set_font("Arial", "B", 11)
+                    pdf.cell(0, 8, f"PROMOTION : {p_sel}".encode('latin-1', 'replace').decode('latin-1'), 0, 1, "C")
+                    pdf.ln(2)
+
+                    grid_pdf = df_p.groupby(['h_norm', 'j_norm']).apply(fmt_p).unstack('j_norm')
+                    grid_pdf = grid_pdf.reindex(index=idx_h, columns=cols_j).fillna("")
+                    grid_pdf = grid_pdf[grid_pdf.any(axis=1)] 
+                    grid_pdf.index = [map_h.get(i, i) for i in grid_pdf.index]
+                    grid_pdf.columns = [map_j.get(c, c) for c in grid_pdf.columns]
+
+                    # --- Dimensions ---
+                    col_h_w = 25
+                    col_j_w = (pdf.w - 35) / len(grid_pdf.columns)
+                    interline = 3.5
+                    padding_v = 2
+
+                    # En-tête
+                    pdf.set_font("Arial", "B", 8)
+                    pdf.set_fill_color(220, 220, 220)
+                    pdf.cell(col_h_w, 9, "HORAIRE", 1, 0, "C", True)
+                    for jour in grid_pdf.columns:
+                        pdf.cell(col_j_w, 9, jour.encode('latin-1', 'replace').decode('latin-1'), 1, 0, "C", True)
+                    pdf.ln()
+
+                    # Corps
+                    for heure, row in grid_pdf.iterrows():
+                        row_texts = []
+                        max_h = 10
+                    
+                        # Balayage pour hauteur
+                        pdf.set_font("Arial", "", 6)
+                        for jour in grid_pdf.columns:
+                            txt = clean_text_for_pdf(row[jour])
+                            row_texts.append(txt)
+                            nb_l = pdf.get_nb_lines(col_j_w, txt)
+                            h_calc = (nb_l * interline) + (padding_v * 2)
+                            if h_calc > max_h: max_h = h_calc
+
+                        # Rendu Heure
+                        pdf.set_font("Arial", "B", 7)
+                        pdf.set_fill_color(248, 248, 248)
+                        pdf.cell(col_h_w, max_h, str(heure), 1, 0, "C", True)
+
+                        # Rendu Cours
+                        pdf.set_font("Arial", "", 6)
+                        for idx, jour in enumerate(grid_pdf.columns):
+                            content = row_texts[idx]
+                            raw_c = str(row[jour]).upper()
+                        
+                            if "COURS" in raw_c: pdf.set_fill_color(225, 238, 255)
+                            elif "TD" in raw_c: pdf.set_fill_color(232, 252, 235)
+                            elif "TP" in raw_c: pdf.set_fill_color(255, 235, 235)
+                            else: pdf.set_fill_color(255, 255, 255)
+
+                            x, y = pdf.get_x(), pdf.get_y()
+                            pdf.rect(x, y, col_j_w, max_h, 'FD')
+                        
+                            nb_l = pdf.get_nb_lines(col_j_w, content)
+                            pdf.set_xy(x, y + (max_h - (nb_l * interline)) / 2)
+                            pdf.multi_cell(col_j_w, interline, content, 0, "C")
+                            pdf.set_xy(x + col_j_w, y)
+                        pdf.ln(max_h)
+
+                    pdf_bytes = pdf.output()
+                    cp3.download_button(
+                        label=f"📄 Emploi du temps {p_sel} (PDF)",
+                        data=bytes(pdf_bytes),
+                        file_name=f"EDT_{p_sel}_2027.pdf",
+                        mime="application/pdf",
+                        use_container_width=True,
+                        key=f"btn_pdf_v8_{p_sel}" 
+                    )
+                except Exception as e:
+                    cp3.error(f"Erreur technique PDF : {e}")
+                # Affichage du bandeau récapitulatif global
+                st.markdown(f"""
+                <div style='display: flex; justify-content: space-around; background-color: #f8fafc; padding: 15px; border-radius: 10px; border: 1px solid #e2e8f0; margin-bottom: 20px; text-align: center;'>
+                    <div>
+                        <div style='font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: bold;'>Total Cours</div>
+                        <div style='font-size: 22px; font-weight: bold; color: #1e40af;'>📘 {total_p_cours}</div>
+                    </div>
+                    <div style='border-left: 1px solid #e2e8f0; height: 40px;'></div>
+                    <div>
+                        <div style='font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: bold;'>Total TD</div>
+                        <div style='font-size: 22px; font-weight: bold; color: #166534;'>📗 {total_p_td}</div>
+                    </div>
+                    <div style='border-left: 1px solid #e2e8f0; height: 40px;'></div>
+                    <div>
+                        <div style='font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: bold;'>Total TP</div>
+                        <div style='font-size: 22px; font-weight: bold; color: #991b1b;'>🔴 {total_p_tp}</div>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+
+                # --- 1. Extraction et tri des enseignants uniques de la promotion ---
+                enseignants_promo = sorted(df_p["Enseignants"].unique())
+            
+                for ens in enseignants_promo:
+                    # Filtrer les matieres pour cet enseignant précis
+                    df_ens = df_p[df_p["Enseignants"] == ens].copy()
+                
+                    # 2. Organisation par type (Ordre : COURS > TD > TP) sans doublons pour l'affichage des badges
+                    matieres_brutes = df_ens.drop_duplicates(subset=['Enseignements', 'Code'])
+                
+                    cours_list = matieres_brutes[matieres_brutes['Code'].str.contains('COURS', case=False, na=False)]['Enseignements'].unique()
+                    td_list = matieres_brutes[matieres_brutes['Code'].str.contains('TD', case=False, na=False)]['Enseignements'].unique()
+                    tp_list = matieres_brutes[~matieres_brutes['Code'].str.contains('COURS|TD', case=False, na=False)]['Enseignements'].unique()
+                
+                    # 3. Calcul du nombre de séances par enseignant (avec groupes)
+                    n_cours = len(df_ens[df_ens['Code'].str.contains('COURS', case=False, na=False)])
+                    n_td = len(df_ens[df_ens['Code'].str.contains('TD', case=False, na=False)])
+                    n_tp = len(df_ens[~df_ens['Code'].str.contains('COURS|TD', case=False, na=False)])
+                
+                    # 4. Construction de l'affichage HTML pour l'enseignant (Couleurs claires)
+                    items_html = ""
+                    for c in cours_list:
+                        items_html += f"<span style='background-color:#dbeafe; color:#1e40af; padding:4px 10px; border-radius:15px; margin:3px; display:inline-block; font-size:12px; border:1px solid #bfdbfe;'>📘 {c}</span>"
+                    for t in td_list:
+                        items_html += f"<span style='background-color:#dcfce7; color:#166534; padding:4px 10px; border-radius:15px; margin:3px; display:inline-block; font-size:12px; border:1px solid #bbf7d0;'>📗 {t}</span>"
+                    for p in tp_list:
+                        items_html += f"<span style='background-color:#fee2e2; color:#991b1b; padding:4px 10px; border-radius:15px; margin:3px; display:inline-block; font-size:12px; border:1px solid #fecaca;'>🔴 {p}</span>"
+                
+                    # 5. Affichage final dans un conteneur stylisé
+                    if items_html: 
+                        st.markdown(f"""
+                        <div style='padding:15px; border:1px solid #e2e8f0; border-radius:10px; margin-bottom:15px; background-color:white; box-shadow: 0 2px 4px rgba(0,0,0,0.05);'>
+                            <div style='display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; border-bottom: 1px solid #f1f5f9; padding-bottom: 8px;'>
+                                <div style='font-weight:bold; color:#1e293b; font-size:16px;'>👤 M. {ens}</div>
+                                <div style='font-size:11px; color:#64748b; font-weight: 600;'>
+                                    <span style='margin-left:8px;'>📘 {n_cours} Séc.</span>
+                                    <span style='margin-left:8px;'>📗 {n_td} Groupes</span>
+                                    <span style='margin-left:8px;'>🔴 {n_tp} Groupes</span>
+                                </div>
+                            </div>
+                            <div>{items_html}</div>
+                        </div>
+                        """, unsafe_allow_html=True)
+
+                # --- 8. BOUTONS DE TÉLÉCHARGEMENT ---
+                st.markdown("---")
+                cp1, cp2, cp3 = st.columns(3)
+
+                # --- 8.1. Export Excel Promotion ---
+                import io
+                buf_p = io.BytesIO()
+                df_export = df_p.drop(columns=['h_norm', 'j_norm', 'Type_Tmp'], errors='ignore')
+                df_export.to_excel(buf_p, index=False)
+            
+                cp1.download_button(
+                    label=f"📥 Liste {p_sel} (Excel)",
+                    data=buf_p.getvalue(),
+                    file_name=f"EDT_{p_sel}_2027.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    key=f"btn_xl_{p_sel}"
+                )
+
+                # --- 8.2. Export HTML Promotion ---
+                content_html_fixed = content_html.replace('\\n', '<br>').replace('\n', '<br>')
+                full_html_doc = f"<!DOCTYPE html><html lang='fr'><head><meta charset='UTF-8'><title>EDT {p_sel}</title>{style_css}</head><body>{content_html_fixed}</body></html>"
+            
+                cp2.download_button(
+                    label=f"🌐 Tableau {p_sel} (HTML)",
+                    data=full_html_doc,
+                    file_name=f"EDT_{p_sel}_2027.html",
+                    mime="text/html",
+                    use_container_width=True,
+                    key=f"btn_html_{p_sel}"
+                )
+
+                # --- 8.3. Export PDF Promotion (Haute Lisibilité) ---
+                try:
+                    from fpdf import FPDF
+                    import re
+
+                    class EDT_PDF(FPDF):
+                        def header(self):
+                            self.set_font('Arial', 'B', 10)
+                            # Rappel du titre officiel
+                            self.cell(0, 8, "Plateforme de gestion des EDTs-Semestre 01__2026-2027-département d'Électrotechnique-Faculté de génie électrique-UDL-SBA", 0, 1, 'C')
+                            self.ln(2)
                         def footer(self): pass
 
                     def clean_text_for_pdf(html_str):
-                        """Nettoie le HTML en préservant la structure verticale pour la lisibilité"""
                         if not html_str: return ""
-                        # Conversion des balises structurelles en sauts de ligne
-                        t = html_str.replace('</div>', '\n').replace('<br>', '\n').replace('<br/>', '\n')
+                        t = str(html_str).replace('</div>', '\n').replace('<br>', '\n').replace('<br/>', '\n')
                         t = t.replace('<b>','').replace('</b>','')
-                        # Nettoyage HTML et suppression des caractères spéciaux/émojis
                         t = re.sub(r'<[^>]+>', '', t)
                         t = re.sub(r'[^\x00-\x7F]+', '', t) 
                         lines = [l.strip() for l in t.split('\n') if l.strip()]
                         return "\n".join(lines)
 
-                    # Initialisation en Paysage A4
+                    # Initialisation PDF Paysage
                     pdf = EDT_PDF(orientation="L", unit="mm", format="A4")
-                    # Marges minimales pour occuper toute la surface
                     pdf.set_margins(left=7, top=7, right=7)
                     pdf.set_auto_page_break(auto=True, margin=10)
-                    
-                    promotions_liste = sorted(df["Promotion"].unique())
-                    
-                    for p_name in promotions_liste:
-                        pdf.add_page()
-                        
-                        # Titre de la promotion centré et aéré
-                        pdf.set_font("Arial", "B", 12)
-                        pdf.set_text_color(0, 0, 0)
-                        pdf.cell(0, 10, f"PROMOTION : {p_name}", 0, 1, "C")
-                        pdf.ln(2)
-                        
-                        # Préparation des données de la promotion
-                        df_p = df[df["Promotion"] == p_name].copy()
-                        grid_p = df_p.groupby(['h_norm', 'j_norm']).apply(fmt_p).unstack('j_norm')
-                        grid_p = grid_p.reindex(index=idx_h, columns=cols_j).fillna("")
-                        grid_p = grid_p[grid_p.any(axis=1)] # Ne garde que les créneaux avec des cours
-                        
-                        grid_p.index = [map_h.get(i, i) for i in grid_p.index]
-                        grid_p.columns = [map_j.get(c, c) for c in grid_p.columns]
-                        
-                        # Dimensions des colonnes
-                        col_h_w = 26
-                        col_j_w = (pdf.w - col_h_w - 20) / len(grid_p.columns)
-                        
-                        # --- EN-TÊTE DU TABLEAU ---
-                        pdf.set_font("Arial", "B", 9)
-                        pdf.set_fill_color(230, 230, 230)
-                        pdf.cell(col_h_w, 10, "HORAIRE", 1, 0, "C", True)
-                        for jour in grid_p.columns:
-                            pdf.cell(col_j_w, 10, jour, 1, 0, "C", True)
-                        pdf.ln()
-                        
-                        # --- CORPS DU TABLEAU ---
-                        # Police réduite pour la lisibilité des zones denses
+                    pdf.add_page()
+
+                    # Titre de la promotion
+                    pdf.set_font("Arial", "B", 12)
+                    pdf.cell(0, 10, f"PROMOTION : {p_sel}", 0, 1, "C")
+                    pdf.ln(2)
+
+                    # Reconstruction de la grille pour le PDF
+                    grid_pdf = df_p.groupby(['h_norm', 'j_norm']).apply(fmt_p).unstack('j_norm')
+                    grid_pdf = grid_pdf.reindex(index=idx_h, columns=cols_j).fillna("")
+                    grid_pdf = grid_pdf[grid_pdf.any(axis=1)] 
+                    grid_pdf.index = [map_h.get(i, i) for i in grid_pdf.index]
+                    grid_pdf.columns = [map_j.get(c, c) for c in grid_pdf.columns]
+
+                    # Paramètres de style
+                    col_h_w = 26
+                    col_j_w = (pdf.w - col_h_w - 20) / len(grid_pdf.columns)
+                    interline = 3.5
+                    padding_v = 3
+
+                    # En-tête du tableau
+                    pdf.set_font("Arial", "B", 9)
+                    pdf.set_fill_color(230, 230, 230)
+                    pdf.cell(col_h_w, 10, "HORAIRE", 1, 0, "C", True)
+                    for jour in grid_pdf.columns:
+                        pdf.cell(col_j_w, 10, jour, 1, 0, "C", True)
+                    pdf.ln()
+
+                    # Remplissage du tableau
+                    for heure, row in grid_pdf.iterrows():
+                        # Calcul hauteur de ligne
+                        max_h_needed = 14
+                        row_texts = []
+                        for jour in grid_pdf.columns:
+                            txt_propre = clean_text_for_pdf(row[jour])
+                            row_texts.append(txt_propre)
+                            nb_l = txt_propre.count('\n') + 1
+                            h_calc = (nb_l * interline) + (padding_v * 2)
+                            if h_calc > max_h_needed: max_h_needed = h_calc
+
+                        # Cellule Heure
+                        pdf.set_font("Arial", "B", 7.5)
+                        pdf.set_fill_color(245, 245, 245)
+                        pdf.cell(col_h_w, max_h_needed, heure, 1, 0, "C", True)
+
+                        # Cellules Cours
                         pdf.set_font("Arial", "", 6.5)
-                        interline = 3.5 # Hauteur d'une ligne de texte
-                        padding_v = 3   # Marge interne (padding) pour ne pas toucher les lignes
+                        for idx, jour in enumerate(grid_pdf.columns):
+                            content = row_texts[idx]
+                            raw_val = str(row[jour]).upper()
                         
-                        for heure, row in grid_p.iterrows():
-                            # 1. Calculer la hauteur nécessaire pour la ligne (basé sur le jour le plus rempli)
-                            max_h_needed = 14 # Hauteur minimum
-                            row_texts = []
-                            
-                            for jour in grid_p.columns:
-                                txt_propre = clean_text_for_pdf(str(row[jour]))
-                                row_texts.append(txt_propre)
-                                
-                                # Calcul : (Nombre de lignes * hauteur de ligne) + padding haut et bas
-                                nb_l = txt_propre.count('\n') + 1
-                                h_calc = (nb_l * interline) + (padding_v * 2)
-                                if h_calc > max_h_needed:
-                                    max_h_needed = h_calc
-                            
-                            # 2. Rendu de la cellule Heure (Grise)
-                            pdf.set_font("Arial", "B", 7.5)
-                            pdf.set_fill_color(245, 245, 245)
-                            pdf.cell(col_h_w, max_h_needed, heure, 1, 0, "C", True)
-                            
-                            # 3. Rendu des cellules Jours (Colorées selon type)
-                            pdf.set_font("Arial", "", 6.5)
-                            for idx, jour in enumerate(grid_p.columns):
-                                content = row_texts[idx]
-                                raw_val = str(row[jour]).upper()
-                                
-                                # Attribution des couleurs
-                                if "COURS" in raw_val: pdf.set_fill_color(225, 238, 255)
-                                elif "TD" in raw_val: pdf.set_fill_color(232, 252, 235)
-                                elif "TP" in raw_val: pdf.set_fill_color(255, 235, 235)
-                                else: pdf.set_fill_color(255, 255, 255)
-                                
-                                cur_x, cur_y = pdf.get_x(), pdf.get_y()
-                                # Dessin de la bordure et du fond
-                                pdf.rect(cur_x, cur_y, col_j_w, max_h_needed, 'FD')
-                                
-                                # Calcul du centrage vertical pour le padding
-                                nb_l_c = content.count('\n') + 1
-                                text_block_h = nb_l_c * interline
-                                margin_top = (max_h_needed - text_block_h) / 2
-                                
-                                pdf.set_xy(cur_x, cur_y + margin_top)
-                                
-                                # Écriture du texte multi-ligne
-                                pdf.multi_cell(col_j_w, interline, content, 0, "C")
-                                pdf.set_xy(cur_x + col_j_w, cur_y)
-                            
-                            pdf.ln(max_h_needed)
+                            if "COURS" in raw_val: pdf.set_fill_color(225, 238, 255)
+                            elif "TD" in raw_val: pdf.set_fill_color(232, 252, 235)
+                            elif "TP" in raw_val: pdf.set_fill_color(255, 235, 235)
+                            else: pdf.set_fill_color(255, 255, 255)
 
-                    # --- EXPORT ---
-                    # Export PDF (existant)
-                    pdf_final = pdf.output()
-                    st.success(f"✅ Pack PDF généré avec succès ({len(promotions_liste)} pages).")
-                    
-                    st.download_button(
-                        label="⬇️ Télécharger le Pack PDF (Version Corrigée)",
-                        data=bytes(pdf_final),
-                        file_name="Pack_EDT_S1_2027_Lisible.pdf",
+                            cur_x, cur_y = pdf.get_x(), pdf.get_y()
+                            pdf.rect(cur_x, cur_y, col_j_w, max_h_needed, 'FD')
+                        
+                            text_block_h = (content.count('\n') + 1) * interline
+                            margin_top = (max_h_needed - text_block_h) / 2
+                        
+                            pdf.set_xy(cur_x, cur_y + margin_top)
+                            pdf.multi_cell(col_j_w, interline, content, 0, "C")
+                            pdf.set_xy(cur_x + col_j_w, cur_y)
+                        pdf.ln(max_h_needed)
+
+                    pdf_bytes = pdf.output()
+
+                    cp3.download_button(
+                        label=f"📄 Emploi du temps {p_sel} (PDF)",
+                        data=bytes(pdf_bytes),
+                        file_name=f"EDT_{p_sel}_2027.pdf",
                         mime="application/pdf",
-                        use_container_width=True
+                        use_container_width=True,
+                        key=f"btn_pdf_{p_sel}"
                     )
-
-                    # --- AJOUT EXPORT EXCEL ---
-                    import pandas as pd
-                    import io
-
-                    # Conversion des données en Excel (Utilise le DataFrame source de votre tableau)
-                    buffer = io.BytesIO()
-                    with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
-                        # On suppose que 'df' est votre DataFrame contenant les colonnes :
-                        # Enseignements, Code, Enseignants, Horaire, Jours, Lieu, Promotion
-                        df.to_excel(writer, index=False, sheet_name='EDT_S1_2027')
-                    
-                    excel_data = buffer.getvalue()
-
-                    st.download_button(
-                        label="⬇️ Télécharger le Pack Excel (Format .xlsx)",
-                        data=excel_data,
-                        file_name="Pack_EDT_S1_2027.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        use_container_width=True
-                    )
-
                 except Exception as e:
-                    st.error(f"Une erreur est survenue lors de la génération : {e}")
+                    cp3.error(f"Erreur lors de la génération PDF : {e}")
+                # --- 8.2. EXPORT PACK HTML (CORRIGÉ & NETTOYÉ) ---
+                st.markdown("---") # <--- Vérifiez que cette ligne est alignée avec le "if" précédent
+                if st.button("📦 Générer le Pack de fichiers HTML (Version Finale)", use_container_width=True):
+                    try:
+                        import io
+                        import zipfile
+                        import re
+
+                        zip_buffer = io.BytesIO()
+                        promos_disponibles = sorted(df["Promotion"].unique())
+
+                        # Style CSS amélioré
+                        style_edt_html = """
+                        <style>
+                            body { font-family: 'Segoe UI', Arial, sans-serif; background-color: #f8fafc; padding: 15px; }
+                            .container { max-width: 1000px; margin: auto; background: white; padding: 15px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
+                            h2 { color: #1e293b; text-align: center; border-bottom: 2px solid #3b82f6; padding-bottom: 10px; }
+                            table { width: 100%; border-collapse: collapse; margin-top: 15px; table-layout: fixed; }
+                            th { background-color: #1e293b; color: white; padding: 10px; border: 1px solid #cbd5e1; }
+                            td { border: 1px solid #cbd5e1; padding: 10px; vertical-align: top; text-align: center; font-size: 10px; line-height: 1.5; }
+                        </style>
+                        """
+
+                        def clean_html_content(text):
+                            """Remplace les \n par des sauts de ligne réels et nettoie le texte"""
+                            if not text or text == "None": return ""
+                            # Transforme les sauts de ligne en balises HTML <br>
+                            return str(text).replace('\\n', '<br>').replace('\n', '<br>')
+
+                        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
+                            for p_name in promos_disponibles:
+                                df_p = df[df["Promotion"] == p_name].copy()
+                            
+                                # Reconstruction de la grille
+                                grid_p = df_p.groupby(['h_norm', 'j_norm']).apply(fmt_p).unstack('j_norm')
+                                grid_p = grid_p.reindex(index=idx_h, columns=cols_j).fillna("")
+                                grid_p = grid_p[grid_p.any(axis=1)]
+                            
+                                # Nettoyage des cellules avant conversion
+                                grid_p = grid_p.map(clean_html_content)
+                            
+                                grid_p.index = [map_h.get(i, i) for i in grid_p.index]
+                                grid_p.columns = [map_j.get(c, c) for c in grid_p.columns]
+
+                                # Conversion HTML (escape=False pour garder les <br>)
+                                table_html = grid_p.to_html(escape=False, classes='edt-table')
+
+                                full_html = f"""
+                                <!DOCTYPE html>
+                                <html lang='fr'>
+                                <head>
+                                    <meta charset='UTF-8'>
+                                    <title>EDT {p_name}</title>
+                                    {style_edt_html}
+                                </head>
+                                <body>
+                                    <div class='container'>
+                                        <h2>PROMOTION : {p_name}</h2>
+                                        <p style='text-align:center; color:#64748b;'>Faculté de Génie Électrique - UDL-SBA</p>
+                                        {table_html}
+                                    </div>
+                                </body>
+                                </html>
+                                """
+                                zip_file.writestr(f"EDT_{p_name}_2027.html", full_html)
+
+                        st.success(f"✅ Pack généré ({len(promos_disponibles)} fichiers)")
+                        st.download_button(
+                            label="⬇️ Télécharger le Pack ZIP",
+                            data=zip_buffer.getvalue(),
+                            file_name="Pack_EDT_HTML_S1.zip",
+                            mime="application/zip",
+                            use_container_width=True
+                        )
+                    except Exception as e:
+                        st.error(f"Erreur technique : {e}")
+                # --- 8.3. GÉNÉRATION DU PACK PDF (ANTI-COLLISION & HAUTEUR ADAPTATIVE) ---
+                st.markdown("---")
+                if st.button("📁 Générer le Pack PDF (Haute Lisibilité - Pleine Page)", use_container_width=True):
+                    try:
+                        from fpdf import FPDF
+                        import re
+
+                        class EDT_PDF(FPDF):
+                            def header(self): pass
+                            def footer(self): pass
+
+                        def clean_text_for_pdf(html_str):
+                            """Nettoie le HTML en préservant la structure verticale pour la lisibilité"""
+                            if not html_str: return ""
+                            # Conversion des balises structurelles en sauts de ligne
+                            t = html_str.replace('</div>', '\n').replace('<br>', '\n').replace('<br/>', '\n')
+                            t = t.replace('<b>','').replace('</b>','')
+                            # Nettoyage HTML et suppression des caractères spéciaux/émojis
+                            t = re.sub(r'<[^>]+>', '', t)
+                            t = re.sub(r'[^\x00-\x7F]+', '', t) 
+                            lines = [l.strip() for l in t.split('\n') if l.strip()]
+                            return "\n".join(lines)
+
+                        # Initialisation en Paysage A4
+                        pdf = EDT_PDF(orientation="L", unit="mm", format="A4")
+                        # Marges minimales pour occuper toute la surface
+                        pdf.set_margins(left=7, top=7, right=7)
+                        pdf.set_auto_page_break(auto=True, margin=10)
+                    
+                        promotions_liste = sorted(df["Promotion"].unique())
+                    
+                        for p_name in promotions_liste:
+                            pdf.add_page()
+                        
+                            # Titre de la promotion centré et aéré
+                            pdf.set_font("Arial", "B", 12)
+                            pdf.set_text_color(0, 0, 0)
+                            pdf.cell(0, 10, f"PROMOTION : {p_name}", 0, 1, "C")
+                            pdf.ln(2)
+                        
+                            # Préparation des données de la promotion
+                            df_p = df[df["Promotion"] == p_name].copy()
+                            grid_p = df_p.groupby(['h_norm', 'j_norm']).apply(fmt_p).unstack('j_norm')
+                            grid_p = grid_p.reindex(index=idx_h, columns=cols_j).fillna("")
+                            grid_p = grid_p[grid_p.any(axis=1)] # Ne garde que les créneaux avec des cours
+                        
+                            grid_p.index = [map_h.get(i, i) for i in grid_p.index]
+                            grid_p.columns = [map_j.get(c, c) for c in grid_p.columns]
+                        
+                            # Dimensions des colonnes
+                            col_h_w = 26
+                            col_j_w = (pdf.w - col_h_w - 20) / len(grid_p.columns)
+                        
+                            # --- EN-TÊTE DU TABLEAU ---
+                            pdf.set_font("Arial", "B", 9)
+                            pdf.set_fill_color(230, 230, 230)
+                            pdf.cell(col_h_w, 10, "HORAIRE", 1, 0, "C", True)
+                            for jour in grid_p.columns:
+                                pdf.cell(col_j_w, 10, jour, 1, 0, "C", True)
+                            pdf.ln()
+                        
+                            # --- CORPS DU TABLEAU ---
+                            # Police réduite pour la lisibilité des zones denses
+                            pdf.set_font("Arial", "", 6.5)
+                            interline = 3.5 # Hauteur d'une ligne de texte
+                            padding_v = 3   # Marge interne (padding) pour ne pas toucher les lignes
+                        
+                            for heure, row in grid_p.iterrows():
+                                # 1. Calculer la hauteur nécessaire pour la ligne (basé sur le jour le plus rempli)
+                                max_h_needed = 14 # Hauteur minimum
+                                row_texts = []
+                            
+                                for jour in grid_p.columns:
+                                    txt_propre = clean_text_for_pdf(str(row[jour]))
+                                    row_texts.append(txt_propre)
+                                
+                                    # Calcul : (Nombre de lignes * hauteur de ligne) + padding haut et bas
+                                    nb_l = txt_propre.count('\n') + 1
+                                    h_calc = (nb_l * interline) + (padding_v * 2)
+                                    if h_calc > max_h_needed:
+                                        max_h_needed = h_calc
+                            
+                                # 2. Rendu de la cellule Heure (Grise)
+                                pdf.set_font("Arial", "B", 7.5)
+                                pdf.set_fill_color(245, 245, 245)
+                                pdf.cell(col_h_w, max_h_needed, heure, 1, 0, "C", True)
+                            
+                                # 3. Rendu des cellules Jours (Colorées selon type)
+                                pdf.set_font("Arial", "", 6.5)
+                                for idx, jour in enumerate(grid_p.columns):
+                                    content = row_texts[idx]
+                                    raw_val = str(row[jour]).upper()
+                                
+                                    # Attribution des couleurs
+                                    if "COURS" in raw_val: pdf.set_fill_color(225, 238, 255)
+                                    elif "TD" in raw_val: pdf.set_fill_color(232, 252, 235)
+                                    elif "TP" in raw_val: pdf.set_fill_color(255, 235, 235)
+                                    else: pdf.set_fill_color(255, 255, 255)
+                                
+                                    cur_x, cur_y = pdf.get_x(), pdf.get_y()
+                                    # Dessin de la bordure et du fond
+                                    pdf.rect(cur_x, cur_y, col_j_w, max_h_needed, 'FD')
+                                
+                                    # Calcul du centrage vertical pour le padding
+                                    nb_l_c = content.count('\n') + 1
+                                    text_block_h = nb_l_c * interline
+                                    margin_top = (max_h_needed - text_block_h) / 2
+                                
+                                    pdf.set_xy(cur_x, cur_y + margin_top)
+                                
+                                    # Écriture du texte multi-ligne
+                                    pdf.multi_cell(col_j_w, interline, content, 0, "C")
+                                    pdf.set_xy(cur_x + col_j_w, cur_y)
+                            
+                                pdf.ln(max_h_needed)
+
+                        # --- EXPORT ---
+                        # Export PDF (existant)
+                        pdf_final = pdf.output()
+                        st.success(f"✅ Pack PDF généré avec succès ({len(promotions_liste)} pages).")
+                    
+                        st.download_button(
+                            label="⬇️ Télécharger le Pack PDF (Version Corrigée)",
+                            data=bytes(pdf_final),
+                            file_name="Pack_EDT_S1_2027_Lisible.pdf",
+                            mime="application/pdf",
+                            use_container_width=True
+                        )
+
+                        # --- AJOUT EXPORT EXCEL ---
+                        import pandas as pd
+                        import io
+
+                        # Conversion des données en Excel (Utilise le DataFrame source de votre tableau)
+                        buffer = io.BytesIO()
+                        with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
+                            # On suppose que 'df' est votre DataFrame contenant les colonnes :
+                            # Enseignements, Code, Enseignants, Horaire, Jours, Lieu, Promotion
+                            df.to_excel(writer, index=False, sheet_name='EDT_S1_2027')
+                    
+                        excel_data = buffer.getvalue()
+
+                        st.download_button(
+                            label="⬇️ Télécharger le Pack Excel (Format .xlsx)",
+                            data=excel_data,
+                            file_name="Pack_EDT_S1_2027.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            use_container_width=True
+                        )
+
+                    except Exception as e:
+                        st.error(f"Une erreur est survenue lors de la génération : {e}")
+
+            # --- Téléchargement groupé par département : PDF / Excel / HTML ZIP ---
+            st.markdown("---")
+            st.subheader("📦 Téléchargement des EDT par département")
+            _promos_export = st.multiselect(
+                "Choisir une ou plusieurs promotions à exporter :",
+                options=_promotions_disponibles,
+                default=([p_sel] if p_sel else []),
+                key="edt_promotions_export_multi_v1",
+                help="La liste est limitée au département sélectionné ci-dessus."
+            )
+            if _promos_export:
+                import io as _io_promo
+                import zipfile as _zip_promo
+                import re as _re_promo
+                import html as _html_promo
+
+                _safe_dept = _re_promo.sub(r"[^A-Za-z0-9_-]+", "_", str(_departement_sel)).strip("_") or "Tous_departements"
+                _safe_promos = [_re_promo.sub(r"[^A-Za-z0-9_-]+", "_", str(x)).strip("_") or "Promotion" for x in _promos_export]
+
+                # Classeur Excel : une feuille officielle PPER.03 par promotion.
+                _excel_multi = _io_promo.BytesIO()
+                with pd.ExcelWriter(_excel_multi, engine="xlsxwriter") as _writer_multi:
+                    for _promo in _promos_export:
+                        _df_export_promo = df_dept[df_dept["Promotion"].fillna("").astype(str).str.strip() == str(_promo).strip()].copy()
+                        _grille_promo = _edt_grille_jours_lignes(_df_export_promo, jours_list if "jours_list" in globals() else None)
+                        _sheet = _re_promo.sub(r"[\[\]:*?/\\]", "_", str(_promo))[:31] or "Promotion"
+                        _grille_promo.to_excel(_writer_multi, sheet_name=_sheet, index=False, startrow=8)
+                        _ws = _writer_multi.sheets[_sheet]
+                        _wb = _writer_multi.book
+                        _infos_promo = _edt_donnees_entete_document(_df_export_promo, _promo)
+                        _cadre_promo = _edt_creer_image_cadre_pper03(_infos_promo)
+                        for _r in range(4):
+                            _ws.set_row(_r, 19)
+                        _ws.insert_image("A1", "cadre_PPER03.png", {"image_data": _cadre_promo, "x_scale": 1.0, "y_scale": 1.0, "object_position": 1})
+                        _fmt_titre_p = _wb.add_format({"bold": True, "font_name": "Arial", "font_size": 11, "font_color": "#1E3A8A", "align": "center", "valign": "vcenter"})
+                        _fmt_head_p = _wb.add_format({"bold": True, "font_name": "Arial", "font_size": 9, "font_color": "#FFFFFF", "bg_color": "#203F8A", "border": 1, "align": "center", "valign": "vcenter", "text_wrap": True})
+                        _fmt_cell_p = _wb.add_format({"font_name": "Arial", "font_size": 8, "border": 1, "text_wrap": True, "valign": "vcenter"})
+                        _nb_cols_p = max(1, len(_grille_promo.columns))
+                        _ws.merge_range(4, 0, 4, _nb_cols_p - 1, f"EMPLOI DU TEMPS PAR PROMOTION - {_promo}", _fmt_titre_p)
+                        _ws.merge_range(5, 0, 5, _nb_cols_p - 1, f"{_infos_promo['semestre']} - département de {_infos_promo['departement']} - FGE/UDL-SBA", _fmt_titre_p)
+                        for _ci, _col in enumerate(_grille_promo.columns):
+                            _ws.write(8, _ci, str(_col), _fmt_head_p)
+                            _ws.set_column(_ci, _ci, 24 if _ci else 18)
+                        for _ri, (_, _ligne) in enumerate(_grille_promo.iterrows(), start=9):
+                            for _ci, _col in enumerate(_grille_promo.columns):
+                                _ws.write(_ri, _ci, str(_ligne.get(_col, "") or ""), _fmt_head_p if _ci == 0 else _fmt_cell_p)
+                            _ws.set_row(_ri, 55)
+                        _ws.set_landscape(); _ws.fit_to_pages(1, 1); _ws.center_horizontally()
+
+                st.download_button(
+                    "📊 Télécharger Excel — promotions sélectionnées",
+                    data=_excel_multi.getvalue(),
+                    file_name=f"EDT_{_safe_dept}_promotions.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    key="edt_export_multi_excel_promo_v1"
+                )
+
+                # Archive HTML autonome avec index cliquable et PDF PPER.03 par promotion.
+                _zip_multi = _io_promo.BytesIO()
+                with _zip_promo.ZipFile(_zip_multi, "w", compression=_zip_promo.ZIP_DEFLATED) as _archive_multi:
+                    _index_rows = []
+                    for _num, _promo in enumerate(_promos_export, start=1):
+                        _df_export_promo = df_dept[df_dept["Promotion"].fillna("").astype(str).str.strip() == str(_promo).strip()].copy()
+                        _titre_promo = f"EMPLOI DU TEMPS PAR PROMOTION - {_promo}"
+                        _nom_safe = _safe_promos[_num - 1]
+                        _pdf_promo = _edt_generer_pdf_grille(_df_export_promo, _promo, jours_ordre=jours_list if "jours_list" in globals() else None, titre_document=_titre_promo)
+                        _html_promo_doc = _edt_generer_html_grille(_df_export_promo, _promo, jours_ordre=jours_list if "jours_list" in globals() else None, titre_document=_titre_promo)
+                        _xlsx_single = _edt_generer_excel_grille(
+                            _df_export_promo,
+                            _promo,
+                            jours_ordre=jours_list if "jours_list" in globals() else None,
+                            titre_document=_titre_promo
+                        )
+                        _pdf_path = f"PDF/EDT_{_nom_safe}.pdf"
+                        _html_path = f"HTML/EDT_{_nom_safe}.html"
+                        _xlsx_path = f"Excel/EDT_{_nom_safe}.xlsx"
+                        _archive_multi.writestr(_pdf_path, _pdf_promo)
+                        _archive_multi.writestr(_html_path, _html_promo_doc)
+                        _archive_multi.writestr(_xlsx_path, _xlsx_single)
+                        _index_rows.append((str(_promo), _pdf_path, _xlsx_path, _html_path))
+                    _liens_index = "".join(
+                        f"<tr><td>{_html_promo.escape(n)}</td><td><a href='{p}'>PDF</a></td><td><a href='{x}'>Excel</a></td><td><a href='{h}'>HTML</a></td></tr>"
+                        for n, p, x, h in _index_rows
+                    )
+                    _index_html = "<!doctype html><html lang='fr'><meta charset='utf-8'><title>Index EDT promotions</title><style>body{font-family:Arial;margin:30px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:10px}th{background:#203f8a;color:white}a{margin:0 8px}</style><h1>Emplois du temps par promotion</h1><p>Département : " + _html_promo.escape(str(_departement_sel)) + "</p><table><tr><th>Promotion</th><th>PDF</th><th>Excel</th><th>HTML</th></tr>" + _liens_index + "</table></html>"
+                    _archive_multi.writestr("index.html", _index_html)
+
+                st.download_button(
+                    "📦 Télécharger PDF + Excel + HTML (ZIP avec index)",
+                    data=_zip_multi.getvalue(),
+                    file_name=f"EDT_{_safe_dept}_promotions.zip",
+                    mime="application/zip",
+                    use_container_width=True,
+                    key="edt_export_multi_zip_promo_v1"
+                )
+            else:
+                st.info("Sélectionnez au moins une promotion pour activer les téléchargements groupés.")
 
         elif is_admin and mode_view == "🏢 Planning Salles":
             s_sel = st.selectbox("Choisir Salle / Amphi :", sorted(df["Lieu"].unique()))
