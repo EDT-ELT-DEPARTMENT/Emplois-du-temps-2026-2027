@@ -34146,56 +34146,107 @@ if df is not None:
                 else:
                     st.warning("La colonne « Département » est absente des données EDT : export par département indisponible.")
 
-                # Correspondance FLEXIBLE : les creneaux horaires et
-                # les jours utilises pour l'analyse de disponibilite
-                # sont reconstruits a partir des EDT deja generes
-                # (colonnes «Horaire» et «Jours» du fichier source
-                # Data, toutes promotions confondues), et non plus
-                # d'une liste figee en dur.
-                horaires_list_lx = _lieux_horaires_dynamiques(df, horaires_list)
-                jours_list_lx = _lieux_jours_dynamiques(df, jours_list)
-                occupes_lx, libres_lx, tous_lieux_lx = _lieux_libres(
-                    df, horaires_list_lx, jours_list_lx)
-                if not tous_lieux_lx:
-                    st.warning("⚠️ Aucun lieu exploitable dans les données EDT.")
-                else:
-                    # ============================================================
-                    # NOUVEL OUTIL : RECHERCHE DES LIEUX LIBRES PAR TYPE,
-                    # JOUR ET CRÉNEAU. Les laboratoires TP sont identifiés
-                    # uniquement à partir des lignes dont Enseignements
-                    # commence réellement par « TP- ».
-                    # ============================================================
-                    st.markdown("### 🔎 Rechercher les lieux disponibles")
-                    st.caption(
-                        "Sélectionnez le type de lieu, le jour et l'horaire. "
-                        "La liste affiche uniquement les lieux libres sur ce créneau. "
-                        "Les laboratoires TP sont repérés à partir des enseignements TP-."
-                    )
+                # ============================================================
+                # RECHERCHE DES LIEUX DISPONIBLES PAR DÉPARTEMENT
+                # Le département est appliqué AVANT le calcul des créneaux,
+                # des lieux occupés/libres et de la classification TP.
+                # ============================================================
+                st.markdown("### 🔎 Rechercher les lieux disponibles")
+                st.caption(
+                    "Sélectionnez le département, le type de lieu, le jour et l'horaire. "
+                    "La liste affiche uniquement les lieux libres sur ce créneau et "
+                    "rattachés au département choisi. Les laboratoires TP sont repérés "
+                    "à partir des enseignements commençant par TP-."
+                )
 
+                if "Département" in df.columns:
+                    _departements_recherche_lx = sorted(
+                        {
+                            str(v).strip()
+                            for v in df["Département"].dropna().tolist()
+                            if str(v).strip()
+                            and str(v).strip().casefold() not in {"nan", "none", "<na>"}
+                        },
+                        key=str.casefold
+                    )
+                else:
+                    _departements_recherche_lx = []
+
+                if _departements_recherche_lx:
+                    _options_departement_recherche_lx = (
+                        ["Tous les départements"] + _departements_recherche_lx
+                    )
+                    _departement_recherche_lx = st.selectbox(
+                        "🏢 Rechercher dans le département :",
+                        _options_departement_recherche_lx,
+                        key="lx_recherche_departement_disponibilite_v1"
+                    )
+                    if _departement_recherche_lx == "Tous les départements":
+                        df_recherche_lx = df.copy()
+                    else:
+                        df_recherche_lx = df[
+                            df["Département"].fillna("").astype(str).str.strip().str.casefold()
+                            == str(_departement_recherche_lx).strip().casefold()
+                        ].copy()
+                else:
+                    df_recherche_lx = df.copy()
+                    _departement_recherche_lx = "Tous les départements"
+                    if "Département" not in df.columns:
+                        st.warning(
+                            "La colonne « Département » est absente des données EDT. "
+                            "La recherche est donc effectuée sur l'ensemble des données."
+                        )
+                    else:
+                        st.warning(
+                            "Aucun département renseigné : la recherche est effectuée "
+                            "sur l'ensemble des données."
+                        )
+
+                # Recalcul strictement limité au département sélectionné.
+                horaires_list_lx = _lieux_horaires_dynamiques(df_recherche_lx, horaires_list)
+                jours_list_lx = _lieux_jours_dynamiques(df_recherche_lx, jours_list)
+                occupes_lx, libres_lx, tous_lieux_lx = _lieux_libres(
+                    df_recherche_lx, horaires_list_lx, jours_list_lx
+                )
+
+                if not tous_lieux_lx:
+                    st.warning(
+                        "⚠️ Aucun lieu exploitable dans les données du département sélectionné."
+                    )
+                elif not jours_list_lx or not horaires_list_lx:
+                    st.warning(
+                        "⚠️ Aucun jour ou horaire exploitable pour ce département."
+                    )
+                else:
                     def _type_lieu_dispo(nom_lieu):
                         nom = str(nom_lieu).strip().upper()
                         if any(m in nom for m in ("AMPHI", "AMPHITHEATRE", "AMPHITHÉÂTRE")):
                             return "Amphi"
                         return "Salle"
 
+                    # Les TP sont détectés uniquement dans les lignes du
+                    # département choisi, avec le préfixe réel « TP- ».
                     lieux_tp_source = set()
-                    if "Enseignements" in df.columns and "Lieu" in df.columns:
-                        masque_tp = df["Enseignements"].fillna("").astype(str).str.strip().str.match(
+                    if "Enseignements" in df_recherche_lx.columns and "Lieu" in df_recherche_lx.columns:
+                        masque_tp = df_recherche_lx["Enseignements"].fillna("").astype(str).str.strip().str.match(
                             r"^TP\s*-", case=False, na=False
                         )
-                        for valeur_lieu_tp in df.loc[masque_tp, "Lieu"].dropna().tolist():
+                        for valeur_lieu_tp in df_recherche_lx.loc[masque_tp, "Lieu"].dropna().tolist():
                             lieux_tp_source.update(_lieux_eclater(valeur_lieu_tp))
 
-                    # Les lieux identifiés dans des séances TP sont classés
-                    # comme laboratoires TP, même si leur nom ne contient
-                    # pas explicitement le mot « labo ».
+                    # Les lieux utilisés pour les TP dans ce département
+                    # sont classés comme laboratoires TP, même sans « labo » dans leur nom.
                     lieux_par_type_lx = {
-                        "Salles": sorted(l for l in tous_lieux_lx
-                                         if _type_lieu_dispo(l) == "Salle" and l not in lieux_tp_source),
-                        "Amphi": sorted(l for l in tous_lieux_lx
-                                        if _type_lieu_dispo(l) == "Amphi"),
-                        "Labo de TP": sorted(l for l in tous_lieux_lx
-                                             if l in lieux_tp_source),
+                        "Salles": sorted(
+                            l for l in tous_lieux_lx
+                            if _type_lieu_dispo(l) == "Salle" and l not in lieux_tp_source
+                        ),
+                        "Amphi": sorted(
+                            l for l in tous_lieux_lx if _type_lieu_dispo(l) == "Amphi"
+                        ),
+                        "Labo de TP": sorted(
+                            l for l in tous_lieux_lx if l in lieux_tp_source
+                        ),
                     }
 
                     f_type_lx, f_jour_lx, f_horaire_lx = st.columns([1.2, 1, 1.3])
@@ -34233,7 +34284,8 @@ if df is not None:
                         st.success(
                             f"{len(lieux_disponibles_type_lx)} lieu(x) disponible(s) "
                             f"pour **{type_sel_lx}**, le **{jour_sel_dispo_lx}**, "
-                            f"à **{horaire_sel_dispo_lx}**."
+                            f"à **{horaire_sel_dispo_lx}**, département : "
+                            f"**{_departement_recherche_lx}**."
                         )
                         st.dataframe(
                             pd.DataFrame({"Lieu disponible": lieux_disponibles_type_lx}),
@@ -34311,7 +34363,7 @@ if df is not None:
                                     try:
                                         _pdf_sel_lx = _lieux_pdf_departement_salle_bytes(
                                             jours_list_lx, horaires_list_lx, occupes_lx,
-                                            _lieu_sel_lx, "Tous départements", _date_sel_lx
+                                            _lieu_sel_lx, _departement_recherche_lx, _date_sel_lx
                                         )
                                         _base_sel_lx = "".join(
                                             c if c.isalnum() or c in "-_" else "_"
