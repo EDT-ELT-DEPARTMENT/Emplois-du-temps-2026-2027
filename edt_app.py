@@ -3292,6 +3292,87 @@ def _lieux_libres_excel_bytes(jours, horaires, cellules, detail, synthese,
     return buf.getvalue()
 
 
+def _lieux_pdf_departement_salle_bytes(jours, horaires, occupes, salle,
+                                      departement, date_edition=None):
+    """Produit un PDF A4 paysage, grille de disponibilité d'une salle,
+    avec en-tête institutionnel inspiré du modèle PPER.03."""
+    import io as _io
+    from pathlib import Path as _Path
+    from reportlab.lib import colors as _colors
+    from reportlab.lib.pagesizes import landscape as _landscape, A4 as _A4
+    from reportlab.lib.units import mm as _mm
+    from reportlab.lib.styles import getSampleStyleSheet as _get_styles, ParagraphStyle as _ParagraphStyle
+    from reportlab.platypus import SimpleDocTemplate as _Doc, Table as _Table, TableStyle as _TableStyle, Paragraph as _Paragraph, Spacer as _Spacer, Image as _Image
+
+    buf = _io.BytesIO()
+    page = _landscape(_A4)
+    doc = _Doc(buf, pagesize=page, leftMargin=9*_mm, rightMargin=9*_mm,
+               topMargin=8*_mm, bottomMargin=8*_mm)
+    styles = _get_styles()
+    normal = _ParagraphStyle('LxIsoNormal', parent=styles['Normal'], fontName='Helvetica',
+                             fontSize=7.5, leading=9, alignment=1)
+    titre_style = _ParagraphStyle('LxIsoTitre', parent=styles['Heading2'], fontName='Helvetica-Bold',
+                                  fontSize=12, leading=14, alignment=1,
+                                  textColor=_colors.HexColor('#1e3a8a'))
+    head_style = _ParagraphStyle('LxIsoHead', parent=normal, textColor=_colors.white,
+                                 fontName='Helvetica-Bold', fontSize=7)
+    cell_style = _ParagraphStyle('LxIsoCell', parent=normal, fontSize=7, leading=8)
+
+    logo_path = _Path(__file__).resolve().parent / 'logo.PNG'
+    if not logo_path.exists():
+        logo_path = _Path('logo.PNG')
+    logo = ''
+    if logo_path.exists():
+        try:
+            logo = _Image(str(logo_path), width=20*_mm, height=17*_mm, kind='proportional')
+        except Exception:
+            logo = ''
+
+    infos = [
+        [_Paragraph('<b>Université Djillali Liabès</b><br/>Sidi Bel Abbès', normal),
+         _Paragraph('<b>EMPLOI DU TEMPS — DISPONIBILITÉ DES LIEUX</b>', normal),
+         _Paragraph('<b>Code :</b> PPER.03<br/><b>Révision :</b> 00<br/><b>Date :</b> '+str(date_edition or '' )+'<br/><b>Pages :</b> 1/1', normal)]
+    ]
+    entete = _Table([[logo, infos[0][0], infos[0][1], infos[0][2]]],
+                    colWidths=[24*_mm, 55*_mm, 105*_mm, 55*_mm], rowHeights=[20*_mm])
+    entete.setStyle(_TableStyle([
+        ('BOX',(0,0),(-1,-1),0.8,_colors.HexColor('#334155')),
+        ('INNERGRID',(0,0),(-1,-1),0.5,_colors.HexColor('#64748b')),
+        ('VALIGN',(0,0),(-1,-1),'MIDDLE'),('ALIGN',(0,0),(-1,-1),'CENTER'),
+        ('LEFTPADDING',(0,0),(-1,-1),3),('RIGHTPADDING',(0,0),(-1,-1),3),
+    ]))
+
+    data = [[_Paragraph('<b>JOUR / HORAIRE</b>', head_style)] +
+            [_Paragraph('<b>'+str(h)+'</b>', head_style) for h in horaires]]
+    commands = [
+        ('GRID',(0,0),(-1,-1),0.45,_colors.HexColor('#334155')),
+        ('BOX',(0,0),(-1,-1),0.9,_colors.HexColor('#1e293b')),
+        ('BACKGROUND',(0,0),(-1,0),_colors.HexColor('#1e3a8a')),
+        ('BACKGROUND',(0,1),(0,-1),_colors.HexColor('#e2e8f0')),
+        ('VALIGN',(0,0),(-1,-1),'MIDDLE'),('ALIGN',(0,0),(-1,-1),'CENTER'),
+        ('LEFTPADDING',(0,0),(-1,-1),3),('RIGHTPADDING',(0,0),(-1,-1),3),
+        ('TOPPADDING',(0,0),(-1,-1),5),('BOTTOMPADDING',(0,0),(-1,-1),5),
+    ]
+    for ri, jour in enumerate(jours, start=1):
+        row = [_Paragraph('<b>'+str(jour)+'</b>', cell_style)]
+        for ci, horaire in enumerate(horaires, start=1):
+            libre = (jour, horaire, salle) not in occupes
+            row.append(_Paragraph('LIBRE' if libre else 'OCCUPÉ', cell_style))
+            commands.append(('BACKGROUND',(ci,ri),(ci,ri),
+                             _colors.HexColor('#dcfce7' if libre else '#fee2e2')))
+        data.append(row)
+    table = _Table(data, colWidths=[23*_mm] + [((page[0]-18*_mm-23*_mm)/max(1,len(horaires)))]*len(horaires), repeatRows=1)
+    table.setStyle(_TableStyle(commands))
+    elements = [entete, _Spacer(1,4*_mm),
+                _Paragraph('DISPONIBILITÉ DU LIEU : '+str(salle), titre_style),
+                _Paragraph('Département : '+str(departement)+' — Semestre 01 — Année universitaire 2026-2027', normal),
+                _Spacer(1,3*_mm), table,
+                _Spacer(1,2*_mm),
+                _Paragraph('Cellule verte : lieu non occupé / disponible. Cellule rouge : lieu occupé.', normal)]
+    doc.build(elements)
+    return buf.getvalue()
+
+
 def _lieux_libres_pdf_bytes(jours, horaires, cellules, titre, sous_titre,
                             salle=None):
     """PDF UNE PAGE (A4 paysage) : grille des lieux non occupés,
@@ -33991,6 +34072,80 @@ if df is not None:
             if df is None or df.empty:
                 st.error("❌ Les données EDT ne sont pas disponibles.")
             else:
+                # ============================================================
+                # EXPORT GROUPÉ PAR DÉPARTEMENT : un PDF en grille par lieu,
+                # rassemblé dans une archive ZIP.
+                # ============================================================
+                st.markdown("### 📦 Téléchargement groupé des disponibilités par département")
+                if "Département" in df.columns:
+                    _deps_lx_zip = sorted({str(v).strip() for v in df["Département"].dropna().tolist()
+                                           if str(v).strip() and str(v).strip().casefold() not in {"nan", "none"}},
+                                          key=str.casefold)
+                    if _deps_lx_zip:
+                        _dep_lx_zip = st.selectbox(
+                            "🏢 Sélectionner le département :", _deps_lx_zip,
+                            key="lx_zip_departement_v1")
+                        _df_dep_lx_zip = df[
+                            df["Département"].fillna("").astype(str).str.strip().str.casefold()
+                            == str(_dep_lx_zip).strip().casefold()
+                        ].copy()
+                        _h_dep_lx_zip = _lieux_horaires_dynamiques(_df_dep_lx_zip, horaires_list)
+                        _j_dep_lx_zip = _lieux_jours_dynamiques(_df_dep_lx_zip, jours_list)
+                        _occ_dep_lx_zip, _lib_dep_lx_zip, _tous_dep_lx_zip = _lieux_libres(
+                            _df_dep_lx_zip, _h_dep_lx_zip, _j_dep_lx_zip)
+                        _lieux_export_dep = sorted(_tous_dep_lx_zip, key=str.casefold)
+                        st.caption(
+                            f"{len(_lieux_export_dep)} lieu(x) recensé(s) dans le département "
+                            f"{_dep_lx_zip}. Chaque lieu disposera de sa propre grille PDF."
+                        )
+                        if _lieux_export_dep:
+                            import io as _io_lx_zip
+                            import zipfile as _zipfile_lx_zip
+                            _date_export_lx = datetime.now().strftime("%d/%m/%Y")
+                            _zip_buf_lx = _io_lx_zip.BytesIO()
+                            _erreurs_pdf_lx = []
+                            with _zipfile_lx_zip.ZipFile(_zip_buf_lx, "w", _zipfile_lx_zip.ZIP_DEFLATED) as _zf_lx:
+                                _index_lx = [
+                                    "<!doctype html><html lang='fr'><meta charset='utf-8'>",
+                                    "<title>Disponibilité des lieux</title>",
+                                    "<style>body{font-family:Arial;margin:30px;color:#1e293b}"
+                                    "h1{color:#1e3a8a}li{margin:8px 0}</style><body>",
+                                    f"<h1>Disponibilité des lieux — { _dep_lx_zip }</h1>",
+                                    f"<p>Université Djillali Liabès · FGE · Édition : {_date_export_lx}</p><ul>"
+                                ]
+                                for _lieu_zip in _lieux_export_dep:
+                                    try:
+                                        _pdf_lieu = _lieux_pdf_departement_salle_bytes(
+                                            _j_dep_lx_zip, _h_dep_lx_zip, _occ_dep_lx_zip,
+                                            _lieu_zip, _dep_lx_zip, _date_export_lx)
+                                        _nom_lieu_zip = "".join(
+                                            c if c.isalnum() or c in "-_" else "_" for c in str(_lieu_zip)
+                                        ).strip("_") or "Lieu"
+                                        _nom_pdf_zip = f"PDF/{_nom_lieu_zip}.pdf"
+                                        _zf_lx.writestr(_nom_pdf_zip, _pdf_lieu)
+                                        _index_lx.append(f"<li><a href='{_nom_pdf_zip}'>{_lieu_zip}</a></li>")
+                                    except Exception as _err_pdf_lx:
+                                        _erreurs_pdf_lx.append(f"{_lieu_zip}: {_err_pdf_lx}")
+                                _index_lx.append("</ul></body></html>")
+                                _zf_lx.writestr("index.html", "\n".join(_index_lx))
+                            if _erreurs_pdf_lx:
+                                st.warning("Certains PDF n'ont pas pu être générés : " + " ; ".join(_erreurs_pdf_lx[:5]))
+                            if len(_lieux_export_dep) > len(_erreurs_pdf_lx):
+                                st.download_button(
+                                    "📦 Télécharger les grilles PDF de tous les lieux (ZIP)",
+                                    data=_zip_buf_lx.getvalue(),
+                                    file_name=("Disponibilites_lieux_" + "".join(
+                                        c if c.isalnum() or c in "-_" else "_" for c in str(_dep_lx_zip)
+                                    ) + "_2026-2027.zip"),
+                                    mime="application/zip", use_container_width=True,
+                                    key="lx_zip_download_departement_v1")
+                        else:
+                            st.info("Aucun lieu n'est recensé pour ce département.")
+                    else:
+                        st.warning("Aucun département n'est renseigné dans les données EDT.")
+                else:
+                    st.warning("La colonne « Département » est absente des données EDT : export par département indisponible.")
+
                 # Correspondance FLEXIBLE : les creneaux horaires et
                 # les jours utilises pour l'analyse de disponibilite
                 # sont reconstruits a partir des EDT deja generes
