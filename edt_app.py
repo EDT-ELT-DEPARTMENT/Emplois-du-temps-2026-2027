@@ -29054,6 +29054,7 @@ def _pe_suggestions_communes_cours(df_edt, dept=None, promos_ok=None):
     c_promo = cols.get("PROMOTION") or cols.get("PROMOTIONS")
     c_code = cols.get("CODE")
     c_ens = cols.get("ENSEIGNANTS") or cols.get("ENSEIGNANT")
+    c_dept_data = cols.get("DEPARTEMENT") or cols.get("DEPARTMENT")
     if not c_mat or not c_promo or not c_ens:
         return resultat
 
@@ -29088,7 +29089,9 @@ def _pe_suggestions_communes_cours(df_edt, dept=None, promos_ok=None):
             if not cle_enseignant:
                 continue
             if dept and _pe_dept_de(enseignant, idx_dept) != dept:
-                continue
+                # même règle que _pe_matieres_par_promo : la ligne DATA du département est retenue
+                if not (c_dept_data and _pe_norm(lig.get(c_dept_data)) == dept):
+                    continue
             groupes.setdefault((base, cle_enseignant), set()).add(promo)
 
     # On ne relie les promotions que si le même enseignant assure le même cours.
@@ -29959,6 +29962,7 @@ def _pe_matieres_par_promo(df_edt, inclure_td_tp=False, dept=None, promos_ok=Non
     c_promo = cols.get("PROMOTION") or cols.get("PROMOTIONS")
     c_ens = cols.get("ENSEIGNANTS") or cols.get("ENSEIGNANT")
     c_code = cols.get("CODE")
+    c_dept_data = cols.get("DEPARTEMENT") or cols.get("DEPARTMENT")
     if not c_mat or not c_promo:
         return res
 
@@ -29992,9 +29996,16 @@ def _pe_matieres_par_promo(df_edt, inclure_td_tp=False, dept=None, promos_ok=Non
             nature = "TP"
         ens = _pe_noms_enseignants(lig.get(c_ens)) if c_ens else []
         if dept:
-            # Uniquement les enseignants attachés au département choisi
-            ens = [n for n in ens if _pe_dept_de(n, idx_dept) == dept]
-            if not ens:
+            # Enseignants rattachés au département choisi (fichier du personnel)…
+            ens_dept = [n for n in ens if _pe_dept_de(n, idx_dept) == dept]
+            # …mais une séance dont la colonne « Département » de DATA est celle choisie
+            # (ex. ELT) reste retenue même si son enseignant est absent du fichier du
+            # personnel ou n'y a pas d'affiliation : sinon des cours de la promotion
+            # disparaissaient (ex. 4 matières affichées au lieu de 6 pour M2CE).
+            ligne_du_dept = bool(c_dept_data) and _pe_norm(lig.get(c_dept_data)) == dept
+            if ens_dept:
+                ens = ens_dept
+            elif not ligne_du_dept:
                 continue
         info = tmp.setdefault(promo, {}).setdefault(
             base, {"noms": Counter(), "cours": False, "ens_cours": [], "ens_tous": []}
@@ -30579,7 +30590,7 @@ def _pe_excel_bytes(store):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 📅 EDT DE SURVEILLANCE EN GRILLE (jours en lignes, horaires en colonnes)
+# 📅 EDT DE SURVEILLANCE EN GRILLE (horaires en lignes, jours en colonnes)
 #    Affichage coloré + exports Excel / PDF / HTML (par promotion et par enseignant)
 # ─────────────────────────────────────────────────────────────────────────────
 _SURV_PALETTE = [
@@ -30700,26 +30711,83 @@ def _surv_couleur(g, titre):
     return g["couleurs"].get(titre, _SURV_PALETTE[10])
 
 
+# ── COULEURS DES HORAIRES ET OUTILS COMMUNS (grille : horaires en LIGNES, jours en COLONNES) ───────────
+_SURV_COULEURS_HORAIRES = [
+    ("#1D4ED8", "#FFFFFF"), ("#15803D", "#FFFFFF"), ("#B45309", "#FFFFFF"),
+    ("#BE185D", "#FFFFFF"), ("#6D28D9", "#FFFFFF"), ("#0E7490", "#FFFFFF"),
+]
+
+
+def _surv_couleur_horaire(g, slot):
+    try:
+        i = g["slots"].index(slot)
+    except ValueError:
+        i = 0
+    return _SURV_COULEURS_HORAIRES[i % len(_SURV_COULEURS_HORAIRES)]
+
+
+def _surv_lignes_compactes(bloc):
+    """Lignes d'un bloc sans répéter le chargé de matière à chaque lieu.
+    Retourne [(libellé, valeur, nouveau_lieu)] ; nouveau_lieu = True à partir du 2e lieu."""
+    sortie, vus_charge, nb_lieux = [], set(), 0
+    for lab, val in bloc["lignes"]:
+        if lab == "Chargé de matière":
+            if val in vus_charge:
+                continue
+            vus_charge.add(val)
+        nouveau = False
+        if lab == "Lieu":
+            nb_lieux += 1
+            nouveau = nb_lieux > 1
+        sortie.append((lab, val, nouveau))
+    return sortie
+
+
+def _surv_police_pdf():
+    """(normale, gras) : police TrueType (accents, μ, ’) si disponible, sinon Helvetica."""
+    try:
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        paires = [
+            ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+            ("C:/Windows/Fonts/arial.ttf", "C:/Windows/Fonts/arialbd.ttf"),
+            ("/Library/Fonts/Arial.ttf", "/Library/Fonts/Arial Bold.ttf"),
+            ("/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
+        ]
+        for normal, gras in paires:
+            if os.path.exists(normal) and os.path.exists(gras):
+                if "SurvF" not in pdfmetrics.getRegisteredFontNames():
+                    pdfmetrics.registerFont(TTFont("SurvF", normal))
+                    pdfmetrics.registerFont(TTFont("SurvF-B", gras))
+                    pdfmetrics.registerFontFamily("SurvF", normal="SurvF", bold="SurvF-B",
+                                                  italic="SurvF", boldItalic="SurvF-B")
+                return "SurvF", "SurvF-B"
+    except Exception:
+        pass
+    return "Helvetica", "Helvetica-Bold"
+
+
 # ── HTML ────────────────────────────────────────────────────────────────────
 def _surv_html_table(g):
     e = _html_grp.escape
     th = ("background:#1e3a8a;color:#ffffff;padding:10px 16px;border:1px solid #1e3a8a;"
           "font-size:14px;text-align:center;white-space:nowrap;")
-    td_jour = ("background:#e0e7ff;color:#1e3a8a;font-weight:700;text-align:center;padding:8px 12px;"
-               "border:1px solid #94a3b8;white-space:nowrap;vertical-align:middle;")
-    td_plein = "background:#ffffff;border:1px solid #94a3b8;padding:6px;vertical-align:top;min-width:170px;"
-    td_vide = "background:#f8fafc;border:1px solid #cbd5e1;padding:6px;vertical-align:top;min-width:170px;"
+    td_plein = "background:#ffffff;border:1px solid #94a3b8;padding:6px;vertical-align:top;min-width:190px;"
+    td_vide = "background:#f8fafc;border:1px solid #cbd5e1;padding:6px;vertical-align:top;min-width:190px;"
     h = ['<div style="overflow-x:auto;margin:8px 0 16px 0;">',
          '<table style="border-collapse:collapse;width:auto;table-layout:auto;'
          'font-family:Arial,Helvetica,sans-serif;">',
-         '<thead><tr><th style="' + th + '">Jour / Horaire</th>']
-    for s in g["slots"]:
-        h.append(f'<th style="{th}">{e(s)}</th>')
+         '<thead><tr><th style="' + th + '">Horaire</th>']
+    for _k, jl, dl in g["jours"]:
+        h.append(f'<th style="{th}"><div>{e(jl)}</div><div style="font-size:12px;font-weight:400;">{e(dl)}</div></th>')
     h.append("</tr></thead><tbody>")
-    for k, jl, dl in g["jours"]:
-        h.append(f'<tr><td style="{td_jour}"><div style="font-size:14px;">{e(jl)}</div>'
-                 f'<div style="font-size:12px;font-weight:400;">{e(dl)}</div></td>')
-        for s in g["slots"]:
+    for s in g["slots"]:
+        hbg, hfg = _surv_couleur_horaire(g, s)
+        h.append(f'<tr><td style="background:{hbg};color:{hfg};font-weight:700;text-align:center;padding:8px 12px;'
+                 f'border:1px solid #94a3b8;white-space:nowrap;vertical-align:middle;font-size:14px;">{e(s)}</td>')
+        for k, _jl, _dl in g["jours"]:
             blocs = g["cells"].get((k, s), [])
             if not blocs:
                 h.append(f'<td style="{td_vide}"></td>')
@@ -30728,8 +30796,9 @@ def _surv_html_table(g):
             for b in blocs:
                 bg, fg = _surv_couleur(g, b["titre"])
                 lignes = "".join(
-                    f'<div><span style="color:#475569;">{e(lab)} :</span> '
-                    f'<span style="font-weight:600;">{e(val)}</span></div>' for lab, val in b["lignes"]
+                    f'<div style="{"margin-top:6px;" if nouveau else ""}"><span style="color:#475569;">{e(lab)} :</span> '
+                    f'<span style="font-weight:600;">{e(val)}</span></div>'
+                    for lab, val, nouveau in _surv_lignes_compactes(b)
                 )
                 inner.append(
                     f'<div style="background:{bg};border-left:5px solid {fg};border-radius:6px;'
@@ -30760,87 +30829,155 @@ def _surv_html_document(g):
 
 # ── EXCEL ───────────────────────────────────────────────────────────────────
 def _surv_excel_bytes(g):
+    """Grille colorée : horaires en lignes (verticalement), jours en colonnes (horizontalement).
+    Une cellule colorée par matière ; largeurs et hauteurs adaptées au contenu."""
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
     from openpyxl.utils import get_column_letter
+    try:
+        from openpyxl.cell.rich_text import CellRichText, TextBlock
+        from openpyxl.cell.text import InlineFont
+        riche = True
+    except Exception:          # anciennes versions d'openpyxl : texte simple
+        riche = False
 
     wb = Workbook()
     ws = wb.active
     ws.title = (re.sub(r"[\\/*?:\[\]]", "_", g["titre"].replace("EDT de surveillance — ", ""))[:31]) or "EDT"
+    ws.sheet_view.showGridLines = False
     slots, jours, cells = g["slots"], g["jours"], g["cells"]
-    nb_col = 1 + len(slots)
+    nb_col = 1 + len(jours)
     fin = Side(style="thin", color="94A3B8")
+    epais = Side(style="medium", color="1E3A8A")
     bord = Border(left=fin, right=fin, top=fin, bottom=fin)
 
-    ws.cell(1, 1, g["titre"]).font = Font(bold=True, size=15, color="1E3A8A")
-    ws.cell(2, 1, g["sous_titre"]).font = Font(italic=True, size=10, color="475569")
-    if nb_col > 1:
-        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=nb_col)
-        ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=nb_col)
+    def _hex(c):
+        return c.lstrip("#").upper()
 
-    def _texte(blocs):
-        parts = []
-        for b in blocs:
-            parts.append("\n".join([b["titre"]] + [f"{lab} : {val}" for lab, val in b["lignes"]]))
-        return "\n\n".join(parts)
+    def _nb_lignes(texte, largeur, taille=10):
+        cap = max(6, int((largeur - 1) / (taille / 10.0)))
+        total = 0
+        for para in texte.split("\n"):
+            mots, cur, n = para.split(" "), 0, 1
+            for mot in mots:
+                if cur == 0:
+                    cur = len(mot)
+                elif cur + 1 + len(mot) <= cap:
+                    cur += 1 + len(mot)
+                else:
+                    n += 1
+                    cur = len(mot)
+                while cur > cap:
+                    n += 1
+                    cur -= cap
+            total += n
+        return total
 
-    def _nb_lignes(texte, largeur):
-        return sum(max(1, math.ceil(len(l) / max(1, largeur - 2))) for l in texte.split("\n"))
+    def _texte_bloc(b):
+        lignes = []
+        for lab, val, nouveau in _surv_lignes_compactes(b):
+            lignes.append(("\n" if nouveau else "") + f"{lab} : {val}")
+        return "\n".join([b["titre"]] + lignes)
 
-    # largeurs adaptées au contenu
-    largeur_a = max([len("Jour / Horaire")] + [max(len(jl), len(dl)) for _, jl, dl in jours] + [8]) + 4
-    largeurs = [largeur_a]
-    for s in slots:
-        base = len(s) + 4
-        for k, _jl, _dl in jours:
-            for ligne in _texte(cells.get((k, s), [])).split("\n"):
-                base = max(base, min(len(ligne) + 3, 55))
-        largeurs.append(max(base, 22))
+    # largeur des colonnes adaptée au contenu (bornée)
+    largeurs = [16]
+    for k, _jl, _dl in jours:
+        m = 24
+        for s in slots:
+            for b in cells.get((k, s), []):
+                m = max(m, min(len(b["titre"]) * 0.95 + 4, 50))
+                for ligne in _texte_bloc(b).split("\n"):
+                    m = max(m, min(len(ligne) * 0.9 + 3, 50))
+        largeurs.append(round(m, 1))
     for i, w in enumerate(largeurs, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
-    hr = 4
-    entete = PatternFill("solid", fgColor="1E3A8A")
-    ws.cell(hr, 1, "Jour / Horaire")
-    for j, s in enumerate(slots, 2):
-        ws.cell(hr, j, s)
-    for c in range(1, nb_col + 1):
-        cel = ws.cell(hr, c)
-        cel.font = Font(bold=True, color="FFFFFF", size=11)
-        cel.fill = entete
-        cel.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        cel.border = bord
-    ws.row_dimensions[hr].height = 26
+    # titre et sous-titre
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=nb_col)
+    c = ws.cell(1, 1, g["titre"])
+    c.font = Font(name="Arial", bold=True, size=15, color="FFFFFF")
+    c.fill = PatternFill("solid", fgColor="1E3A8A")
+    c.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 30
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=nb_col)
+    c = ws.cell(2, 1, g["sous_titre"])
+    c.font = Font(name="Arial", italic=True, size=10, color="1E293B")
+    c.fill = PatternFill("solid", fgColor="E2E8F0")
+    c.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[2].height = 19
 
-    for i, (k, jl, dl) in enumerate(jours):
-        r = hr + 1 + i
-        c0 = ws.cell(r, 1, f"{jl}\n{dl}" if dl else jl)
-        c0.font = Font(bold=True, color="1E3A8A", size=11)
-        c0.fill = PatternFill("solid", fgColor="E0E7FF")
-        c0.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        c0.border = bord
-        hauteur = 32
-        for j, s in enumerate(slots, 2):
-            blocs = cells.get((k, s), [])
-            cel = ws.cell(r, j)
-            cel.border = bord
-            if blocs:
-                texte = _texte(blocs)
-                cel.value = texte
-                bg, _fg = _surv_couleur(g, blocs[0]["titre"])
-                cel.fill = PatternFill("solid", fgColor=bg.lstrip("#"))
-                cel.font = Font(size=10, color="0F172A")
+    # en-tête : jours en horizontal
+    hr = 3
+    c = ws.cell(hr, 1, "Horaire")
+    c.font = Font(name="Arial", bold=True, color="FFFFFF", size=11)
+    c.fill = PatternFill("solid", fgColor="0F172A")
+    c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    c.border = bord
+    for j, (_k, jl, dl) in enumerate(jours, 2):
+        c = ws.cell(hr, j, f"{jl}\n{dl}" if dl else jl)
+        c.font = Font(name="Arial", bold=True, color="FFFFFF", size=11)
+        c.fill = PatternFill("solid", fgColor="1E3A8A")
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c.border = bord
+    ws.row_dimensions[hr].height = 34
+
+    # corps : horaires en vertical, une sous-ligne par matière simultanée
+    r = hr + 1
+    for s in slots:
+        n = max([len(cells.get((k, s), [])) for k, _jl, _dl in jours] + [1])
+        hbg, hfg = _surv_couleur_horaire(g, s)
+        premiere = r
+        for i in range(n):
+            haut = 30
+            for j, (k, _jl, _dl) in enumerate(jours, 2):
+                blocs = cells.get((k, s), [])
+                cel = ws.cell(r, j)
+                if i >= len(blocs):
+                    cel.fill = PatternFill("solid", fgColor="F8FAFC")
+                    cel.border = bord
+                    continue
+                b = blocs[i]
+                bg, fg = _surv_couleur(g, b["titre"])
+                cel.fill = PatternFill("solid", fgColor=_hex(bg))
+                cel.border = Border(left=Side(style="medium", color=_hex(fg)), right=fin, top=fin, bottom=fin)
                 cel.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
-                hauteur = max(hauteur, 14 * _nb_lignes(texte, largeurs[j - 1]) + 8)
-            else:
-                cel.fill = PatternFill("solid", fgColor="F8FAFC")
-        ws.row_dimensions[r].height = min(hauteur, 409)
+                texte = _texte_bloc(b)
+                if riche:
+                    blocs_txt = [TextBlock(InlineFont(rFont="Arial", sz=10, b=True, color=_hex(fg)), b["titre"])]
+                    for lab, val, nouveau in _surv_lignes_compactes(b):
+                        blocs_txt.append(TextBlock(InlineFont(rFont="Arial", sz=9, color="475569"),
+                                                   ("\n\n" if nouveau else "\n") + f"{lab} : "))
+                        blocs_txt.append(TextBlock(InlineFont(rFont="Arial", sz=9, b=True, color="0F172A"), val))
+                    cel.value = CellRichText(*blocs_txt)
+                else:
+                    cel.value = texte
+                    cel.font = Font(name="Arial", size=9, color="0F172A")
+                haut = max(haut, 11.8 * _nb_lignes(texte, largeurs[j - 1], 9) + 8)
+            ws.row_dimensions[r].height = min(round(haut, 1), 409)
+            r += 1
+        # cellule d'horaire fusionnée sur toutes les sous-lignes
+        if n > 1:
+            ws.merge_cells(start_row=premiere, start_column=1, end_row=premiere + n - 1, end_column=1)
+        c0 = ws.cell(premiere, 1, s)
+        c0.font = Font(name="Arial", bold=True, color=_hex(hfg), size=11)
+        c0.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        for rr in range(premiere, premiere + n):
+            ws.cell(rr, 1).fill = PatternFill("solid", fgColor=_hex(hbg))
+            ws.cell(rr, 1).border = Border(left=fin, right=fin,
+                                           top=fin if rr == premiere else None,
+                                           bottom=fin if rr == premiere + n - 1 else None)
+        for cc in range(1, nb_col + 1):          # trait épais entre créneaux
+            ce = ws.cell(premiere, cc)
+            ce.border = Border(left=ce.border.left, right=ce.border.right, top=epais, bottom=ce.border.bottom)
 
     ws.freeze_panes = ws.cell(hr + 1, 2)
     ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = 8 if len(jours) > 6 else 9      # A3 si beaucoup de jours, sinon A4
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
     ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = f"{hr}:{hr}"
+    ws.page_margins.left = ws.page_margins.right = 0.4
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -30848,7 +30985,8 @@ def _surv_excel_bytes(g):
 
 # ── PDF ─────────────────────────────────────────────────────────────────────
 def _surv_pdf_bytes(g):
-    from reportlab.lib.pagesizes import A4, landscape
+    """PDF en grille colorée : horaires en lignes, jours en colonnes (A3 si plus de 6 jours)."""
+    from reportlab.lib.pagesizes import A4, A3, landscape
     from reportlab.lib import colors as rl_colors
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import cm as rl_cm
@@ -30859,77 +30997,77 @@ def _surv_pdf_bytes(g):
     slots, jours, cells = g["slots"], g["jours"], g["cells"]
     if not slots or not jours:
         return None
+    f_n, f_b = _surv_police_pdf()
     buf = io.BytesIO()
-    page = landscape(A4)
-    doc = SimpleDocTemplate(buf, pagesize=page, leftMargin=1 * rl_cm, rightMargin=1 * rl_cm,
-                            topMargin=1 * rl_cm, bottomMargin=1 * rl_cm, title=g["titre"])
-    st_titre = ParagraphStyle("surv_t", fontName="Helvetica-Bold", fontSize=15, leading=18,
-                              textColor=rl_colors.HexColor("#1e3a8a"), spaceAfter=3)
-    st_sous = ParagraphStyle("surv_s", fontName="Helvetica", fontSize=9, leading=11,
-                             textColor=rl_colors.HexColor("#475569"), spaceAfter=8)
-    st_head = ParagraphStyle("surv_h", fontName="Helvetica-Bold", fontSize=9, leading=11,
-                             textColor=rl_colors.white, alignment=TA_CENTER)
-    st_jour = ParagraphStyle("surv_j", fontName="Helvetica-Bold", fontSize=9, leading=11,
-                             textColor=rl_colors.HexColor("#1e3a8a"), alignment=TA_CENTER)
-    st_pied = ParagraphStyle("surv_p", fontName="Helvetica", fontSize=7.5, leading=9,
-                             textColor=rl_colors.HexColor("#64748b"), alignment=TA_CENTER)
-    styles_bloc = {}
+    page = landscape(A3) if len(jours) > 6 else landscape(A4)
+    marge = 1 * rl_cm
+    doc = SimpleDocTemplate(buf, pagesize=page, leftMargin=marge, rightMargin=marge,
+                            topMargin=marge, bottomMargin=marge, title=g["titre"])
+    hexc = rl_colors.HexColor
+    taille = 8.2 if len(jours) > 6 else 8.8
+    st_titre = ParagraphStyle("surv_t", fontName=f_b, fontSize=16, leading=19, textColor=hexc("#1e3a8a"), spaceAfter=3)
+    st_sous = ParagraphStyle("surv_s", fontName=f_n, fontSize=9, leading=11, textColor=hexc("#475569"), spaceAfter=8)
+    st_head = ParagraphStyle("surv_h", fontName=f_b, fontSize=10, leading=12, textColor=rl_colors.white, alignment=TA_CENTER)
+    st_pied = ParagraphStyle("surv_p", fontName=f_n, fontSize=7.5, leading=9, textColor=hexc("#64748b"), alignment=TA_CENTER)
+    st_cell = ParagraphStyle("surv_c", fontName=f_n, fontSize=taille, leading=taille * 1.28, textColor=hexc("#0f172a"))
 
-    def _st_bloc(coul):
-        if coul not in styles_bloc:
-            bg, fg = coul
-            styles_bloc[coul] = ParagraphStyle(
-                "surv_b" + bg.lstrip("#"), fontName="Helvetica", fontSize=7.5, leading=9.5,
-                backColor=rl_colors.HexColor(bg), borderColor=rl_colors.HexColor(fg), borderWidth=0.4,
-                borderPadding=(2, 3, 2, 3), spaceBefore=3, spaceAfter=6,
-                textColor=rl_colors.HexColor("#0f172a"))
-        return styles_bloc[coul]
-
-    # largeurs de colonnes proportionnelles au contenu
-    largeur_utile = page[0] - 2 * rl_cm
-    w_jour = 2.7 * rl_cm
+    largeur_utile = page[0] - 2 * marge
+    w_h = 2.8 * rl_cm
     poids = []
-    for s in slots:
-        m = max(len(s), 22)
-        for k, _jl, _dl in jours:
+    for k, _jl, _dl in jours:
+        m = 24
+        for s in slots:
             for b in cells.get((k, s), []):
-                m = max(m, len(b["titre"]), *[len(f"{l} : {v}") for l, v in b["lignes"]])
-        poids.append(min(m, 60))
-    reste = largeur_utile - w_jour
-    col_w = [w_jour] + [reste * p / sum(poids) for p in poids]
+                m = max(m, len(b["titre"]) * 0.9, *[len(f"{l} : {v}") for l, v, _n in _surv_lignes_compactes(b)] or [0])
+        poids.append(min(m, 55))
+    reste = largeur_utile - w_h
+    col_w = [w_h] + [reste * p / sum(poids) for p in poids]
 
-    data = [[Paragraph("Jour / Horaire", st_head)] + [Paragraph(x(s), st_head) for s in slots]]
-    styles_tab = [
-        ("BACKGROUND", (0, 0), (-1, 0), rl_colors.HexColor("#1e3a8a")),
-        ("BACKGROUND", (0, 1), (0, -1), rl_colors.HexColor("#e0e7ff")),
-        ("GRID", (0, 0), (-1, -1), 0.5, rl_colors.HexColor("#94a3b8")),
+    data = [[Paragraph("Horaire", st_head)] + [
+        Paragraph(f"{x(jl)}<br/>{x(dl)}" if dl else x(jl), st_head) for _k, jl, dl in jours]]
+    sty = [
+        ("BACKGROUND", (0, 0), (0, 0), hexc("#0f172a")),
+        ("BACKGROUND", (1, 0), (-1, 0), hexc("#1e3a8a")),
+        ("GRID", (0, 0), (-1, -1), 0.5, hexc("#94a3b8")),
         ("VALIGN", (0, 0), (-1, 0), "MIDDLE"),
         ("VALIGN", (0, 1), (0, -1), "MIDDLE"),
         ("VALIGN", (1, 1), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
     ]
-    for i, (k, jl, dl) in enumerate(jours, 1):
-        ligne = [Paragraph(f"{x(jl)}<br/>{x(dl)}" if dl else x(jl), st_jour)]
-        for j, s in enumerate(slots, 1):
-            blocs = cells.get((k, s), [])
-            if not blocs:
-                ligne.append("")
-                styles_tab.append(("BACKGROUND", (j, i), (j, i), rl_colors.HexColor("#f8fafc")))
-                continue
-            flow = []
-            for b in blocs:
-                corps = "<b>" + x(b["titre"]) + "</b><br/>" + "<br/>".join(
-                    f"{x(l)} : <b>{x(v)}</b>" for l, v in b["lignes"])
-                flow.append(Paragraph(corps, _st_bloc(_surv_couleur(g, b["titre"]))))
-            ligne.append(flow)
-        data.append(ligne)
+    ri = 1
+    for s in slots:
+        n = max([len(cells.get((k, s), [])) for k, _jl, _dl in jours] + [1])
+        hbg, hfg = _surv_couleur_horaire(g, s)
+        st_h = ParagraphStyle("surv_hz" + hbg.lstrip("#"), fontName=f_b, fontSize=10.5, leading=12.5,
+                              textColor=hexc(hfg), alignment=TA_CENTER)
+        premiere = ri
+        for i in range(n):
+            ligne = [Paragraph(x(s), st_h)]           # l'horaire est répété sur chaque sous-ligne
+            sty.append(("BACKGROUND", (0, ri), (0, ri), hexc(hbg)))
+            for j, (k, _jl, _dl) in enumerate(jours, 1):
+                blocs = cells.get((k, s), [])
+                if i >= len(blocs):
+                    ligne.append("")
+                    sty.append(("BACKGROUND", (j, ri), (j, ri), hexc("#f8fafc")))
+                    continue
+                b = blocs[i]
+                bg, fg = _surv_couleur(g, b["titre"])
+                corps = f'<font name="{f_b}" color="{fg}">{x(b["titre"])}</font>'
+                for lab, val, nouveau in _surv_lignes_compactes(b):
+                    corps += ("<br/><br/>" if nouveau else "<br/>") + f'<font color="#475569">{x(lab)} :</font> <font name="{f_b}">{x(val)}</font>'
+                ligne.append(Paragraph(corps, st_cell))
+                sty.append(("BACKGROUND", (j, ri), (j, ri), hexc(bg)))
+                sty.append(("LINEBEFORE", (j, ri), (j, ri), 2.4, hexc(fg)))
+            data.append(ligne)
+            ri += 1
+        sty.append(("LINEABOVE", (0, premiere), (-1, premiere), 1.8, hexc("#1e3a8a")))
     table = Table(data, colWidths=col_w, repeatRows=1)
-    table.setStyle(TableStyle(styles_tab))
+    table.setStyle(TableStyle(sty))
     doc.build([
         Paragraph(x(g["titre"]), st_titre), Paragraph(x(g["sous_titre"]), st_sous), table,
         Spacer(1, 0.3 * rl_cm),
-        Paragraph("Plateforme de gestion des EDTs - Departement d'Electrotechnique - UDL-SBA", st_pied),
+        Paragraph("Plateforme de gestion des EDTs - Département d'Électrotechnique - UDL-SBA", st_pied),
     ])
     return buf.getvalue()
 
@@ -36808,10 +36946,15 @@ if df is not None:
                         # sont prises en compte pour ne pas leur attribuer le même local au même moment.
                         _slots_autres_depts = []
                         for _r_ext in _reservations_autres_depts:
-                            _liste_ext = []
-                            for _date_ext, _heure_ext in (_r_ext.get("slots_display", {}) or {}).values():
-                                _liste_ext.append((_exam_date_auto(_date_ext), _exam_plage(_heure_ext) or (0, 24 * 60)))
-                            _slots_autres_depts.append((set(_r_ext.get("lieux", [])), _liste_ext, _r_ext.get("promotion", "Autre département")))
+                            _par_slot_ext = _r_ext.get("lieux_par_slot") or {}
+                            for _k_ext, (_date_ext, _heure_ext) in (_r_ext.get("slots_display", {}) or {}).items():
+                                # Réservation par créneau : seuls les lieux utilisés à ce créneau sont occupés.
+                                _lieux_ext_slot = set(_par_slot_ext.get(_k_ext, _r_ext.get("lieux", [])))
+                                _slots_autres_depts.append((
+                                    _lieux_ext_slot,
+                                    [(_exam_date_auto(_date_ext), _exam_plage(_heure_ext) or (0, 24 * 60))],
+                                    _r_ext.get("promotion", "Autre département"),
+                                ))
 
                         _capacites_valides = {l: c for l, c in _capacites_saisies.items() if c > 0}
                         _manque_capacites = [l for l in _lieux_reels if _capacites_saisies.get(l, 0) <= 0]
@@ -36853,6 +36996,7 @@ if df is not None:
 
                             _noeuds_recherche_auto = [0]
                             _limite_noeuds_auto = 30000
+                            _echeance_auto = [time.time() + 6]   # la recherche d'un ensemble fixe ne bloque jamais l'écran
                             def _candidats_lieux_auto(_promo_cand, _interdits_cand):
                                 _dispos = [l for l, c in _capacites_valides.items() if l not in _interdits_cand]
                                 _anciens = _reservations_auto_existantes.get(
@@ -36904,7 +37048,7 @@ if df is not None:
 
                             def _resoudre_affectations_auto(_position):
                                 _noeuds_recherche_auto[0] += 1
-                                if _noeuds_recherche_auto[0] > _limite_noeuds_auto:
+                                if _noeuds_recherche_auto[0] > _limite_noeuds_auto or time.time() > _echeance_auto[0]:
                                     return False
                                 if _position >= len(_ordre_auto):
                                     return True
@@ -36922,54 +37066,174 @@ if df is not None:
                                     _affectations_auto.pop(_promo_cand, None)
                                 return False
 
+                            # ------------------------------------------------------------------
+                            # REPLI PAR CRÉNEAU : si aucun ensemble de lieux FIXE ne convient à toutes
+                            # les promotions, on affecte les lieux créneau par créneau. Un lieu n'est
+                            # alors refusé que s'il est réellement occupé au même moment, et l'erreur
+                            # n'apparaît que si un créneau précis manque vraiment de places.
+                            # ------------------------------------------------------------------
+                            def _repartir_par_creneau_auto():
+                                _items = []
+                                for _p_it in _ordre_auto:
+                                    for _s_it in _slots_auto_par_promo.get(_p_it, []):
+                                        _items.append({"promo": _p_it, "slot": _s_it, "eff": _eff_auto[_p_it]})
+                                _items.sort(key=lambda x: (x["slot"]["date"], x["slot"]["plage"][0],
+                                                           -x["eff"], _exam_norm(x["promo"])))
+                                _affectes_slot = []          # (date, plage, set(lieux), promo)
+                                _resultat_slot = {p: {} for p in _ordre_auto}
+                                _dernier_ensemble = {}
+                                _echecs_slot = []
+                                _cap_totale_slot = sum(_capacites_valides.values())
+                                for _it in _items:
+                                    _p_it, _s_it, _eff_it = _it["promo"], _it["slot"], _it["eff"]
+                                    _d_it, _pl_it = _s_it["date"], _s_it["plage"]
+                                    _interdits_it = set()
+                                    _simultanes_it = []
+                                    for _lieux_ext, _slots_ext, _nom_ext in _slots_autres_depts:
+                                        if any(_d_it == _d_e and _pl_it[0] < _p_e[1] and _p_e[0] < _pl_it[1]
+                                               for _d_e, _p_e in _slots_ext):
+                                            _interdits_it.update(_lieux_ext)
+                                            _simultanes_it.append(str(_nom_ext))
+                                    for _d_a, _pl_a, _lx_a, _pn_a in _affectes_slot:
+                                        if _pn_a != _p_it and _d_a == _d_it and _pl_a[0] < _pl_it[1] and _pl_it[0] < _pl_a[1]:
+                                            _interdits_it.update(_lx_a)
+                                            _simultanes_it.append(str(_pn_a))
+                                    _dispos_it = {l: c for l, c in _capacites_valides.items() if l not in _interdits_it}
+                                    _libres_it = sum(_dispos_it.values())
+                                    if _libres_it < _eff_it:
+                                        _echecs_slot.append({
+                                            "Promotion": _p_it, "Effectif": _eff_it,
+                                            "Motif": (
+                                                f"Créneau {_s_it['display'][0]} — {_s_it['display'][1]} : {_eff_it} étudiants à placer "
+                                                f"mais seulement {_libres_it} place(s) libre(s) sur {_cap_totale_slot} "
+                                                f"(lieux pris au même moment par : {', '.join(sorted(set(_simultanes_it))) or 'aucune promotion'}). "
+                                                f"Augmentez les capacités ou ajoutez des lieux."
+                                            ),
+                                        })
+                                        continue
+                                    _base_it = [l for l in _dernier_ensemble.get(_p_it, []) if l in _dispos_it]
+                                    _choix_it = list(_base_it)
+                                    _cap_choix = sum(_dispos_it[l] for l in _choix_it)
+                                    if _cap_choix < _eff_it:
+                                        if not _choix_it:
+                                            _suffisants = [l for l, c in _dispos_it.items() if c >= _eff_it]
+                                            if _suffisants:
+                                                _choix_it = [min(_suffisants, key=lambda l: (_dispos_it[l], _pe_cle_nat(l)))]
+                                                _cap_choix = _dispos_it[_choix_it[0]]
+                                        for _l_it in sorted((l for l in _dispos_it if l not in _choix_it),
+                                                            key=lambda l: (-_dispos_it[l], _pe_cle_nat(l))):
+                                            if _cap_choix >= _eff_it:
+                                                break
+                                            _choix_it.append(_l_it)
+                                            _cap_choix += _dispos_it[_l_it]
+                                        # Retirer les lieux ajoutés devenus inutiles (le plus petit d'abord).
+                                        for _l_it in sorted([l for l in _choix_it if l not in _base_it], key=lambda l: _dispos_it[l]):
+                                            if _cap_choix - _dispos_it[_l_it] >= _eff_it:
+                                                _choix_it.remove(_l_it)
+                                                _cap_choix -= _dispos_it[_l_it]
+                                    _choix_it = sorted(_choix_it, key=_pe_cle_nat)
+                                    _resultat_slot[_p_it][(_d_it, _pl_it)] = _choix_it
+                                    _dernier_ensemble[_p_it] = _choix_it
+                                    _affectes_slot.append((_d_it, _pl_it, set(_choix_it), _p_it))
+                                return _resultat_slot, _echecs_slot
+
                             _solution_auto = False
+                            _mode_par_creneau_auto = False
+                            _par_creneau_auto = {}
                             if not _echecs_auto:
                                 _solution_auto = _resoudre_affectations_auto(0)
-                            if not _solution_auto and not _echecs_auto:
-                                _echecs_auto.append({
-                                    "Promotion": "Répartition globale",
-                                    "Effectif": sum(_eff_auto.get(p, 0) for p in _promos_auto_a_traiter),
-                                    "Motif": (
-                                        "Aucune combinaison de lieux ne permet de respecter simultanément les capacités "
-                                        "et les chevauchements de toutes les promotions. Augmentez certaines capacités, "
-                                        "ajoutez des lieux ou vérifiez les créneaux."
-                                    ),
-                                })
+                                if not _solution_auto:
+                                    _par_creneau_auto, _echecs_creneau = _repartir_par_creneau_auto()
+                                    if _echecs_creneau:
+                                        _echecs_auto.extend(_echecs_creneau)
+                                    else:
+                                        _mode_par_creneau_auto = True
+                                        _solution_auto = True
 
                             if _echecs_auto:
                                 st.session_state["exam_loc_auto_erreurs"] = _echecs_auto
-                                st.error("Répartition automatique incomplète : augmente les capacités ou ajoute des lieux disponibles. Aucune réservation partielle n'a été enregistrée.")
+                                st.error("Répartition automatique incomplète : au moins un créneau précis manque réellement de places (voir le détail ci-dessous). Aucune réservation partielle n'a été enregistrée.")
                             else:
                                 _nouvelles_reservations = dict(_reservations_auto_existantes)
                                 _nouveaux_plans = dict(st.session_state.setdefault("exam_loc_plan", {}))
                                 _resume_auto = []
+                                _detail_creneaux_auto = []
                                 for _promo_auto in _promos_auto_a_traiter:
                                     _slots_p_auto = _slots_auto_par_promo[_promo_auto]
-                                    _lieux_p_auto = _affectations_auto[_promo_auto]
                                     _cle_p_auto = f"{_exam_norm(_loc_dept)}|{_exam_norm(_promo_auto)}"
+                                    if _mode_par_creneau_auto:
+                                        _par_slot_p = _par_creneau_auto.get(_promo_auto, {})
+                                        _lieux_p_auto = sorted(
+                                            {l for _lx in _par_slot_p.values() for l in _lx}, key=_pe_cle_nat)
+                                        _lieux_par_slot_p, _plan_par_slot_p, _cache_plan_slot = {}, {}, {}
+                                        for _s_pp in _slots_p_auto:
+                                            _k_slot = (_s_pp["date"], _s_pp["plage"])
+                                            _lx_slot = _par_slot_p.get(_k_slot, [])
+                                            _reste_s = list(_matricules_par_promo.get(_exam_norm(_promo_auto), []))
+                                            _rest_eff_s = int(_eff_auto[_promo_auto])
+                                            _effs_s, _mats_s = {}, {}
+                                            for _l_s in _lx_slot:
+                                                _nb_s = min(_capacites_valides[_l_s], _rest_eff_s)
+                                                _effs_s[_l_s] = _nb_s
+                                                _mats_s[_l_s] = _reste_s[:_nb_s]
+                                                _reste_s = _reste_s[_nb_s:]
+                                                _rest_eff_s -= _nb_s
+                                            _cache_plan_slot[_k_slot] = {"effectifs": _effs_s, "matricules": _mats_s}
+                                            _detail_creneaux_auto.append({
+                                                "Promotion": _promo_auto, "Date": _s_pp["display"][0],
+                                                "Horaire": _s_pp["display"][1],
+                                                "Lieux": " + ".join(_lx_slot),
+                                                "Capacité": sum(_capacites_valides[l] for l in _lx_slot),
+                                                "Effectif": _eff_auto[_promo_auto],
+                                            })
+                                        # Toutes les écritures brutes (date, heure) d'un même créneau pointent vers ses lieux.
+                                        _lignes_pp = _df_exam_auto[_df_exam_auto[col_promo].map(_exam_norm).eq(_exam_norm(_promo_auto))]
+                                        for _, _rr in _lignes_pp.iterrows():
+                                            _db, _hb = _exam_txt(_rr.get(col_date, "")), _exam_txt(_rr.get(col_heure, ""))
+                                            if not _db or not _hb:
+                                                continue
+                                            _k_s2 = (_exam_date_auto(_db), _exam_plage(_hb) or (0, 24 * 60))
+                                            if _k_s2 in _par_slot_p:
+                                                _rk2 = (_exam_norm(_db), _exam_norm(_hb))
+                                                _lieux_par_slot_p[_rk2] = list(_par_slot_p[_k_s2])
+                                                _plan_par_slot_p[_rk2] = _cache_plan_slot[_k_s2]
+                                    else:
+                                        _lieux_p_auto = _affectations_auto[_promo_auto]
+                                        _lieux_par_slot_p, _plan_par_slot_p = {}, {}
                                     _slots_keys_p = list(dict.fromkeys(x["raw_key"] for x in _slots_p_auto))
                                     _slots_display_p = {x["raw_key"]: x["display"] for x in _slots_p_auto}
                                     _reste_etu_auto = list(_matricules_par_promo.get(_exam_norm(_promo_auto), []))
                                     _effectif_restant_auto = int(_eff_auto[_promo_auto])
                                     _effectifs_loc_auto = {}
                                     _matricules_loc_auto = {}
-                                    for _lieu_p in _lieux_p_auto:
-                                        _nb_p_lieu = min(_capacites_valides[_lieu_p], _effectif_restant_auto)
-                                        _effectifs_loc_auto[_lieu_p] = _nb_p_lieu
-                                        _matricules_loc_auto[_lieu_p] = _reste_etu_auto[:_nb_p_lieu]
-                                        _reste_etu_auto = _reste_etu_auto[_nb_p_lieu:]
-                                        _effectif_restant_auto -= _nb_p_lieu
+                                    if _mode_par_creneau_auto:
+                                        # Vue d'ensemble : pour chaque lieu, la répartition du premier créneau où il sert.
+                                        for _plan_s in _plan_par_slot_p.values():
+                                            for _l_s, _n_s in _plan_s["effectifs"].items():
+                                                if _l_s not in _effectifs_loc_auto:
+                                                    _effectifs_loc_auto[_l_s] = _n_s
+                                                    _matricules_loc_auto[_l_s] = _plan_s["matricules"].get(_l_s, [])
+                                    else:
+                                        for _lieu_p in _lieux_p_auto:
+                                            _nb_p_lieu = min(_capacites_valides[_lieu_p], _effectif_restant_auto)
+                                            _effectifs_loc_auto[_lieu_p] = _nb_p_lieu
+                                            _matricules_loc_auto[_lieu_p] = _reste_etu_auto[:_nb_p_lieu]
+                                            _reste_etu_auto = _reste_etu_auto[_nb_p_lieu:]
+                                            _effectif_restant_auto -= _nb_p_lieu
                                     _nouvelles_reservations[_cle_p_auto] = {
                                         "departement": _loc_dept, "promotion": _promo_auto,
                                         "lieux": list(_lieux_p_auto), "slots_keys": _slots_keys_p,
                                         "slots_display": _slots_display_p,
                                         "capacites_max": {l: _capacites_valides[l] for l in _lieux_p_auto},
-                                        "origine": "repartition_automatique_globale",
+                                        "lieux_par_slot": _lieux_par_slot_p,
+                                        "origine": ("repartition_automatique_par_creneau" if _mode_par_creneau_auto
+                                                    else "repartition_automatique_globale"),
                                     }
                                     _nouveaux_plans[_cle_p_auto] = {
                                         "departement": _loc_dept, "promotion": _promo_auto,
                                         "effectifs": _effectifs_loc_auto,
                                         "matricules": _matricules_loc_auto,
+                                        "plan_par_slot": _plan_par_slot_p,
                                     }
                                     _resume_auto.append({
                                         "Promotion": _promo_auto, "Effectif": _eff_auto[_promo_auto],
@@ -36977,12 +37241,22 @@ if df is not None:
                                         "Capacité totale": sum(_capacites_valides[l] for l in _lieux_p_auto),
                                         "Nombre de lieux": len(_lieux_p_auto),
                                         "Créneaux d'examen": len(_slots_p_auto),
+                                        "Mode": "Par créneau" if _mode_par_creneau_auto else "Ensemble fixe",
                                     })
                                 st.session_state["exam_loc_reservations"] = _nouvelles_reservations
                                 st.session_state["exam_loc_plan"] = _nouveaux_plans
                                 st.session_state["exam_loc_auto_resume"] = _resume_auto
+                                st.session_state["exam_loc_auto_detail_creneaux"] = _detail_creneaux_auto
                                 st.session_state["exam_loc_auto_erreurs"] = []
-                                st.success(f"Répartition terminée : {len(_resume_auto)} promotions disposent de lieux fixes pour tous leurs examens, sans chevauchement.")
+                                if _mode_par_creneau_auto:
+                                    st.success(
+                                        f"Répartition terminée créneau par créneau : {len(_resume_auto)} promotions placées sans aucun "
+                                        "chevauchement. Aucun ensemble de lieux fixe ne convenait à toutes les promotions "
+                                        "(leurs examens se croisent sur certains créneaux) ; les lieux sont donc attribués "
+                                        "créneau par créneau, en gardant autant que possible les mêmes lieux pour une promotion."
+                                    )
+                                else:
+                                    st.success(f"Répartition terminée : {len(_resume_auto)} promotions disposent de lieux fixes pour tous leurs examens, sans chevauchement.")
 
                         if st.session_state.get("exam_loc_auto_erreurs"):
                             st.dataframe(pd.DataFrame(st.session_state["exam_loc_auto_erreurs"]), hide_index=True, use_container_width=True)
@@ -36990,6 +37264,10 @@ if df is not None:
                         if _resume_auto_aff:
                             st.markdown("**📋 Résultat de la répartition globale enregistrée**")
                             st.dataframe(pd.DataFrame(_resume_auto_aff), hide_index=True, use_container_width=True)
+                            _detail_cren_aff = st.session_state.get("exam_loc_auto_detail_creneaux", [])
+                            if _detail_cren_aff and any(r.get("Mode") == "Par créneau" for r in _resume_auto_aff):
+                                with st.expander("🕒 Détail des lieux par créneau", expanded=False):
+                                    st.dataframe(pd.DataFrame(_detail_cren_aff), hide_index=True, use_container_width=True)
                     else:
                         st.warning("Aucun lieu n'a été trouvé dans le fichier DATA pour ce département.")
                     if not _lieux_reels:
@@ -37049,7 +37327,12 @@ if df is not None:
                             _chevauchement = _slots_courants_cles.intersection(_slots_autres)
                             if not _chevauchement:
                                 continue
-                            for _local_reserve in _reservation.get("lieux", []):
+                            _par_slot_res = _reservation.get("lieux_par_slot") or {}
+                            _lieux_concernes = (
+                                {l for k in _chevauchement for l in _par_slot_res.get(k, _reservation.get("lieux", []))}
+                                if _par_slot_res else set(_reservation.get("lieux", []))
+                            )
+                            for _local_reserve in sorted(_lieux_concernes, key=_pe_cle_nat):
                                 _locaux_occupes.setdefault(_local_reserve, []).append({
                                     "promotion": _reservation.get("promotion", "Autre promotion"),
                                     "departement": _reservation.get("departement", ""),
@@ -37153,7 +37436,12 @@ if df is not None:
                                             continue
                                         _communs = _slots_courants_cles.intersection(set(_reservation.get("slots_keys", [])))
                                         if _communs:
-                                            for _lieu_res in _reservation.get("lieux", []):
+                                            _par_slot_val = _reservation.get("lieux_par_slot") or {}
+                                            _lieux_val = (
+                                                {l for k in _communs for l in _par_slot_val.get(k, _reservation.get("lieux", []))}
+                                                if _par_slot_val else set(_reservation.get("lieux", []))
+                                            )
+                                            for _lieu_res in _lieux_val:
                                                 if _lieu_res in _loc_choisis:
                                                     _conflits_validation.setdefault(_lieu_res, set()).add(_reservation.get("promotion", "Autre promotion"))
                                     if _conflits_validation:
@@ -37897,6 +38185,12 @@ if df is not None:
                     for _k_loc, _r_loc in (_cand_dept or _cand_loc)[:1]:
                         _plan_loc = _plans_loc.get(_k_loc, {})
                         _lieux_res = list(_r_loc.get("lieux", []))
+                        # Répartition par créneau : on prend les lieux réservés pour CE jour et CET horaire.
+                        _lieux_creneau_loc = (_r_loc.get("lieux_par_slot") or {}).get((_exam_norm(jour), _exam_norm(heure)))
+                        if _lieux_creneau_loc:
+                            _lieux_res = list(_lieux_creneau_loc)
+                            _plan_creneau_loc = (_plan_loc.get("plan_par_slot") or {}).get((_exam_norm(jour), _exam_norm(heure)))
+                            _plan_loc = dict(_plan_creneau_loc) if _plan_creneau_loc else {}
                         if _plan_loc.get("effectifs") and set(_plan_loc["effectifs"]) == set(_lieux_res):
                             _effs_loc = dict(_plan_loc["effectifs"])
                         else:  # pas encore de répartition détaillée : répartition équilibrée
