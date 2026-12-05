@@ -31623,87 +31623,6 @@ def _etu_plan_lieux(effectif, locaux):
     return choisis, max(0, reste)
 
 
-
-def _etu_repartir_matricules_par_local(promotions, listes_matricules, quotas_locaux):
-    """
-    Répartit les étudiants de chaque promotion dans les locaux d'un examen commun.
-
-    Chaque local reçoit un quota total, ensuite ventilé proportionnellement aux
-    effectifs encore disponibles de chaque promotion. La méthode des plus forts
-    restes garantit que le quota de chaque local est respecté et que chaque
-    matricule n'est utilisé qu'une seule fois. Elle évite surtout de remplir
-    les premiers locaux avec une seule promotion avant de passer à la suivante.
-    """
-    promos = []
-    restants = {}
-    for promo in promotions or []:
-        p = _pe_txt(promo)
-        if not p or p in restants:
-            continue
-        promos.append(p)
-        vus = set()
-        liste = []
-        for matricule in (listes_matricules or {}).get(p, []):
-            m = _etu_matricule(matricule)
-            if m and m not in vus:
-                vus.add(m)
-                liste.append(m)
-        restants[p] = liste
-
-    resultats = [dict() for _ in (quotas_locaux or [])]
-    for i_local, quota_brut in enumerate(quotas_locaux or []):
-        try:
-            quota = max(0, int(quota_brut))
-        except (TypeError, ValueError):
-            quota = 0
-
-        total_restant = sum(len(restants[p]) for p in promos)
-        a_repartir = min(quota, total_restant)
-        if a_repartir <= 0 or total_restant <= 0:
-            continue
-
-        # Si le local courant absorbe tous les étudiants encore disponibles,
-        # on termine les listes ici sans laisser de matricule de côté.
-        if a_repartir == total_restant:
-            effectifs_locaux = {p: len(restants[p]) for p in promos}
-        else:
-            effectifs_locaux = {}
-            restes = []
-            attribue = 0
-            for ordre, p in enumerate(promos):
-                poids = len(restants[p])
-                numerateur = a_repartir * poids
-                base = numerateur // total_restant
-                reste = numerateur % total_restant
-                effectifs_locaux[p] = min(base, poids)
-                attribue += effectifs_locaux[p]
-                restes.append((reste, -ordre, p))
-
-            places = a_repartir - attribue
-            for _, _, p in sorted(restes, reverse=True):
-                if places <= 0:
-                    break
-                if effectifs_locaux[p] < len(restants[p]):
-                    effectifs_locaux[p] += 1
-                    places -= 1
-
-            # Sécurité en cas de plafond atteint par une petite promotion.
-            while places > 0:
-                candidats = [p for p in promos if effectifs_locaux[p] < len(restants[p])]
-                if not candidats:
-                    break
-                p = max(candidats, key=lambda x: (len(restants[x]) - effectifs_locaux[x], -promos.index(x)))
-                effectifs_locaux[p] += 1
-                places -= 1
-
-        for p in promos:
-            nb = int(effectifs_locaux.get(p, 0))
-            resultats[i_local][p] = list(restants[p][:nb])
-            del restants[p][:nb]
-
-    return resultats
-
-
 def _etu_feuille_nom(texte, deja):
     base = re.sub(r"[\\/*?:\[\]]", "-", _pe_txt(texte))[:31] or "Liste"
     nom, i = base, 2
@@ -31811,25 +31730,12 @@ def _surv_afficher_listes_etudiants(df_planning, df_etu, dept_label=""):
                         format_func=lambda c: f"{c[0]} — {c[1]} ({c[2]})")
 
     def _matricules_ligne_promo(ligne, promo_cible):
-        # Pour les examens communs, les anciennes lignes d'historique sont
-        # recalculées à l'affichage à partir des effectifs locaux et des listes
-        # officielles de chaque promotion. Aucun historique n'est réécrit.
-        _cle_ligne = getattr(ligne, "name", None)
-        if _cle_ligne in _matricules_communs_par_ligne:
-            return list(_matricules_communs_par_ligne[_cle_ligne].get(promo_cible, []))
-
-        # Le champ JSON conserve des listes séparées pour chaque promotion.
+        # Le champ JSON conserve des listes séparées pour chaque promotion dans un même local.
         brut_json = _pe_txt(ligne.get("Matricules par promotion JSON", ""))
         if brut_json:
             try:
                 detail = json.loads(brut_json)
-                if isinstance(detail, dict):
-                    _cle_promo = next(
-                        (k for k in detail if _pe_norm(k) == _pe_norm(promo_cible)),
-                        None
-                    )
-                    if _cle_promo is not None:
-                        return [_pe_txt(m) for m in detail.get(_cle_promo, []) if _pe_txt(m)]
+                return [_pe_txt(m) for m in detail.get(promo_cible, []) if _pe_txt(m)]
             except Exception:
                 pass
         # Compatibilité avec les anciennes affectations : si les matricules étaient
@@ -31859,66 +31765,7 @@ def _surv_afficher_listes_etudiants(df_planning, df_etu, dept_label=""):
                 f"Surveillants : {ligne.get('Permanent responsable du lieu', '')} / {ligne.get('Vacataire co-surveillant', '')}"
                 + (f"   Département : {dept_label}" if dept_label else "")]
 
-    # Conserver l'ordre d'enregistrement des locaux : il correspond à l'ordre
-    # de répartition initial. Pour les examens communs, reconstruire la ventilation
-    # proportionnelle permet aussi de corriger l'affichage des anciens historiques
-    # sans toucher aux enregistrements sauvegardés.
-    lignes = sub[
-        (sub["Matière"] == exam[0])
-        & (sub["Date"] == exam[1])
-        & (sub["Heure"] == exam[2])
-    ].copy()
-    _matricules_communs_par_ligne = {}
-    if not lignes.empty:
-        _promos_exam_commun = []
-        for _, _lg_commun in lignes.iterrows():
-            _promos_exam_commun = _promotions_ligne(_lg_commun)
-            if len(_promos_exam_commun) > 1:
-                break
-        if len(_promos_exam_commun) > 1:
-            _listes_officielles_commun = {
-                _p: [
-                    _pe_txt(m) for m in _etu_promo(std, _p)["Matricule"].tolist()
-                    if _pe_txt(m)
-                ]
-                for _p in _promos_exam_commun
-            }
-            _quotas_locaux_commun = []
-            for _, _lg_commun in lignes.iterrows():
-                try:
-                    _q_local = int(float(_lg_commun.get("Effectif du lieu", 0) or 0))
-                except (TypeError, ValueError):
-                    _q_local = len([
-                        m for m in _pe_txt(_lg_commun.get("Matricules", "")).split(";") if m
-                    ])
-                _quotas_locaux_commun.append(max(0, _q_local))
-            _repartition_historique_commun = _etu_repartir_matricules_par_local(
-                _promos_exam_commun,
-                _listes_officielles_commun,
-                _quotas_locaux_commun,
-            )
-            for _pos_commun, (_idx_commun, _) in enumerate(lignes.iterrows()):
-                if _pos_commun < len(_repartition_historique_commun):
-                    _matricules_communs_par_ligne[_idx_commun] = _repartition_historique_commun[_pos_commun]
-
-            _nb_officiel_commun = sum(len(v) for v in _listes_officielles_commun.values())
-            _nb_affecte_commun = sum(
-                len(m)
-                for detail_local in _repartition_historique_commun
-                for m in detail_local.values()
-            )
-            _total_quotas_locaux_commun = sum(_quotas_locaux_commun)
-            if (
-                _nb_affecte_commun != _nb_officiel_commun
-                or _total_quotas_locaux_commun != _nb_officiel_commun
-            ):
-                st.warning(
-                    f"Contrôle des effectifs de l'examen commun : {_nb_affecte_commun} étudiant(s) "
-                    f"réparti(s) sur {_nb_officiel_commun} étudiant(s) validés ; "
-                    f"les effectifs configurés dans les locaux totalisent {_total_quotas_locaux_commun}. "
-                    "Vérifiez les effectifs locaux si ces totaux ne correspondent pas."
-                )
-
+    lignes = sub[(sub["Matière"] == exam[0]) & (sub["Date"] == exam[1]) & (sub["Heure"] == exam[2])].sort_values("Lieu")
     feuilles = []
     for _, lg in lignes.iterrows():
         d = _liste(lg, promo)
@@ -31941,7 +31788,7 @@ def _surv_afficher_listes_etudiants(df_planning, df_etu, dept_label=""):
     toutes = []
     for i, (_, ex) in enumerate(examens.iterrows(), 1):
         l_ex = sub[(sub["Matière"] == ex["Matière"]) & (sub["Date"] == ex["Date"]) & (sub["Heure"] == ex["Heure"])]
-        for _, lg in l_ex.iterrows():
+        for _, lg in l_ex.sort_values("Lieu").iterrows():
             d = _liste(lg, promo)
             if not d.empty:
                 toutes.append((f"{i:02d} {_pe_txt(lg['Matière'])[:12]} {_pe_txt(lg['Lieu'])[:10]}_{promo}",
@@ -38451,13 +38298,6 @@ if df is not None:
                     _listes_matricules_par_promo = {promo: list(liste_matricules)}
                 curseur = 0
                 _curseurs_promo_common = {p: 0 for p in _listes_matricules_par_promo}
-                _repartition_common_par_local = []
-                if _utiliser_override_common:
-                    _repartition_common_par_local = _etu_repartir_matricules_par_local(
-                        _promos_override,
-                        _listes_matricules_par_promo,
-                        [nb for _, nb in plan_lieux],
-                    )
 
                 _id_exam = (examen["_matiere_base"], _exam_norm(jour), _exam_norm(heure))
                 cle_resp = (examen["_promo_key"], examen["_matiere_base"])
@@ -38476,25 +38316,25 @@ if df is not None:
                         if len(_meilleurs_cours) == 1:
                             responsable_cours = _meilleurs_cours[0]
 
-                for _idx_local, (local, nb_etu) in enumerate(plan_lieux):
+                for local, nb_etu in plan_lieux:
                     _mats_fixes = local.get("matricules")
                     _detail_effectifs_promo = {}
                     _detail_matricules_promo = {}
                     if _utiliser_override_common:
-                        # La répartition est proportionnelle aux effectifs réels de
-                        # chaque promotion, local par local. Les listes restent séparées.
-                        _detail_matricules_promo = dict(
-                            _repartition_common_par_local[_idx_local]
-                            if _idx_local < len(_repartition_common_par_local) else {}
-                        )
-                        _detail_effectifs_promo = {
-                            _p_com: len(_detail_matricules_promo.get(_p_com, []))
-                            for _p_com in _promos_override
-                        }
-                        tranche = [
-                            m for _p_com in _promos_override
-                            for m in _detail_matricules_promo.get(_p_com, [])
-                        ]
+                        # Répartir les places de chaque local entre les promotions, sans
+                        # fusionner leurs listes. L'ordre des promotions est stable et chaque
+                        # matricule n'est affecté qu'une seule fois.
+                        _places_restantes_local = int(nb_etu)
+                        for _p_com in _promos_override:
+                            _liste_p_com = _listes_matricules_par_promo.get(_p_com, [])
+                            _debut_p_com = _curseurs_promo_common.get(_p_com, 0)
+                            _a_prendre_p_com = min(_places_restantes_local, max(0, len(_liste_p_com) - _debut_p_com))
+                            _tranche_p_com = _liste_p_com[_debut_p_com:_debut_p_com + _a_prendre_p_com]
+                            _curseurs_promo_common[_p_com] = _debut_p_com + _a_prendre_p_com
+                            _detail_effectifs_promo[_p_com] = len(_tranche_p_com)
+                            _detail_matricules_promo[_p_com] = list(_tranche_p_com)
+                            _places_restantes_local -= len(_tranche_p_com)
+                        tranche = [m for _p in _promos_override for m in _detail_matricules_promo.get(_p, [])]
                     elif _mats_fixes and len(_mats_fixes) == nb_etu:
                         tranche = list(_mats_fixes)   # liste modifiée à la main (déplacements inclus)
                         _detail_effectifs_promo[promo] = len(tranche)
