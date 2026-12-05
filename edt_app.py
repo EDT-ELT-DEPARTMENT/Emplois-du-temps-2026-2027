@@ -38154,7 +38154,12 @@ if df is not None:
             c2.metric("Épreuves non résolues", len(df_erreurs) if isinstance(df_erreurs, pd.DataFrame) else 0)
             c3.metric("Enseignants mobilisés", len({n for n in df_planning.get("Permanent responsable du lieu", pd.Series(dtype=str)).tolist() + df_planning.get("Vacataire co-surveillant", pd.Series(dtype=str)).tolist() if n}))
             if not df_planning.empty:
-                st.dataframe(df_planning.drop(columns=["Matricules"], errors="ignore"), use_container_width=True, hide_index=True)
+                with st.expander("📋 Détails complets des affectations (tableau)", expanded=False):
+                    st.dataframe(
+                        df_planning.drop(columns=["Matricules"], errors="ignore"),
+                        use_container_width=True,
+                        hide_index=True
+                    )
                 # Contrôle final explicite : aucun enseignant ni local ne doit être dupliqué
                 # sur des plages horaires qui se recouvrent.
                 controles = []
@@ -38174,21 +38179,85 @@ if df is not None:
 
                 sortie = io.BytesIO()
                 with pd.ExcelWriter(sortie, engine="openpyxl") as writer:
-                    df_planning.drop(columns=["Matricules"], errors="ignore").to_excel(
-                        writer, sheet_name="Planning surveillances", index=False)
-                    df_stats_surv.to_excel(writer, sheet_name="Quotas enseignants", index=False)
+                    _df_export_global = df_planning.drop(columns=["Matricules"], errors="ignore").copy()
+                    _df_export_global.to_excel(
+                        writer, sheet_name="Planning surveillances", index=False
+                    )
+                    df_stats_surv.to_excel(
+                        writer, sheet_name="Quotas enseignants", index=False
+                    )
                     if isinstance(df_erreurs, pd.DataFrame) and not df_erreurs.empty:
-                        df_erreurs.to_excel(writer, sheet_name="Affectations impossibles", index=False)
+                        df_erreurs.to_excel(
+                            writer, sheet_name="Affectations impossibles", index=False
+                        )
+
+                    # Une feuille par promotion, y compris les promotions listées
+                    # ensemble dans une même cellule séparée par "/".
+                    _promotions_excel = sorted(
+                        {
+                            _pe_txt(_p)
+                            for _val in _df_export_global.get("Promotion", pd.Series(dtype=str)).tolist()
+                            for _p in re.split(r"\s*/\s*", _pe_txt(_val))
+                            if _pe_txt(_p)
+                        },
+                        key=_pe_cle_nat
+                    )
+                    _noms_feuilles_excel = {
+                        "Planning surveillances", "Quotas enseignants", "Affectations impossibles"
+                    }
+
+                    for _promo_excel in _promotions_excel:
+                        _df_promo_excel = _df_export_global[
+                            _df_export_global["Promotion"].map(
+                                lambda _v: any(
+                                    _pe_norm(_p) == _pe_norm(_promo_excel)
+                                    for _p in re.split(r"\s*/\s*", _pe_txt(_v))
+                                )
+                            )
+                        ].copy()
+
+                        _nom_feuille_base = re.sub(r'[\\/*?:\[\]]', "_", _promo_excel).strip() or "Promotion"
+                        _nom_feuille_base = _nom_feuille_base[:31]
+                        _nom_feuille = _nom_feuille_base
+                        _suffixe_feuille = 2
+                        while _nom_feuille in _noms_feuilles_excel:
+                            _suffixe = f"_{_suffixe_feuille}"
+                            _nom_feuille = _nom_feuille_base[:31-len(_suffixe)] + _suffixe
+                            _suffixe_feuille += 1
+                        _noms_feuilles_excel.add(_nom_feuille)
+
+                        _df_promo_excel.to_excel(
+                            writer, sheet_name=_nom_feuille, index=False
+                        )
+
+                    # Mise en forme homogène de toutes les feuilles.
                     for ws in writer.book.worksheets:
                         ws.freeze_panes = "A2"
-                        ws.auto_filter.ref = ws.dimensions
+                        if ws.max_row >= 1 and ws.max_column >= 1:
+                            ws.auto_filter.ref = ws.dimensions
+                        ws.sheet_view.showGridLines = False
                         for cell in ws[1]:
-                            cell.font = __import__("openpyxl").styles.Font(bold=True, color="FFFFFF")
-                            cell.fill = __import__("openpyxl").styles.PatternFill("solid", fgColor="1E3A8A")
-                            cell.alignment = __import__("openpyxl").styles.Alignment(horizontal="center", vertical="center", wrap_text=True)
+                            cell.font = __import__("openpyxl").styles.Font(
+                                bold=True, color="FFFFFF"
+                            )
+                            cell.fill = __import__("openpyxl").styles.PatternFill(
+                                "solid", fgColor="1E3A8A"
+                            )
+                            cell.alignment = __import__("openpyxl").styles.Alignment(
+                                horizontal="center", vertical="center", wrap_text=True
+                            )
+                        ws.row_dimensions[1].height = 32
                         for col_cells in ws.columns:
-                            largeur = min(max(max(len(str(c.value or "")) for c in col_cells) + 2, 12), 42)
+                            largeur = min(
+                                max(max(len(str(c.value or "")) for c in col_cells) + 2, 12),
+                                42
+                            )
                             ws.column_dimensions[col_cells[0].column_letter].width = largeur
+                        for row_cells in ws.iter_rows(min_row=2):
+                            for cell in row_cells:
+                                cell.alignment = __import__("openpyxl").styles.Alignment(
+                                    vertical="center", wrap_text=True
+                                )
                 sortie.seek(0)
                 st.download_button(
                     "📥 Télécharger le planning complet (Excel)",
