@@ -30657,6 +30657,15 @@ def _surv_grille(df_ref, df_vue, mode, cible, titre, sous_titre):
             blocs = []
             for m in sorted(par_mat, key=str.casefold):
                 lignes = []
+                # Matière commune : on indique avec quelle(s) autre(s) promotion(s) elle est partagée.
+                _autres_communes = []
+                if cible:
+                    for _r_c in par_mat[m]:
+                        for _p_c in re.split(r"\s*/\s*", _pe_txt(_r_c.get("Promotion"))):
+                            if _p_c and _pe_norm(_p_c) != _pe_norm(cible) and _p_c not in _autres_communes:
+                                _autres_communes.append(_p_c)
+                if _autres_communes:
+                    lignes.append(("Matière commune avec", ", ".join(_autres_communes)))
                 for r in sorted(par_mat[m], key=lambda x: _pe_norm(x.get("Lieu"))):
                     charge_matiere = _pe_txt(
                         r.get("Chargé de matière", r.get("Responsable du cours (prioritaire)", ""))
@@ -30696,10 +30705,57 @@ def _surv_grille(df_ref, df_vue, mode, cible, titre, sous_titre):
             "cells": cells, "couleurs": couleurs}
 
 
-def _surv_grille_promotion(df_planning, promo, dept_label=""):
-    vue = df_planning[df_planning["Promotion"].map(_pe_txt) == _pe_txt(promo)]
-    sous = (f"Département : {dept_label} — " if dept_label else "") + f"Généré le {datetime.now().strftime('%d/%m/%Y %H:%M')}"
-    return _surv_grille(df_planning, vue, "promo", None, f"EDT de surveillance — Promotion {promo}", sous)
+def _surv_parts_promotion(valeur):
+    """Promotions d'une cellule : « ING1 / L1MCIL » -> ['ING1', 'L1MCIL']."""
+    return [p for p in re.split(r"\s*/\s*", _pe_txt(valeur)) if p]
+
+
+def _surv_promos_individuelles(df_planning):
+    """Promotions individuelles (les cellules combinées « A / B » sont éclatées)."""
+    if df_planning is None or df_planning.empty or "Promotion" not in df_planning.columns:
+        return []
+    return sorted({p for v in df_planning["Promotion"] for p in _surv_parts_promotion(v)}, key=_pe_cle_nat)
+
+
+def _surv_lignes_promotion(df_planning, promo, portee="tout", communes=None, matieres=None):
+    """Lignes du planning concernant une promotion.
+
+    portee   : "tout" (propres + communes), "propres" ou "communes"
+    communes : liste des combinaisons communes à garder (ex. ["ING1 / L1MCIL"]) ; None = toutes
+    matieres : liste des matières à garder ; None = toutes
+    """
+    cle = _pe_norm(promo)
+    communes_n = None if communes is None else {_pe_norm(c) for c in communes}
+    matieres_n = None if matieres is None else {_pe_norm(m) for m in matieres}
+    masque = []
+    for _, r in df_planning.iterrows():
+        parts = _surv_parts_promotion(r.get("Promotion"))
+        if cle not in {_pe_norm(p) for p in parts}:
+            masque.append(False)
+            continue
+        est_commune = len(parts) > 1
+        if portee == "propres" and est_commune:
+            masque.append(False)
+        elif portee == "communes" and not est_commune:
+            masque.append(False)
+        elif est_commune and communes_n is not None and _pe_norm(r.get("Promotion")) not in communes_n:
+            masque.append(False)
+        elif matieres_n is not None and _pe_norm(r.get("Matière")) not in matieres_n:
+            masque.append(False)
+        else:
+            masque.append(True)
+    return df_planning[pd.Series(masque, index=df_planning.index, dtype=bool)]
+
+
+def _surv_grille_promotion(df_planning, promo, dept_label="", portee="tout", communes=None, matieres=None):
+    """EDT de surveillance d'une promotion : matières propres + matières communes dans un même EDT."""
+    vue = _surv_lignes_promotion(df_planning, promo, portee, communes, matieres)
+    libelle_portee = {"tout": "matières propres + matières communes",
+                      "propres": "matières propres uniquement",
+                      "communes": "matières communes uniquement"}.get(portee, "")
+    sous = ((f"Département : {dept_label} — " if dept_label else "") + libelle_portee
+            + f" — Généré le {datetime.now().strftime('%d/%m/%Y %H:%M')}")
+    return _surv_grille(df_planning, vue, "promo", promo, f"EDT de surveillance — Promotion {promo}", sous)
 
 
 def _surv_grille_enseignant(df_planning, nom, dept_label=""):
@@ -30828,7 +30884,7 @@ def _surv_html_document(g):
 
 
 # ── EXCEL ───────────────────────────────────────────────────────────────────
-def _surv_excel_bytes(g):
+def _surv_excel_feuille(wb, ws, g):
     """Grille colorée : horaires en lignes (verticalement), jours en colonnes (horizontalement).
     Une cellule colorée par matière ; largeurs et hauteurs adaptées au contenu."""
     from openpyxl import Workbook
@@ -30841,9 +30897,14 @@ def _surv_excel_bytes(g):
     except Exception:          # anciennes versions d'openpyxl : texte simple
         riche = False
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = (re.sub(r"[\\/*?:\[\]]", "_", g["titre"].replace("EDT de surveillance — ", ""))[:31]) or "EDT"
+    _base_nom = g.get("feuille") or g["titre"].replace("EDT de surveillance — ", "")
+    _base_nom = (re.sub(r"[\\/*?:\[\]]", "_", _base_nom)[:31]).strip() or "EDT"
+    _pris = {s.casefold() for s in wb.sheetnames if s != ws.title}
+    _nom, _n = _base_nom, 2
+    while _nom.casefold() in _pris:
+        _suf = f" ({_n})"
+        _nom, _n = _base_nom[:31 - len(_suf)] + _suf, _n + 1
+    ws.title = _nom
     ws.sheet_view.showGridLines = False
     slots, jours, cells = g["slots"], g["jours"], g["cells"]
     nb_col = 1 + len(jours)
@@ -30978,97 +31039,119 @@ def _surv_excel_bytes(g):
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.print_title_rows = f"{hr}:{hr}"
     ws.page_margins.left = ws.page_margins.right = 0.4
+
+
+def _surv_excel_bytes(g, grilles_sup=None):
+    """Classeur Excel : une feuille colorée par grille (horaires en lignes, jours en colonnes).
+    `g` = grille principale ; `grilles_sup` = grilles supplémentaires (une feuille chacune)."""
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    _surv_excel_feuille(wb, ws, g)
+    for g2 in (grilles_sup or []):
+        _surv_excel_feuille(wb, wb.create_sheet(), g2)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 
 # ── PDF ─────────────────────────────────────────────────────────────────────
-def _surv_pdf_bytes(g):
-    """PDF en grille colorée : horaires en lignes, jours en colonnes (A3 si plus de 6 jours)."""
+def _surv_pdf_bytes(g, grilles_sup=None):
+    """PDF en grille colorée : horaires en lignes, jours en colonnes (A3 si plus de 6 jours).
+    Une page (ou plus) par grille : `g` puis `grilles_sup`."""
     from reportlab.lib.pagesizes import A4, A3, landscape
     from reportlab.lib import colors as rl_colors
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import cm as rl_cm
     from reportlab.lib.enums import TA_CENTER
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
 
     x = _xml_escape_grp
-    slots, jours, cells = g["slots"], g["jours"], g["cells"]
-    if not slots or not jours:
+    toutes = [t for t in [g] + list(grilles_sup or []) if t["slots"] and t["jours"]]
+    if not toutes:
         return None
     f_n, f_b = _surv_police_pdf()
     buf = io.BytesIO()
-    page = landscape(A3) if len(jours) > 6 else landscape(A4)
+    page = landscape(A3) if max(len(t["jours"]) for t in toutes) > 6 else landscape(A4)
     marge = 1 * rl_cm
     doc = SimpleDocTemplate(buf, pagesize=page, leftMargin=marge, rightMargin=marge,
-                            topMargin=marge, bottomMargin=marge, title=g["titre"])
+                            topMargin=marge, bottomMargin=marge, title=toutes[0]["titre"])
     hexc = rl_colors.HexColor
-    taille = 8.2 if len(jours) > 6 else 8.8
-    st_titre = ParagraphStyle("surv_t", fontName=f_b, fontSize=16, leading=19, textColor=hexc("#1e3a8a"), spaceAfter=3)
-    st_sous = ParagraphStyle("surv_s", fontName=f_n, fontSize=9, leading=11, textColor=hexc("#475569"), spaceAfter=8)
-    st_head = ParagraphStyle("surv_h", fontName=f_b, fontSize=10, leading=12, textColor=rl_colors.white, alignment=TA_CENTER)
-    st_pied = ParagraphStyle("surv_p", fontName=f_n, fontSize=7.5, leading=9, textColor=hexc("#64748b"), alignment=TA_CENTER)
-    st_cell = ParagraphStyle("surv_c", fontName=f_n, fontSize=taille, leading=taille * 1.28, textColor=hexc("#0f172a"))
 
-    largeur_utile = page[0] - 2 * marge
-    w_h = 2.8 * rl_cm
-    poids = []
-    for k, _jl, _dl in jours:
-        m = 24
+    def _pdf_une_grille(g):
+        slots, jours, cells = g["slots"], g["jours"], g["cells"]
+        taille = 8.2 if len(jours) > 6 else 8.8
+        st_titre = ParagraphStyle("surv_t", fontName=f_b, fontSize=16, leading=19, textColor=hexc("#1e3a8a"), spaceAfter=3)
+        st_sous = ParagraphStyle("surv_s", fontName=f_n, fontSize=9, leading=11, textColor=hexc("#475569"), spaceAfter=8)
+        st_head = ParagraphStyle("surv_h", fontName=f_b, fontSize=10, leading=12, textColor=rl_colors.white, alignment=TA_CENTER)
+        st_pied = ParagraphStyle("surv_p", fontName=f_n, fontSize=7.5, leading=9, textColor=hexc("#64748b"), alignment=TA_CENTER)
+        st_cell = ParagraphStyle("surv_c", fontName=f_n, fontSize=taille, leading=taille * 1.28, textColor=hexc("#0f172a"))
+
+        largeur_utile = page[0] - 2 * marge
+        w_h = 2.8 * rl_cm
+        poids = []
+        for k, _jl, _dl in jours:
+            m = 24
+            for s in slots:
+                for b in cells.get((k, s), []):
+                    m = max(m, len(b["titre"]) * 0.9, *[len(f"{l} : {v}") for l, v, _n in _surv_lignes_compactes(b)] or [0])
+            poids.append(min(m, 55))
+        reste = largeur_utile - w_h
+        col_w = [w_h] + [reste * p / sum(poids) for p in poids]
+
+        data = [[Paragraph("Horaire", st_head)] + [
+            Paragraph(f"{x(jl)}<br/>{x(dl)}" if dl else x(jl), st_head) for _k, jl, dl in jours]]
+        sty = [
+            ("BACKGROUND", (0, 0), (0, 0), hexc("#0f172a")),
+            ("BACKGROUND", (1, 0), (-1, 0), hexc("#1e3a8a")),
+            ("GRID", (0, 0), (-1, -1), 0.5, hexc("#94a3b8")),
+            ("VALIGN", (0, 0), (-1, 0), "MIDDLE"),
+            ("VALIGN", (0, 1), (0, -1), "MIDDLE"),
+            ("VALIGN", (1, 1), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ]
+        ri = 1
         for s in slots:
-            for b in cells.get((k, s), []):
-                m = max(m, len(b["titre"]) * 0.9, *[len(f"{l} : {v}") for l, v, _n in _surv_lignes_compactes(b)] or [0])
-        poids.append(min(m, 55))
-    reste = largeur_utile - w_h
-    col_w = [w_h] + [reste * p / sum(poids) for p in poids]
+            n = max([len(cells.get((k, s), [])) for k, _jl, _dl in jours] + [1])
+            hbg, hfg = _surv_couleur_horaire(g, s)
+            st_h = ParagraphStyle("surv_hz" + hbg.lstrip("#"), fontName=f_b, fontSize=10.5, leading=12.5,
+                                  textColor=hexc(hfg), alignment=TA_CENTER)
+            premiere = ri
+            for i in range(n):
+                ligne = [Paragraph(x(s), st_h)]           # l'horaire est répété sur chaque sous-ligne
+                sty.append(("BACKGROUND", (0, ri), (0, ri), hexc(hbg)))
+                for j, (k, _jl, _dl) in enumerate(jours, 1):
+                    blocs = cells.get((k, s), [])
+                    if i >= len(blocs):
+                        ligne.append("")
+                        sty.append(("BACKGROUND", (j, ri), (j, ri), hexc("#f8fafc")))
+                        continue
+                    b = blocs[i]
+                    bg, fg = _surv_couleur(g, b["titre"])
+                    corps = f'<font name="{f_b}" color="{fg}">{x(b["titre"])}</font>'
+                    for lab, val, nouveau in _surv_lignes_compactes(b):
+                        corps += ("<br/><br/>" if nouveau else "<br/>") + f'<font color="#475569">{x(lab)} :</font> <font name="{f_b}">{x(val)}</font>'
+                    ligne.append(Paragraph(corps, st_cell))
+                    sty.append(("BACKGROUND", (j, ri), (j, ri), hexc(bg)))
+                    sty.append(("LINEBEFORE", (j, ri), (j, ri), 2.4, hexc(fg)))
+                data.append(ligne)
+                ri += 1
+            sty.append(("LINEABOVE", (0, premiere), (-1, premiere), 1.8, hexc("#1e3a8a")))
+        table = Table(data, colWidths=col_w, repeatRows=1)
+        table.setStyle(TableStyle(sty))
+        return [
+            Paragraph(x(g["titre"]), st_titre), Paragraph(x(g["sous_titre"]), st_sous), table,
+            Spacer(1, 0.3 * rl_cm),
+            Paragraph("Plateforme de gestion des EDTs - Département d'Électrotechnique - UDL-SBA", st_pied),
+        ]
 
-    data = [[Paragraph("Horaire", st_head)] + [
-        Paragraph(f"{x(jl)}<br/>{x(dl)}" if dl else x(jl), st_head) for _k, jl, dl in jours]]
-    sty = [
-        ("BACKGROUND", (0, 0), (0, 0), hexc("#0f172a")),
-        ("BACKGROUND", (1, 0), (-1, 0), hexc("#1e3a8a")),
-        ("GRID", (0, 0), (-1, -1), 0.5, hexc("#94a3b8")),
-        ("VALIGN", (0, 0), (-1, 0), "MIDDLE"),
-        ("VALIGN", (0, 1), (0, -1), "MIDDLE"),
-        ("VALIGN", (1, 1), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-        ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-    ]
-    ri = 1
-    for s in slots:
-        n = max([len(cells.get((k, s), [])) for k, _jl, _dl in jours] + [1])
-        hbg, hfg = _surv_couleur_horaire(g, s)
-        st_h = ParagraphStyle("surv_hz" + hbg.lstrip("#"), fontName=f_b, fontSize=10.5, leading=12.5,
-                              textColor=hexc(hfg), alignment=TA_CENTER)
-        premiere = ri
-        for i in range(n):
-            ligne = [Paragraph(x(s), st_h)]           # l'horaire est répété sur chaque sous-ligne
-            sty.append(("BACKGROUND", (0, ri), (0, ri), hexc(hbg)))
-            for j, (k, _jl, _dl) in enumerate(jours, 1):
-                blocs = cells.get((k, s), [])
-                if i >= len(blocs):
-                    ligne.append("")
-                    sty.append(("BACKGROUND", (j, ri), (j, ri), hexc("#f8fafc")))
-                    continue
-                b = blocs[i]
-                bg, fg = _surv_couleur(g, b["titre"])
-                corps = f'<font name="{f_b}" color="{fg}">{x(b["titre"])}</font>'
-                for lab, val, nouveau in _surv_lignes_compactes(b):
-                    corps += ("<br/><br/>" if nouveau else "<br/>") + f'<font color="#475569">{x(lab)} :</font> <font name="{f_b}">{x(val)}</font>'
-                ligne.append(Paragraph(corps, st_cell))
-                sty.append(("BACKGROUND", (j, ri), (j, ri), hexc(bg)))
-                sty.append(("LINEBEFORE", (j, ri), (j, ri), 2.4, hexc(fg)))
-            data.append(ligne)
-            ri += 1
-        sty.append(("LINEABOVE", (0, premiere), (-1, premiere), 1.8, hexc("#1e3a8a")))
-    table = Table(data, colWidths=col_w, repeatRows=1)
-    table.setStyle(TableStyle(sty))
-    doc.build([
-        Paragraph(x(g["titre"]), st_titre), Paragraph(x(g["sous_titre"]), st_sous), table,
-        Spacer(1, 0.3 * rl_cm),
-        Paragraph("Plateforme de gestion des EDTs - Département d'Électrotechnique - UDL-SBA", st_pied),
-    ])
+    story = []
+    for _i_g, _gr in enumerate(toutes):
+        if _i_g:
+            story.append(PageBreak())
+        story.extend(_pdf_une_grille(_gr))
+    doc.build(story)
     return buf.getvalue()
 
 
@@ -31095,13 +31178,72 @@ def _surv_boutons_telechargement(g, nom_fichier, cle):
 def _surv_afficher_grilles(df_planning, dept_label=""):
     """Sections « EDT par promotion » et « EDT individuel » (grilles colorées + téléchargements)."""
     st.subheader("5. 📅 EDT de surveillance par promotion")
-    promos = sorted({_pe_txt(v) for v in df_planning["Promotion"] if _pe_txt(v)}, key=_pe_cle_nat)
+    # Les cellules « ING1 / L1MCIL » (matières communes) sont éclatées : choisir ING1 permet
+    # d'afficher dans un même EDT les matières propres à ING1 ET les matières communes.
+    promos = _surv_promos_individuelles(df_planning)
     if promos:
         promo_sel = st.selectbox("🎓 Choisir la promotion", promos, key=_surv_cle("exam_grille_promo", promos))
-        g = _surv_grille_promotion(df_planning, promo_sel, dept_label)
-        st.markdown(_surv_html_table(g), unsafe_allow_html=True)
-        _surv_boutons_telechargement(g, f"EDT_Surveillance_{_surv_nom_fichier(promo_sel)}",
-                                     f"exam_dl_promo_{_surv_nom_fichier(promo_sel)}")
+        cle_promo = _pe_norm(promo_sel)
+        combos = sorted(
+            {_pe_txt(v) for v in df_planning["Promotion"]
+             if cle_promo in {_pe_norm(p) for p in _surv_parts_promotion(v)}},
+            key=_pe_cle_nat)
+        communes_dispo = [c for c in combos if len(_surv_parts_promotion(c)) > 1]
+
+        portee = "tout"
+        if communes_dispo:
+            options_portee = {
+                "📚 Propres + communes (EDT unique)": "tout",
+                "📘 Matières propres uniquement": "propres",
+                "🔗 Matières communes uniquement": "communes",
+            }
+            choix_portee = st.radio(
+                "📚 Matières à afficher dans l'EDT", list(options_portee), horizontal=True,
+                key=_surv_cle("exam_grille_portee", [promo_sel] + communes_dispo))
+            portee = options_portee[choix_portee]
+        else:
+            st.caption(f"ℹ️ Aucune matière commune pour {promo_sel} dans le planning généré : "
+                       "seules ses matières propres sont affichées.")
+
+        communes_sel = None
+        if communes_dispo and portee != "propres":
+            communes_sel = st.multiselect(
+                "🔗 Matières communes à inclure (promotions associées)", communes_dispo,
+                default=communes_dispo,
+                key=_surv_cle("exam_grille_communes", [promo_sel, portee] + communes_dispo))
+
+        vue_base = _surv_lignes_promotion(df_planning, promo_sel, portee, communes_sel)
+        matieres_dispo = sorted({_pe_txt(v) for v in vue_base["Matière"] if _pe_txt(v)}, key=str.casefold)
+        matieres_sel = None
+        if matieres_dispo:
+            choix_mat = st.multiselect(
+                "📖 Matières à afficher (retirer pour les masquer)", matieres_dispo, default=matieres_dispo,
+                key=_surv_cle("exam_grille_matieres",
+                              [promo_sel, portee, "|".join(communes_sel or [])] + matieres_dispo))
+            if len(choix_mat) != len(matieres_dispo):
+                matieres_sel = choix_mat
+
+        if not matieres_dispo:
+            st.info(f"Aucune matière à afficher pour {promo_sel} avec ces choix.")
+        elif matieres_sel is not None and not matieres_sel:
+            st.info("Sélectionne au moins une matière pour afficher l'EDT.")
+        else:
+            g = _surv_grille_promotion(df_planning, promo_sel, dept_label, portee, communes_sel, matieres_sel)
+            vue_finale = _surv_lignes_promotion(df_planning, promo_sel, portee, communes_sel, matieres_sel)
+            nb_comm = len({_pe_txt(r["Matière"]) for _, r in vue_finale.iterrows()
+                           if len(_surv_parts_promotion(r.get("Promotion"))) > 1})
+            nb_prop = len({_pe_txt(r["Matière"]) for _, r in vue_finale.iterrows()
+                           if len(_surv_parts_promotion(r.get("Promotion"))) <= 1})
+            st.caption(f"📌 {nb_prop} matière(s) propre(s) · 🔗 {nb_comm} matière(s) commune(s) affichée(s) "
+                       "(les matières communes indiquent « Matière commune avec … »).")
+            st.markdown(_surv_html_table(g), unsafe_allow_html=True)
+            suffixe_portee = {"tout": "_propres_et_communes" if communes_dispo else "",
+                              "propres": "_propres", "communes": "_communes"}[portee]
+            if matieres_sel is not None:
+                suffixe_portee += "_selection"
+            _surv_boutons_telechargement(
+                g, f"EDT_Surveillance_{_surv_nom_fichier(promo_sel)}{suffixe_portee}",
+                f"exam_dl_promo_{_surv_nom_fichier(promo_sel)}{suffixe_portee}")
     else:
         st.info("Aucune promotion dans le planning généré.")
 
@@ -31116,6 +31258,116 @@ def _surv_afficher_grilles(df_planning, dept_label=""):
                                      f"exam_dl_ens_{_surv_nom_fichier(ens_sel)}")
     else:
         st.info("Aucun enseignant affecté dans le planning généré.")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 📅 PLANNING DES EXAMENS EN GRILLE (horaires en VERTICAL, jours en HORIZONTAL)
+#    Exports Excel / PDF colorés, cellules adaptées au texte (réutilise le moteur « surveillance »).
+# ─────────────────────────────────────────────────────────────────────────────
+def _peg_reference(store):
+    """Jours (colonnes) et créneaux (lignes) de toutes les épreuves programmées :
+    toutes les grilles exportées partagent ainsi les mêmes axes."""
+    jours, slots = {}, set()
+    for _k, e in _pe_actives(store):
+        if not _pe_est_programme(e):
+            continue
+        cle, jl, dl = _surv_info_date(e["date"])
+        jours[cle] = (jl, dl)
+        slots.add(_pe_txt(e["creneau"]))
+    slots = sorted(slots, key=lambda s: (_pe_plage(s) or (9999, 9999), s))
+    return [(k, jours[k][0], jours[k][1]) for k in sorted(jours)], slots
+
+
+def _peg_promos_programmees(store):
+    return sorted({e["promo"] for _k, e in _pe_actives(store) if _pe_est_programme(e)}, key=_pe_cle_nat)
+
+
+def _peg_grille(store, promos_sel, portee="tout", promo_unique=None):
+    """Grille du planning des examens.
+
+    promo_unique=None : grille globale des promotions sélectionnées (une matière commune = un seul bloc,
+                        coloré par promotion/combinaison de promotions).
+    promo_unique="X"  : grille de la promotion X (matières propres + communes, selon `portee`).
+    portee            : "tout" | "propres" | "communes"
+    """
+    jours_l, slots = _peg_reference(store)
+    cibles = {_pe_norm(promo_unique)} if promo_unique else {_pe_norm(p) for p in promos_sel}
+    cells, blocs_fusion, ensembles = {}, {}, {}
+
+    for k, e in _pe_actives(store):
+        if not _pe_est_programme(e) or _pe_norm(e["promo"]) not in cibles:
+            continue
+        autres = _pe_commune_avec(store, k)
+        est_commune = bool(autres)
+        if portee == "propres" and est_commune:
+            continue
+        if portee == "communes" and not est_commune:
+            continue
+        cle_date = _surv_info_date(e["date"])[0]
+        creneau = _pe_txt(e["creneau"])
+        charge = _pe_txt(e.get("charge")) or "Non renseigné"
+        if promo_unique:
+            lignes = [("Chargé de matière", charge)]
+            if est_commune:
+                lignes.append(("Matière commune avec", ", ".join(autres)))
+            cells.setdefault((cle_date, creneau), []).append({"titre": _pe_txt(e["matiere"]), "lignes": lignes})
+            continue
+        # grille globale : fusion des épreuves d'un même groupe de matière commune
+        promos_bloc = sorted({e["promo"], *autres}, key=_pe_cle_nat)
+        ident = e.get("groupe") or k
+        cle_bloc = (cle_date, creneau, ident)
+        if cle_bloc not in blocs_fusion:
+            blocs_fusion[cle_bloc] = {"matieres": [], "charges": [], "promos": promos_bloc}
+        b = blocs_fusion[cle_bloc]
+        if _pe_txt(e["matiere"]) not in b["matieres"]:
+            b["matieres"].append(_pe_txt(e["matiere"]))
+        if charge not in b["charges"]:
+            b["charges"].append(charge)
+
+    couleurs = {}
+    if promo_unique:
+        for lst in cells.values():
+            lst.sort(key=lambda b: b["titre"].casefold())
+        noms = sorted({b["titre"] for lst in cells.values() for b in lst}, key=str.casefold)
+        couleurs = {m: _SURV_PALETTE[i % len(_SURV_PALETTE)] for i, m in enumerate(noms)}
+        titre = f"Planning des examens — Promotion {promo_unique}"
+        feuille = _pe_txt(promo_unique)
+    else:
+        for (cle_date, creneau, _ident), b in blocs_fusion.items():
+            promos_txt = " / ".join(b["promos"])
+            ensembles.setdefault(promos_txt, len(ensembles))
+            titre_bloc = f"{' / '.join(b['matieres'])} ({promos_txt})"
+            cells.setdefault((cle_date, creneau), []).append({
+                "titre": titre_bloc,
+                "lignes": [("Chargé de matière", " / ".join(b["charges"]))],
+                "_promos": promos_txt,
+            })
+        ordre = {p: i for i, p in enumerate(sorted(ensembles, key=_pe_cle_nat))}
+        for lst in cells.values():
+            lst.sort(key=lambda b: (_pe_cle_nat(b["_promos"]), b["titre"].casefold()))
+            for b in lst:
+                couleurs[b["titre"]] = _SURV_PALETTE[ordre[b["_promos"]] % len(_SURV_PALETTE)]
+        titre = "Planning des examens — Grille globale"
+        feuille = "Grille globale"
+
+    libelle_portee = {"tout": "toutes les matières (propres + communes)", "propres": "matières propres uniquement",
+                      "communes": "matières communes uniquement"}.get(portee, "")
+    sous = f"{libelle_portee} — Généré le {datetime.now().strftime('%d/%m/%Y %H:%M')}"
+    if not promo_unique:
+        sous = "Promotions : " + ", ".join(sorted(promos_sel, key=_pe_cle_nat)) + " — " + sous
+    return {"titre": titre, "sous_titre": sous, "jours": jours_l, "slots": slots,
+            "cells": cells, "couleurs": couleurs, "feuille": feuille}
+
+
+def _peg_liste_grilles(store, promos_sel, portee="tout", globale=True, par_promo=True):
+    """Grilles à exporter (celles sans aucune épreuve sont ignorées)."""
+    grilles = []
+    if globale and promos_sel:
+        grilles.append(_peg_grille(store, promos_sel, portee))
+    if par_promo:
+        for p in sorted(promos_sel, key=_pe_cle_nat):
+            grilles.append(_peg_grille(store, promos_sel, portee, promo_unique=p))
+    return [g for g in grilles if g["cells"]]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -32236,6 +32488,68 @@ def run_programmation_examens():
                 f"programmation_examens_{datetime.now().strftime('%d_%m_%Y')}.json", "application/json",
                 use_container_width=True, key="pe_dl_json",
             )
+        # ── 📅 Planning Examens en grille (Excel + PDF colorés) ────────────────────────
+        st.markdown("---")
+        st.markdown("#### 📅 Planning des examens — Grille colorée (horaires en vertical, jours en horizontal)")
+        promos_prog = _peg_promos_programmees(store)
+        if not promos_prog:
+            st.info("Aucune épreuve programmée : la grille sera disponible dès qu'une date et un créneau seront posés.")
+        else:
+            gc1, gc2 = st.columns([3, 2])
+            promos_exp = gc1.multiselect(
+                "🎓 Promotions à inclure", promos_prog, default=promos_prog,
+                key=_surv_cle("pe_grille_promos", promos_prog))
+            options_portee_pe = {
+                "📚 Toutes les matières (propres + communes)": "tout",
+                "📘 Matières propres uniquement": "propres",
+                "🔗 Matières communes uniquement": "communes",
+            }
+            choix_portee_pe = gc2.radio("📚 Matières à afficher", list(options_portee_pe),
+                                        key=_surv_cle("pe_grille_portee", promos_prog))
+            portee_pe = options_portee_pe[choix_portee_pe]
+            gc3, gc4 = st.columns(2)
+            globale_pe = gc3.checkbox("🌐 Grille globale (toutes les promotions choisies dans un même tableau)",
+                                      value=True, key=_surv_cle("pe_grille_globale", promos_prog))
+            par_promo_pe = gc4.checkbox("🎓 Une grille par promotion (une feuille Excel / une page PDF chacune)",
+                                        value=True, key=_surv_cle("pe_grille_parpromo", promos_prog))
+            nb_non_prog = sum(1 for _k, e in _pe_actives(store) if not _pe_est_programme(e))
+            if nb_non_prog:
+                st.caption(f"ℹ️ {nb_non_prog} épreuve(s) « à programmer » ne figurent pas dans la grille "
+                           "(date ou créneau manquant).")
+            grilles_pe = _peg_liste_grilles(store, promos_exp, portee_pe, globale_pe, par_promo_pe) if promos_exp else []
+            if not grilles_pe:
+                st.warning("Rien à exporter avec ces choix : sélectionne au moins une promotion, une grille "
+                           "(globale ou par promotion) et vérifie le filtre des matières.")
+            else:
+                noms_apercu = [g_["feuille"] for g_ in grilles_pe]
+                apercu = st.selectbox("👁️ Aperçu de la grille", noms_apercu,
+                                      key=_surv_cle("pe_grille_apercu", noms_apercu))
+                st.markdown(_surv_html_table(grilles_pe[noms_apercu.index(apercu)]), unsafe_allow_html=True)
+                date_fichier = datetime.now().strftime('%d_%m_%Y')
+                dx1, dx2 = st.columns(2)
+                try:
+                    xlsx_pe = _surv_excel_bytes(grilles_pe[0], grilles_pe[1:])
+                except Exception as exc:
+                    xlsx_pe = None
+                    st.error(f"❌ Excel indisponible : {exc}")
+                if xlsx_pe:
+                    dx1.download_button(
+                        "📥 Planning Examens Grille (Excel)", xlsx_pe,
+                        f"Planning_Examens_Grille_{date_fichier}.xlsx",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True, key="pe_dl_grille_xlsx")
+                try:
+                    pdf_pe = _surv_pdf_bytes(grilles_pe[0], grilles_pe[1:])
+                except Exception:
+                    pdf_pe = None
+                if pdf_pe:
+                    dx2.download_button(
+                        "📄 Planning Examens Grille (PDF)", pdf_pe,
+                        f"Planning_Examens_Grille_{date_fichier}.pdf", "application/pdf",
+                        use_container_width=True, key="pe_dl_grille_pdf")
+                else:
+                    dx2.button("📄 PDF indisponible", disabled=True, use_container_width=True, key="pe_dl_grille_pdf_off")
+        st.markdown("---")
         st.caption("La programmation est enregistrée automatiquement (fichier « programmation_examens.json »). "
                    "Si le serveur est réinitialisé, restaurez-la avec une sauvegarde JSON.")
         up = st.file_uploader("📤 Restaurer une sauvegarde JSON", type=["json"], key=f"pe_upload_{pver}")
