@@ -26844,6 +26844,19 @@ def afficher_ressources_pedagogiques(user_data, df_edt, role="enseignant", previ
                     st.write(pub.get("contenu"))
                 _pedagogie_afficher_fichiers(pub, "etu")
 
+PFE_OPTION_TOUTES_PROMOTIONS = "Toutes les promotions éligibles"
+PFE_VALEUR_TOUTES_PROMOTIONS = "TOUTES"
+
+
+def _pfe_sujet_visible_promotion(sujet, promo_etudiant):
+    """Un sujet est visible si aucune promotion n'est ciblée (anciens sujets), si toutes les promotions
+    éligibles sont ciblées, ou si la promotion ciblée est celle de l'étudiant."""
+    cible = _pfe_clean((sujet or {}).get("promotion_cible", "")).upper()
+    if cible in ("", PFE_VALEUR_TOUTES_PROMOTIONS):
+        return True
+    return cible == _pfe_clean(promo_etudiant).upper()
+
+
 def _pfe_est_eligible_etudiant(fiche):
     """L'éligibilité est déterminée exclusivement par la promotion officielle."""
     return bool(fiche and _pfe_clean(fiche.get("promotion", "")).upper() in PFE_PROMOTIONS_AUTORISEES)
@@ -27060,8 +27073,10 @@ def _pfe_rendre_page_etudiant(preview_student=None):
         st.markdown("### Sujets déposés par les enseignants permanents")
         try:
             sujets = supabase.table("pfe_sujets_enseignants").select("*").eq("statut", "Ouvert").order("created_at", desc=True).execute().data or []
+            # Seuls les sujets destinés à la promotion de l'étudiant (ou à toutes les promotions éligibles) sont visibles.
+            sujets = [x for x in sujets if _pfe_sujet_visible_promotion(x, fiche.get("promotion", ""))]
             if not sujets:
-                st.info("Aucun sujet enseignant ouvert à la candidature pour le moment.")
+                st.info("Aucun sujet enseignant ouvert à la candidature pour votre promotion pour le moment.")
             else:
                 try:
                     mes_candidatures = supabase.table("pfe_candidatures_sujets").select("*").eq("matricule_etudiant", fiche["matricule"]).execute().data or []
@@ -27072,7 +27087,9 @@ def _pfe_rendre_page_etudiant(preview_student=None):
                     sid = str(sujet.get("id", ""))
                     with st.container(border=True):
                         st.markdown(f"### {sujet.get('titre', 'Sujet sans titre')}")
-                        st.caption(f"{sujet.get('type_sujet', '')} · Encadrant : {sujet.get('enseignant_nom', '')} · Déposé le : {sujet.get('created_at', '')}")
+                        _promo_sujet = _pfe_clean(sujet.get("promotion_cible", ""))
+                        _promo_sujet = "Toutes les promotions éligibles" if _promo_sujet.upper() in ("", PFE_VALEUR_TOUTES_PROMOTIONS) else _promo_sujet
+                        st.caption(f"{sujet.get('type_sujet', '')} · Promotion : {_promo_sujet} · Encadrant : {sujet.get('enseignant_nom', '')} · Déposé le : {sujet.get('created_at', '')}")
                         st.write(sujet.get("resume", ""))
                         if sid in deja:
                             st.info("Vous avez déjà envoyé une candidature pour ce sujet.")
@@ -27349,31 +27366,95 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
         return
     with tab_depot:
         st.markdown("### Déposer un sujet ouvert aux étudiants éligibles")
-        with st.form("pfe_form_depot_enseignant_v1", clear_on_submit=True):
-            type_sujet = st.selectbox("Type de sujet *", PFE_TYPES_SUJET_ENSEIGNANT, key="pfe_ens_type")
-            titre = st.text_input("Titre du sujet *", max_chars=250, key="pfe_ens_titre")
-            resume = st.text_area("Résumé (200 mots maximum) *", height=150, max_chars=3000, key="pfe_ens_resume")
-            envoyer = st.form_submit_button("📤 Publier le sujet", type="primary", use_container_width=True)
+        _flash_depot = st.session_state.pop("pfe_ens_flash", None)
+        if _flash_depot:
+            getattr(st, _flash_depot[0])(_flash_depot[1])
+        _promos_eligibles = sorted(PFE_PROMOTIONS_AUTORISEES)
+        _opts_promo = _promos_eligibles + [PFE_OPTION_TOUTES_PROMOTIONS]
+        _cle_nb = "pfe_ens_nb_sujets"
+        _cle_ver = "pfe_ens_form_ver"
+        nb_sujets = max(1, min(10, int(st.session_state.get(_cle_nb, 1))))
+        ver_form = int(st.session_state.get(_cle_ver, 0))
+
+        # Ajout / retrait de sujets : plusieurs sujets peuvent être publiés en une seule fois.
+        cb1, cb2, cb3 = st.columns([1, 1, 2])
+        if cb1.button("➕ Ajouter un autre sujet", key="pfe_ens_btn_ajouter", use_container_width=True,
+                      disabled=nb_sujets >= 10):
+            st.session_state[_cle_nb] = nb_sujets + 1
+            st.rerun()
+        if cb2.button("➖ Retirer le dernier", key="pfe_ens_btn_retirer", use_container_width=True,
+                      disabled=nb_sujets <= 1):
+            st.session_state[_cle_nb] = nb_sujets - 1
+            st.rerun()
+        cb3.caption(f"📝 {nb_sujets} sujet(s) à publier (10 au maximum). "
+                    "Pour chaque sujet, choisissez la promotion que vous souhaitez encadrer.")
+
+        blocs_sujets = []
+        for i in range(1, nb_sujets + 1):
+            with st.container(border=True):
+                if nb_sujets > 1:
+                    st.markdown(f"**Sujet {i}**")
+                sfx = f"{ver_form}_{i}"
+                type_sujet = st.selectbox("Type de sujet *", PFE_TYPES_SUJET_ENSEIGNANT, key=f"pfe_ens_type_{sfx}")
+                titre = st.text_input("Titre du sujet *", max_chars=250, key=f"pfe_ens_titre_{sfx}")
+                resume = st.text_area("Résumé (200 mots maximum) *", height=150, max_chars=3000,
+                                      key=f"pfe_ens_resume_{sfx}")
+                st.caption(f"Nombre de mots : {_pfe_nb_mots(resume)} / 200")
+                promo_cible = st.selectbox(
+                    "Promotion à encadrer * (promotions éligibles)", _opts_promo, index=None,
+                    placeholder="Choisir la promotion concernée", key=f"pfe_ens_promo_{sfx}")
+                blocs_sujets.append({"type": type_sujet, "titre": titre, "resume": resume, "promo": promo_cible})
+        libelle_envoi = "📤 Publier le sujet" if nb_sujets == 1 else f"📤 Publier les {nb_sujets} sujets"
+        envoyer = st.button(libelle_envoi, type="primary", use_container_width=True, key="pfe_ens_btn_publier")
         if envoyer:
+            publies = 0
             try:
-                if not titre.strip() or not resume.strip():
-                    raise ValueError("Le titre et le résumé sont obligatoires.")
-                if _pfe_nb_mots(resume) > 200:
-                    raise ValueError(f"Le résumé dépasse 200 mots ({_pfe_nb_mots(resume)} mots).")
-                payload = {
-                    "enseignant_nom": str(nom_enseignant or "").strip(),
-                    "enseignant_email": str(email_enseignant or "").strip(),
-                    "titre": titre.strip(), "type_sujet": type_sujet,
-                    "resume": resume.strip(), "nombre_mots_resume": _pfe_nb_mots(resume),
-                    "statut": "Ouvert",
-                }
-                rep = supabase.table("pfe_sujets_enseignants").insert(payload).execute()
-                ligne = (rep.data or [{}])[0]
-                _pfe_enregistrer_historique("SUJET_ENSEIGNANT_PUBLIE", nom_enseignant, ligne.get("id", ""), payload)
-                st.success("Sujet publié. Il est désormais visible dans les comptes des étudiants des promotions éligibles.")
+                for i, b in enumerate(blocs_sujets, 1):
+                    etiquette = f"Sujet {i}" if nb_sujets > 1 else "Le sujet"
+                    if not b["titre"].strip() or not b["resume"].strip():
+                        raise ValueError(f"{etiquette} : le titre et le résumé sont obligatoires.")
+                    if not b["promo"]:
+                        raise ValueError(f"{etiquette} : choisissez la promotion à encadrer.")
+                    if _pfe_nb_mots(b["resume"]) > 200:
+                        raise ValueError(f"{etiquette} : le résumé dépasse 200 mots ({_pfe_nb_mots(b['resume'])} mots).")
+                colonne_absente = False
+                for b in blocs_sujets:
+                    cible = (PFE_VALEUR_TOUTES_PROMOTIONS if b["promo"] == PFE_OPTION_TOUTES_PROMOTIONS
+                             else b["promo"])
+                    payload = {
+                        "enseignant_nom": str(nom_enseignant or "").strip(),
+                        "enseignant_email": str(email_enseignant or "").strip(),
+                        "titre": b["titre"].strip(), "type_sujet": b["type"],
+                        "resume": b["resume"].strip(), "nombre_mots_resume": _pfe_nb_mots(b["resume"]),
+                        "statut": "Ouvert", "promotion_cible": cible,
+                    }
+                    try:
+                        rep_ins = supabase.table("pfe_sujets_enseignants").insert(payload).execute()
+                    except Exception as exc_ins:
+                        if "promotion_cible" not in str(exc_ins):
+                            raise
+                        # Colonne pas encore créée dans Supabase : le sujet est publié sans la promotion ciblée.
+                        colonne_absente = True
+                        payload_sans = {k: v for k, v in payload.items() if k != "promotion_cible"}
+                        rep_ins = supabase.table("pfe_sujets_enseignants").insert(payload_sans).execute()
+                    ligne = (rep_ins.data or [{}])[0]
+                    _pfe_enregistrer_historique("SUJET_ENSEIGNANT_PUBLIE", nom_enseignant, ligne.get("id", ""), payload)
+                    publies += 1
+                st.session_state[_cle_nb] = 1
+                st.session_state[_cle_ver] = ver_form + 1
+                if colonne_absente:
+                    st.session_state["pfe_ens_flash"] = ("warning",
+                        f"{publies} sujet(s) publié(s), mais la promotion choisie n'a pas pu être enregistrée : "
+                        "exécutez dans Supabase « alter table pfe_sujets_enseignants add column if not exists "
+                        "promotion_cible text; » puis republiez pour cibler une promotion.")
+                else:
+                    st.session_state["pfe_ens_flash"] = ("success",
+                        f"{publies} sujet(s) publié(s). Ils sont désormais visibles dans les comptes des étudiants "
+                        "des promotions choisies.")
                 st.rerun()
             except Exception as exc:
-                st.error(f"Publication impossible : {exc}")
+                reste = f" ({publies} sujet(s) déjà publié(s) avant l'erreur.)" if publies else ""
+                st.error(f"Publication impossible : {exc}{reste}")
     with tab_sujets:
         try:
             sujets = supabase.table("pfe_sujets_enseignants").select("*").eq("enseignant_nom", str(nom_enseignant or "").strip()).order("created_at", desc=True).execute().data or []
@@ -27383,6 +27464,8 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                 sid = str(sujet.get("id", ""))
                 with st.expander(f"{sujet.get('titre', 'Sujet')} — {sujet.get('statut', '')}"):
                     st.write(f"**Type :** {sujet.get('type_sujet', '')}")
+                    _pc = _pfe_clean(sujet.get("promotion_cible", ""))
+                    st.write(f"**Promotion :** {'Toutes les promotions éligibles' if _pc.upper() in ('', PFE_VALEUR_TOUTES_PROMOTIONS) else _pc}")
                     st.write(sujet.get("resume", ""))
                     candidatures = supabase.table("pfe_candidatures_sujets").select("*").eq("sujet_id", sid).order("created_at", desc=True).execute().data or []
                     st.write(f"**Candidatures reçues : {len(candidatures)}**")
@@ -27464,7 +27547,7 @@ def _pfe_rendre_page_admin():
     with tab_sujets:
         if sujets:
             df_sujets = pd.DataFrame(sujets)
-            colonnes = [c for c in ["titre", "type_sujet", "enseignant_nom", "enseignant_email", "statut", "created_at", "resume"] if c in df_sujets.columns]
+            colonnes = [c for c in ["titre", "type_sujet", "promotion_cible", "enseignant_nom", "enseignant_email", "statut", "created_at", "resume"] if c in df_sujets.columns]
             st.dataframe(df_sujets[colonnes], use_container_width=True, hide_index=True)
         else:
             st.info("Aucun sujet enseignant enregistré.")
