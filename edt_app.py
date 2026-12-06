@@ -27352,6 +27352,7 @@ def _pfe_construire_excel_dossier(propositions, sujets, candidatures):
             "Promotion visée": s.get("promotion_cible", ""), "Encadrant principal": s.get("enseignant_nom", ""),
             "Co-encadrant": s.get("coencadrant_nom", ""), "E-mail encadrant": s.get("enseignant_email", ""),
             "Statut": s.get("statut", ""), "Date de dépôt": _pfe_excel_date(s.get("created_at")),
+            "Dernière modification": _pfe_excel_date(s.get("updated_at")),
             "Résumé": s.get("resume", ""), "Candidatures": len(cands), "Étudiant(s) retenu(s)": ", ".join(retenus),
         })
 
@@ -27387,7 +27388,7 @@ def _pfe_construire_excel_dossier(propositions, sujets, candidatures):
              "Promotion", "Groupe", "Sous-groupe", "Téléphone", "E-mail institutionnel", "E-mail"], "#2E7D32", 50, ("N°",))
         _pfe_ecrire_feuille_excel(writer, "Sujets enseignants", lignes_suj,
             ["ID", "Titre", "Type de sujet", "Promotion visée", "Encadrant principal", "Co-encadrant", "E-mail encadrant",
-             "Statut", "Date de dépôt", "Résumé", "Candidatures", "Étudiant(s) retenu(s)"], "#C55A11", 60, ("Candidatures",))
+             "Statut", "Date de dépôt", "Dernière modification", "Résumé", "Candidatures", "Étudiant(s) retenu(s)"], "#C55A11", 60, ("Candidatures",))
         _pfe_ecrire_feuille_excel(writer, "Candidatures", lignes_cand,
             ["Sujet", "Encadrant principal", "Co-encadrant", "Étudiant", "Matricule", "Promotion", "Téléphone", "E-mail",
              "Statut", "Date de candidature"], "#6A1B9A", 50)
@@ -27723,6 +27724,9 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                 reste = f" ({publies} sujet(s) déjà publié(s) avant l'erreur.)" if publies else ""
                 st.error(f"Publication impossible : {exc}{reste}")
     with tab_sujets:
+        _flash_sujets = st.session_state.pop("pfe_ens_flash_sujets", None)
+        if _flash_sujets:
+            getattr(st, _flash_sujets[0])(_flash_sujets[1])
         try:
             _nom_moi = str(nom_enseignant or "").strip()
             try:
@@ -27774,6 +27778,119 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                                 st.rerun()
                             except Exception as exc:
                                 st.error(f"Fermeture impossible : {exc}")
+
+                    # ---- Modification et suppression : réservées à l'encadrant principal ----
+                    if _je_suis_principal:
+                        st.divider()
+                        _a_retenu = any("accept" in _pfe_norm(x.get("statut", "")) for x in candidatures)
+                        _ce, _cs = st.columns(2)
+                        _veut_modifier = _ce.checkbox("✏️ Modifier ce sujet", key=f"pfe_edit_on_{sid}")
+                        _veut_supprimer = _cs.checkbox("🗑️ Supprimer ce sujet", key=f"pfe_del_on_{sid}")
+
+                        if _veut_modifier:
+                            _opts_promo_edit = sorted(PFE_PROMOTIONS_AUTORISEES) + [PFE_OPTION_TOUTES_PROMOTIONS]
+                            _promo_actuelle = (PFE_OPTION_TOUTES_PROMOTIONS if _pc.upper() in ("", PFE_VALEUR_TOUTES_PROMOTIONS) else _pc)
+                            if _promo_actuelle not in _opts_promo_edit:
+                                _opts_promo_edit.append(_promo_actuelle)
+                            _types_edit = list(PFE_TYPES_SUJET_ENSEIGNANT)
+                            if sujet.get("type_sujet") and sujet.get("type_sujet") not in _types_edit:
+                                _types_edit.append(sujet.get("type_sujet"))
+                            _AUCUN_CO = "— Aucun co-encadrant —"
+                            _co_possibles = _pfe_liste_coencadrants_possibles(nom_enseignant, email_enseignant)
+                            _co_actuel = _pfe_clean(sujet.get("coencadrant_nom", ""))
+                            _opts_co_edit = [_AUCUN_CO] + list(_co_possibles.keys())
+                            if _co_actuel and _co_actuel not in _opts_co_edit:
+                                _opts_co_edit.append(_co_actuel)
+                            if _a_retenu:
+                                st.warning("Un étudiant a déjà été accepté sur ce sujet : toute modification sera visible de cet étudiant.")
+                            with st.form(key=f"pfe_edit_form_{sid}"):
+                                e_type = st.selectbox("Type de sujet *", _types_edit,
+                                                      index=_types_edit.index(sujet.get("type_sujet")) if sujet.get("type_sujet") in _types_edit else 0)
+                                e_titre = st.text_input("Titre du sujet *", value=str(sujet.get("titre", "") or ""), max_chars=250)
+                                e_resume = st.text_area("Résumé (200 mots maximum) *", value=str(sujet.get("resume", "") or ""),
+                                                        height=170, max_chars=3000)
+                                e_promo = st.selectbox("Promotion à encadrer * (promotions éligibles)", _opts_promo_edit,
+                                                       index=_opts_promo_edit.index(_promo_actuelle))
+                                e_co = st.selectbox("Co-encadrant (optionnel)", _opts_co_edit,
+                                                    index=_opts_co_edit.index(_co_actuel) if _co_actuel in _opts_co_edit else 0)
+                                _ok_edit = st.form_submit_button("💾 Enregistrer les modifications", type="primary", use_container_width=True)
+                            if _ok_edit:
+                                try:
+                                    if not e_titre.strip() or not e_resume.strip():
+                                        raise ValueError("le titre et le résumé sont obligatoires.")
+                                    if _pfe_nb_mots(e_resume) > 200:
+                                        raise ValueError(f"le résumé dépasse 200 mots ({_pfe_nb_mots(e_resume)} mots).")
+                                    _cible_edit = PFE_VALEUR_TOUTES_PROMOTIONS if e_promo == PFE_OPTION_TOUTES_PROMOTIONS else e_promo
+                                    _nouv = {
+                                        "titre": e_titre.strip(), "type_sujet": e_type, "resume": e_resume.strip(),
+                                        "nombre_mots_resume": _pfe_nb_mots(e_resume), "promotion_cible": _cible_edit,
+                                        "coencadrant_nom": None if e_co == _AUCUN_CO else _co_possibles.get(e_co, (e_co, ""))[0],
+                                        "updated_at": datetime.now().isoformat(),
+                                    }
+                                    _payload_upd = dict(_nouv)
+                                    _cols_absentes = []
+                                    while True:
+                                        try:
+                                            _rep_upd = supabase.table("pfe_sujets_enseignants").update(_payload_upd).eq("id", sid).eq("enseignant_nom", _nom_moi).execute()
+                                            break
+                                        except Exception as exc_upd:
+                                            _manq = next((c for c in ("promotion_cible", "coencadrant_nom", "updated_at", "nombre_mots_resume")
+                                                          if c in _payload_upd and c in str(exc_upd)), None)
+                                            if not _manq:
+                                                raise
+                                            _cols_absentes.append(_manq)
+                                            _payload_upd.pop(_manq)
+                                    if not _rep_upd.data:
+                                        raise RuntimeError("aucune modification n'a été enregistrée (sujet introuvable ou droits insuffisants).")
+                                    _pfe_enregistrer_historique("SUJET_ENSEIGNANT_MODIFIE", nom_enseignant, sid,
+                                                               {"avant": {k: sujet.get(k) for k in _nouv if k in sujet}, "apres": _nouv})
+                                    _cols_utiles = [c for c in _cols_absentes if c in ("promotion_cible", "coencadrant_nom")]
+                                    if _cols_utiles:
+                                        st.session_state["pfe_ens_flash_sujets"] = ("warning",
+                                            "Sujet modifié, mais certains champs n'ont pas pu être enregistrés (colonne absente dans Supabase : "
+                                            + ", ".join(_cols_utiles) + "). Exécutez : alter table pfe_sujets_enseignants add column if not exists "
+                                            + ", add column if not exists ".join(f"{c} text" for c in _cols_utiles) + ";")
+                                    else:
+                                        st.session_state["pfe_ens_flash_sujets"] = ("success",
+                                            "Sujet modifié. Les changements sont déjà visibles dans les comptes des étudiants, "
+                                            "des responsables et de l'administration.")
+                                    st.rerun()
+                                except ValueError as exc_val:
+                                    st.error(f"Modification impossible : {exc_val}")
+                                except Exception as exc_edit:
+                                    st.error(f"Modification impossible : {exc_edit}")
+
+                        if _veut_supprimer:
+                            st.error(
+                                "⚠️ La suppression est définitive : le sujet disparaît des comptes des étudiants, des responsables "
+                                "et de l'administration"
+                                + (f", ainsi que ses {len(candidatures)} candidature(s)." if candidatures else ".")
+                                + (" Un étudiant a déjà été accepté sur ce sujet : il perdra son attribution." if _a_retenu else "")
+                            )
+                            _confirme_sup = st.checkbox("Je confirme vouloir supprimer définitivement ce sujet",
+                                                        key=f"pfe_del_confirm_{sid}")
+                            if st.button("🗑️ Supprimer définitivement", key=f"pfe_del_btn_{sid}", type="primary",
+                                         disabled=not _confirme_sup):
+                                try:
+                                    try:
+                                        _rep_del = supabase.table("pfe_sujets_enseignants").delete().eq("id", sid).eq("enseignant_nom", _nom_moi).execute()
+                                    except Exception:
+                                        # Contrainte de clé étrangère : on retire d'abord les candidatures, puis le sujet.
+                                        supabase.table("pfe_candidatures_sujets").delete().eq("sujet_id", sid).execute()
+                                        _rep_del = supabase.table("pfe_sujets_enseignants").delete().eq("id", sid).eq("enseignant_nom", _nom_moi).execute()
+                                    if not _rep_del.data:
+                                        raise RuntimeError("aucune ligne supprimée (sujet introuvable ou droits insuffisants).")
+                                    if candidatures:
+                                        try:
+                                            supabase.table("pfe_candidatures_sujets").delete().eq("sujet_id", sid).execute()
+                                        except Exception:
+                                            pass
+                                    _pfe_enregistrer_historique("SUJET_ENSEIGNANT_SUPPRIME", nom_enseignant, sid,
+                                                                {"sujet": sujet, "nb_candidatures": len(candidatures)})
+                                    st.session_state["pfe_ens_flash_sujets"] = ("success", "Sujet supprimé. Il a été retiré de tous les comptes.")
+                                    st.rerun()
+                                except Exception as exc_del:
+                                    st.error(f"Suppression impossible : {exc_del}")
         except Exception as exc:
             st.error(f"Impossible de charger vos sujets : {exc}")
 
@@ -27841,7 +27958,7 @@ def _pfe_rendre_page_admin():
     with tab_sujets:
         if sujets:
             df_sujets = pd.DataFrame(sujets)
-            colonnes = [c for c in ["titre", "type_sujet", "promotion_cible", "enseignant_nom", "coencadrant_nom", "enseignant_email", "statut", "created_at", "resume"] if c in df_sujets.columns]
+            colonnes = [c for c in ["titre", "type_sujet", "promotion_cible", "enseignant_nom", "coencadrant_nom", "enseignant_email", "statut", "created_at", "updated_at", "resume"] if c in df_sujets.columns]
             st.dataframe(df_sujets[colonnes], use_container_width=True, hide_index=True)
         else:
             st.info("Aucun sujet enseignant enregistré.")
