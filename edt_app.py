@@ -27203,6 +27203,197 @@ def _pfe_lignes_propositions_avec_coordonnees():
     return resultat
 
 
+def _pfe_excel_valeur(v):
+    """Valeur sûre pour Excel : texte lisible, jamais de None/NaN/listes brutes."""
+    if v is None:
+        return ""
+    if isinstance(v, (list, tuple, set)):
+        return ", ".join(str(x) for x in v)
+    if isinstance(v, dict):
+        return "; ".join(f"{k}: {x}" for k, x in v.items())
+    try:
+        if pd.isna(v):
+            return ""
+    except Exception:
+        pass
+    return v
+
+
+def _pfe_excel_date(v):
+    """Date Supabase (ISO, UTC) -> jj/mm/aaaa hh:mm (heure d'Alger)."""
+    texte = str(v or "").strip()
+    if not texte:
+        return ""
+    try:
+        return pd.to_datetime(texte, utc=True).tz_convert("Africa/Algiers").strftime("%d/%m/%Y %H:%M")
+    except Exception:
+        return texte
+
+
+def _pfe_ecrire_feuille_excel(writer, nom_feuille, lignes, colonnes, couleur, largeur_max=60, colonnes_nombre=()):
+    """Feuille colorée : titre, en-tête, lignes alternées, bordures, retour à la ligne automatique,
+    largeur de colonnes et hauteur de lignes adaptées au contenu, filtres et volet figé."""
+    import math
+    wb = writer.book
+    ws = wb.add_worksheet(nom_feuille)
+    writer.sheets[nom_feuille] = ws
+    base = {"font_name": "Calibri", "font_size": 11, "border": 1, "border_color": "#BFC9D6", "valign": "top"}
+    f_titre = wb.add_format({"bold": True, "font_size": 14, "font_color": "#FFFFFF", "bg_color": couleur,
+                             "align": "left", "valign": "vcenter", "indent": 1})
+    f_entete = wb.add_format({**base, "bold": True, "font_color": "#FFFFFF", "bg_color": couleur,
+                              "align": "center", "valign": "vcenter", "text_wrap": True})
+    f_a = wb.add_format({**base, "text_wrap": True, "bg_color": "#FFFFFF"})
+    f_b = wb.add_format({**base, "text_wrap": True, "bg_color": "#EEF3F9"})
+    f_na = wb.add_format({**base, "bg_color": "#FFFFFF", "align": "center"})
+    f_nb = wb.add_format({**base, "bg_color": "#EEF3F9", "align": "center"})
+    f_statuts = {
+        "vert": wb.add_format({**base, "text_wrap": True, "bold": True, "bg_color": "#D5F2DD", "font_color": "#14532D", "align": "center"}),
+        "bleu": wb.add_format({**base, "text_wrap": True, "bold": True, "bg_color": "#D6E6FB", "font_color": "#1E3A8A", "align": "center"}),
+        "orange": wb.add_format({**base, "text_wrap": True, "bold": True, "bg_color": "#FFE8C7", "font_color": "#9A3412", "align": "center"}),
+        "rouge": wb.add_format({**base, "text_wrap": True, "bold": True, "bg_color": "#FAD4D4", "font_color": "#991B1B", "align": "center"}),
+    }
+
+    def _couleur_statut(texte):
+        t = _pfe_norm(texte)
+        if any(k in t for k in ("accept", "valid", "retenu")):
+            return "bleu"
+        if any(k in t for k in ("ouvert", "soumise")):
+            return "vert"
+        if any(k in t for k in ("attente", "cours")):
+            return "orange"
+        if any(k in t for k in ("ferme", "refus", "rejet", "clotur")):
+            return "rouge"
+        return None
+
+    n_col = max(len(colonnes), 1)
+    ws.set_row(0, 28)
+    ws.merge_range(0, 0, 0, n_col - 1, f"{nom_feuille} — {len(lignes)} ligne(s)", f_titre)
+    ws.set_row(1, 32)
+    for j, nom in enumerate(colonnes):
+        ws.write_string(1, j, str(nom), f_entete)
+
+    # Largeur de chaque colonne = ligne la plus longue du contenu (bornée), pour un affichage ajusté.
+    largeurs = []
+    for j, nom in enumerate(colonnes):
+        plus_long = max(len(str(nom)) * 0.9, 8)
+        for ligne in lignes:
+            valeur = str(_pfe_excel_valeur(ligne.get(nom, "")))
+            for segment in valeur.split("\n"):
+                plus_long = max(plus_long, len(segment))
+        largeurs.append(min(max(plus_long + 3, 12), largeur_max))
+        ws.set_column(j, j, largeurs[-1])
+
+    for i, ligne in enumerate(lignes):
+        r = i + 2
+        zebre = (f_a, f_na) if i % 2 == 0 else (f_b, f_nb)
+        nb_lignes_max = 1
+        for j, nom in enumerate(colonnes):
+            valeur = _pfe_excel_valeur(ligne.get(nom, ""))
+            if nom in colonnes_nombre and isinstance(valeur, (int, float)) and not isinstance(valeur, bool):
+                ws.write_number(r, j, valeur, zebre[1])
+                continue
+            texte = str(valeur)
+            fmt = zebre[0]
+            if _pfe_norm(nom) in ("statut", "statutcandidature"):
+                cle = _couleur_statut(texte)
+                if cle:
+                    fmt = f_statuts[cle]
+            ws.write_string(r, j, texte, fmt)
+            largeur_utile = max(largeurs[j] - 2, 6)
+            nb = sum(max(1, math.ceil(len(seg) / largeur_utile)) for seg in texte.split("\n"))
+            nb_lignes_max = max(nb_lignes_max, nb)
+        ws.set_row(r, min(max(20, 15.5 * nb_lignes_max + 4), 409))
+    ws.freeze_panes(2, 0)
+    if lignes:
+        ws.autofilter(1, 0, 1 + len(lignes), n_col - 1)
+    ws.set_landscape()
+    ws.fit_to_pages(1, 0)
+    ws.repeat_rows(1)
+    return ws
+
+
+def _pfe_construire_excel_dossier(propositions, sujets, candidatures):
+    """Classeur Excel complet : synthèse, propositions étudiantes, équipes, sujets enseignants, candidatures."""
+    propositions = propositions or []
+    sujets = sujets or []
+    candidatures = candidatures or []
+    sujets_par_id = {str(s.get("id", "")): s for s in sujets}
+    cand_par_sujet = {}
+    for c in candidatures:
+        cand_par_sujet.setdefault(str(c.get("sujet_id", "")), []).append(c)
+
+    lignes_prop, lignes_eq = [], []
+    for p in propositions:
+        membres = p.get("_membres_enrichis") or []
+        lignes_prop.append({
+            "ID": p.get("id", ""), "Type de sujet": p.get("type_sujet", ""), "Titre": p.get("titre", ""),
+            "Résumé": p.get("resume", ""), "Statut": p.get("statut", ""),
+            "Date de dépôt": _pfe_excel_date(p.get("created_at")),
+            "Proposant": p.get("nom_proposant", ""), "Matricule proposant": p.get("matricule_proposant", ""),
+            "Promotion": p.get("promotion", ""), "Nombre d'étudiants": len(membres) or len(p.get("membres_matricules") or []),
+            "Membres de l'équipe": "\n".join(f"• {m.get('nom_complet', m.get('nom', ''))} ({m.get('matricule', '')})" for m in membres),
+        })
+        for k, m in enumerate(membres, start=1):
+            lignes_eq.append({
+                "ID proposition": p.get("id", ""), "Titre du sujet": p.get("titre", ""), "Type de sujet": p.get("type_sujet", ""),
+                "Statut": p.get("statut", ""), "N°": k, "Matricule": m.get("matricule", ""),
+                "Nom et prénom": m.get("nom_complet", ""), "Nom en arabe": m.get("nom_complet_arabe", ""),
+                "Promotion": m.get("promotion", ""), "Groupe": m.get("groupe", ""), "Sous-groupe": m.get("sous_groupe", ""),
+                "Téléphone": m.get("telephone", ""), "E-mail institutionnel": m.get("email_institutionnel", ""),
+                "E-mail": m.get("email", ""),
+            })
+
+    lignes_suj = []
+    for s in sorted(sujets, key=lambda x: str(x.get("created_at", "")), reverse=True):
+        cands = cand_par_sujet.get(str(s.get("id", "")), [])
+        retenus = [c.get("etudiant_nom", "") for c in cands if "accept" in _pfe_norm(c.get("statut", ""))]
+        lignes_suj.append({
+            "ID": s.get("id", ""), "Titre": s.get("titre", ""), "Type de sujet": s.get("type_sujet", ""),
+            "Promotion visée": s.get("promotion_cible", ""), "Encadrant principal": s.get("enseignant_nom", ""),
+            "Co-encadrant": s.get("coencadrant_nom", ""), "E-mail encadrant": s.get("enseignant_email", ""),
+            "Statut": s.get("statut", ""), "Date de dépôt": _pfe_excel_date(s.get("created_at")),
+            "Résumé": s.get("resume", ""), "Candidatures": len(cands), "Étudiant(s) retenu(s)": ", ".join(retenus),
+        })
+
+    lignes_cand = []
+    for c in sorted(candidatures, key=lambda x: str(x.get("created_at", "")), reverse=True):
+        s = sujets_par_id.get(str(c.get("sujet_id", "")), {})
+        lignes_cand.append({
+            "Sujet": s.get("titre", c.get("sujet_id", "")), "Encadrant principal": s.get("enseignant_nom", ""),
+            "Co-encadrant": s.get("coencadrant_nom", ""), "Étudiant": c.get("etudiant_nom", ""),
+            "Matricule": c.get("matricule_etudiant", ""), "Promotion": c.get("promotion", ""),
+            "Téléphone": c.get("telephone", ""), "E-mail": c.get("email", ""),
+            "Statut": c.get("statut", ""), "Date de candidature": _pfe_excel_date(c.get("created_at")),
+        })
+
+    synthese = [
+        {"Rubrique": "Propositions des étudiants", "Nombre": len(lignes_prop)},
+        {"Rubrique": "Étudiants concernés par ces propositions", "Nombre": len(lignes_eq)},
+        {"Rubrique": "Sujets déposés par les enseignants", "Nombre": len(lignes_suj)},
+        {"Rubrique": "Sujets ouverts", "Nombre": sum(1 for s in sujets if _pfe_norm(s.get("statut", "")) == "ouvert")},
+        {"Rubrique": "Candidatures reçues", "Nombre": len(lignes_cand)},
+        {"Rubrique": "Candidatures acceptées", "Nombre": sum(1 for c in candidatures if "accept" in _pfe_norm(c.get("statut", "")))},
+        {"Rubrique": "Fichier généré le", "Nombre": datetime.now().strftime("%d/%m/%Y %H:%M")},
+    ]
+
+    tampon = io.BytesIO()
+    with pd.ExcelWriter(tampon, engine="xlsxwriter") as writer:
+        _pfe_ecrire_feuille_excel(writer, "Synthèse", synthese, ["Rubrique", "Nombre"], "#37474F", 50, ("Nombre",))
+        _pfe_ecrire_feuille_excel(writer, "Propositions étudiantes", lignes_prop,
+            ["ID", "Type de sujet", "Titre", "Résumé", "Statut", "Date de dépôt", "Proposant", "Matricule proposant",
+             "Promotion", "Nombre d'étudiants", "Membres de l'équipe"], "#1F4E79", 60, ("Nombre d'étudiants",))
+        _pfe_ecrire_feuille_excel(writer, "Équipes étudiantes", lignes_eq,
+            ["ID proposition", "Titre du sujet", "Type de sujet", "Statut", "N°", "Matricule", "Nom et prénom", "Nom en arabe",
+             "Promotion", "Groupe", "Sous-groupe", "Téléphone", "E-mail institutionnel", "E-mail"], "#2E7D32", 50, ("N°",))
+        _pfe_ecrire_feuille_excel(writer, "Sujets enseignants", lignes_suj,
+            ["ID", "Titre", "Type de sujet", "Promotion visée", "Encadrant principal", "Co-encadrant", "E-mail encadrant",
+             "Statut", "Date de dépôt", "Résumé", "Candidatures", "Étudiant(s) retenu(s)"], "#C55A11", 60, ("Candidatures",))
+        _pfe_ecrire_feuille_excel(writer, "Candidatures", lignes_cand,
+            ["Sujet", "Encadrant principal", "Co-encadrant", "Étudiant", "Matricule", "Promotion", "Téléphone", "E-mail",
+             "Statut", "Date de candidature"], "#6A1B9A", 50)
+    return tampon.getvalue()
+
+
 def _pfe_rendre_propositions_enseignant_admin(lignes, prefixe):
     """Affiche une liste de propositions avec les coordonnées détaillées de chaque membre."""
     if not lignes:
@@ -27294,6 +27485,21 @@ def _pfe_rendre_vue_globale_sujets_responsable():
     c1.metric("Propositions étudiantes", len(propositions))
     c2.metric("Sujets déposés par les enseignants", len(sujets_enseignants))
     c3.metric("Total des dépôts", len(propositions) + len(sujets_enseignants))
+
+    try:
+        _cands_export_resp = _pfe_db_lire_tout("pfe_candidatures_sujets")
+    except Exception:
+        _cands_export_resp = []
+    try:
+        st.download_button(
+            "📥 Télécharger en Excel tous les sujets et propositions",
+            _pfe_construire_excel_dossier(propositions, sujets_enseignants, _cands_export_resp),
+            f"Dossier_PFE_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True, type="primary", key="pfe_xlsx_dossier_responsable",
+        )
+    except Exception as exc_xlsx:
+        st.warning(f"Export Excel indisponible : {exc_xlsx}")
 
     sous_onglet_etudiants, sous_onglet_enseignants = st.tabs([
         "🎓 Propositions des étudiants",
@@ -27578,6 +27784,7 @@ def _pfe_rendre_page_admin():
     if not MODE_SUPABASE or supabase is None:
         st.error("La connexion Supabase est indisponible.")
         return
+    _zone_export_pfe = st.container()
     tab_propositions, tab_sujets, tab_candidatures, tab_historique = st.tabs([
         "💡 Propositions étudiantes", "📚 Sujets enseignants", "📌 Candidatures", "🕘 Historique"
     ])
@@ -27588,6 +27795,17 @@ def _pfe_rendre_page_admin():
     except Exception as exc:
         st.error(f"Erreur de lecture des tables PFE : {exc}. Exécutez le script supabase_pfe_setup.sql dans Supabase.")
         return
+    with _zone_export_pfe:
+        try:
+            st.download_button(
+                "📥 Télécharger en Excel tout le dossier PFE (propositions, équipes, sujets enseignants, candidatures)",
+                _pfe_construire_excel_dossier(propositions, sujets, candidatures),
+                f"Dossier_PFE_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True, type="primary", key="pfe_xlsx_dossier_admin",
+            )
+        except Exception as exc_xlsx:
+            st.warning(f"Export Excel indisponible : {exc_xlsx}")
 
     with tab_propositions:
         c1, c2, c3 = st.columns(3)
