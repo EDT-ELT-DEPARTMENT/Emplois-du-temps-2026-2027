@@ -31623,6 +31623,39 @@ def _etu_plan_lieux(effectif, locaux):
     return choisis, max(0, reste)
 
 
+def _exam_repartir_locaux_separes(locaux, effectifs_promos):
+    """Répartition SANS mélange : chaque local est attribué à une seule promotion.
+
+    locaux           : liste de noms de locaux (ordre conservé).
+    effectifs_promos : {promotion: effectif}.
+    Retourne {promotion: {local: nb_étudiants}} ou None si la séparation est impossible
+    (moins de locaux que de promotions concernées)."""
+    locaux = [l for l in locaux if _pe_txt(l)]
+    promos = [p for p, e in effectifs_promos.items() if int(e or 0) > 0]
+    resultat = {p: {} for p in effectifs_promos}
+    if not promos:
+        return resultat
+    if len(locaux) < len(promos):
+        return None
+    nb_locaux = {p: 1 for p in promos}
+    for _ in range(len(locaux) - len(promos)):
+        # méthode des plus forts quotients : le local suivant va à la promotion la plus chargée par local,
+        # sans jamais créer de local vide (nb_locaux <= effectif).
+        candidats = [p for p in promos if nb_locaux[p] < int(effectifs_promos[p])]
+        if not candidats:
+            break
+        p_best = max(candidats, key=lambda p: (int(effectifs_promos[p]) / nb_locaux[p], int(effectifs_promos[p])))
+        nb_locaux[p_best] += 1
+    curseur = 0
+    for p in promos:
+        k = nb_locaux[p]
+        base, reste = divmod(int(effectifs_promos[p]), k)
+        for i, loc in enumerate(locaux[curseur:curseur + k]):
+            resultat[p][loc] = base + (1 if i < reste else 0)
+        curseur += k
+    return resultat
+
+
 def _etu_feuille_nom(texte, deja):
     base = re.sub(r"[\\/*?:\[\]]", "-", _pe_txt(texte))[:31] or "Liste"
     nom, i = base, 2
@@ -31772,13 +31805,21 @@ def _surv_afficher_listes_etudiants(df_planning, df_etu, dept_label=""):
         if d.empty:
             continue
         feuilles.append((f"{_pe_txt(lg['Lieu'])}_{promo}", _infos(lg, len(d), promo), d))
-        with st.expander(f"📍 {lg['Lieu']} — {promo} : {len(d)} étudiant(s) — surveillants : "
+        try:
+            _eff_local_total = int(float(_pe_txt(lg.get("Effectif du lieu", "")) or len(d)))
+        except Exception:
+            _eff_local_total = len(d)
+        _suffixe_partage = (f" (local partagé : {_eff_local_total} étudiants au total)"
+                            if _eff_local_total != len(d) else "")
+        with st.expander(f"📍 {lg['Lieu']} — {promo} : {len(d)} étudiant(s){_suffixe_partage} — surveillants : "
                          f"{lg.get('Permanent responsable du lieu', '')} / {lg.get('Vacataire co-surveillant', '')}",
                          expanded=len(lignes) <= 3):
             aff = d.copy()
             aff.insert(0, "N°", range(1, len(aff) + 1))
             st.dataframe(aff, use_container_width=True, hide_index=True)
             st.caption("Cette liste contient uniquement les étudiants de la promotion sélectionnée.")
+            if _suffixe_partage and _pe_txt(lg.get("Effectifs par promotion", "")):
+                st.caption(f"Répartition du local : {lg.get('Effectifs par promotion', '')}")
     c1, c2 = st.columns(2)
     if feuilles:
         c1.download_button("📥 Liste de cet examen (Excel, une feuille par local)", _etu_excel_bytes(feuilles),
@@ -37930,6 +37971,15 @@ if df is not None:
                                 key=f"exam_common_bulk_rooms_{_exam_norm(dept_tag)}_{_nb_promos_bulk}_{_exam_norm(_choix_promo_gen)}",
                                 help="Les mêmes locaux seront appliqués à chaque matière sélectionnée. Les effectifs seront calculés séparément pour chaque matière.",
                             )
+                            _mode_bulk_lib = st.radio(
+                                "👥 Répartition des étudiants entre les promotions de ces matières",
+                                ["Séparée par promotion (sans mélange)", "Mélangée (locaux partagés entre promotions)"],
+                                index=0, horizontal=True,
+                                key=f"exam_common_bulk_mode_{_exam_norm(dept_tag)}_{_nb_promos_bulk}_{_exam_norm(_choix_promo_gen)}",
+                                help="Séparée : chaque local reçoit les étudiants d'une seule promotion. "
+                                     "Mélangée : un même local peut accueillir plusieurs promotions.",
+                            )
+                            _mode_bulk = "melange" if _mode_bulk_lib.startswith("Mélangée") else "separe"
                             st.caption(
                                 "Un seul clic enregistrera chaque matière sélectionnée avec son propre effectif total "
                                 "(somme des effectifs de ses promotions), réparti équitablement entre les locaux choisis. "
@@ -37942,6 +37992,7 @@ if df is not None:
                                 key=f"exam_common_bulk_save_{_exam_norm(dept_tag)}_{_nb_promos_bulk}_{_exam_norm(_choix_promo_gen)}",
                             ):
                                 _nb_enreg_bulk = 0
+                                _echecs_bulk = []
                                 for _cle_save_bulk in _selection_bulk:
                                     _info_save_bulk = _groupes_communs_exam[_cle_save_bulk]
                                     _promos_save_bulk = list(_info_save_bulk["promotions"])
@@ -37953,6 +38004,18 @@ if df is not None:
                                         _loc: _base_eff_bulk + (1 if _i < _reste_eff_bulk else 0)
                                         for _i, _loc in enumerate(_locaux_bulk)
                                     }
+                                    _effp_bulk = None
+                                    if _mode_bulk == "separe":
+                                        _effp_bulk = _exam_repartir_locaux_separes(
+                                            list(_locaux_bulk),
+                                            {_p: int(effectifs_par_promo.get(_p, 0)) for _p in _promos_save_bulk})
+                                        if _effp_bulk is None:
+                                            _echecs_bulk.append(_info_save_bulk["matiere"])
+                                            continue
+                                        _repart_bulk = {
+                                            _loc: sum(int(_effp_bulk[_p].get(_loc, 0)) for _p in _promos_save_bulk)
+                                            for _loc in _locaux_bulk
+                                        }
                                     _cle_override_bulk = (
                                         f"{_exam_norm(dept_tag)}::{_info_save_bulk['base']}::"
                                         f"{_info_save_bulk['date_key']}::{_info_save_bulk['heure_key']}"
@@ -37964,9 +38027,17 @@ if df is not None:
                                         "effectifs": _repart_bulk,
                                         "nb_amphi": sum(1 for _loc in _locaux_bulk if _exam_norm(_loc).startswith("AMPHI")),
                                         "nb_salle": sum(1 for _loc in _locaux_bulk if _exam_norm(_loc).startswith("AS")),
+                                        "mode": _mode_bulk,
                                     }
+                                    if _effp_bulk is not None:
+                                        _common_overrides[_cle_override_bulk]["effectifs_promo"] = _effp_bulk
                                     _nb_enreg_bulk += 1
                                 st.session_state["exam_common_room_overrides"] = _common_overrides
+                                if _echecs_bulk:
+                                    st.warning(
+                                        "Séparation impossible (moins de locaux que de promotions) pour : "
+                                        + ", ".join(_echecs_bulk)
+                                        + ". Ajoutez des locaux ou choisissez la répartition mélangée.")
                                 if _nb_enreg_bulk:
                                     st.success(
                                         f"{_nb_enreg_bulk} matière(s) enregistrée(s) pour le groupe de "
@@ -38007,32 +38078,104 @@ if df is not None:
                             _pick_common = st.selectbox(f"Salle commune {_i_common+1}", _opts_common, index=_opts_common.index(_default_common), key=f"exam_common_sa_pick_{_exam_norm(_common_sel)}_{_i_common}")
                             _lieux_selection_common.append(_pick_common)
                     if _lieux_selection_common:
-                        _base_common, _reste_common = divmod(_common_effectif_total, len(_lieux_selection_common))
-                        _default_eff_common = [int(_ancien_common.get("effectifs", {}).get(x, _base_common + (1 if i < _reste_common else 0))) for i, x in enumerate(_lieux_selection_common)]
-                        _common_editor = st.data_editor(
-                            pd.DataFrame({"Local": _lieux_selection_common, "Effectif étudiants": _default_eff_common}),
-                            hide_index=True, use_container_width=True, disabled=["Local"],
-                            column_config={"Effectif étudiants": st.column_config.NumberColumn("Effectif étudiants", min_value=0, max_value=max(_common_effectif_total, 1), step=1, required=True)},
-                            key=f"exam_common_eff_editor_{_exam_norm(_common_sel)}_{'|'.join(_lieux_selection_common)}_{_common_effectif_total}",
+                        # Choix de l'administrateur : séparer les promotions (défaut) ou les mélanger dans les locaux.
+                        _mode_prec_common = _exam_txt(_ancien_common.get("mode", "separe")) or "separe"
+                        _mode_common_lib = st.radio(
+                            "👥 Répartition des étudiants entre les promotions de cette matière commune",
+                            ["Séparée par promotion (sans mélange)", "Mélangée (locaux partagés entre promotions)"],
+                            index=1 if _mode_prec_common == "melange" else 0, horizontal=True,
+                            key=f"exam_common_mode_{_exam_norm(_common_sel)}",
+                            help="Séparée : chaque local reçoit les étudiants d'une seule promotion, les listes ne sont jamais "
+                                 "mélangées. Mélangée : un même local peut accueillir plusieurs promotions "
+                                 "(chaque liste Excel reste distincte par promotion).",
                         )
-                        _effs_common_saisis = [max(0, int(v)) if pd.notna(v) else 0 for v in _common_editor["Effectif étudiants"].tolist()]
-                        _total_common_saisi = sum(_effs_common_saisis)
+                        _mode_common = "melange" if _mode_common_lib.startswith("Mélangée") else "separe"
+                        _eff_promo_saisis = None
+                        _erreurs_separe_common = []
+                        if _mode_common == "separe":
+                            _eff_promos_dict = {_p: int(effectifs_par_promo.get(_p, 0)) for _p in _common_promos}
+                            _prec_ep = _ancien_common.get("effectifs_promo") or {}
+                            _prec_valide = (
+                                _mode_prec_common == "separe" and _prec_ep
+                                and all(set((_prec_ep.get(_p) or {}).keys()) <= set(_lieux_selection_common) for _p in _common_promos)
+                                and all(sum(int(v) for v in (_prec_ep.get(_p) or {}).values()) == _eff_promos_dict[_p] for _p in _common_promos)
+                            )
+                            if _prec_valide:
+                                _defaut_ep = {_p: {k: int(v) for k, v in (_prec_ep.get(_p) or {}).items()} for _p in _common_promos}
+                            else:
+                                _defaut_ep = _exam_repartir_locaux_separes(list(_lieux_selection_common), _eff_promos_dict)
+                            if _defaut_ep is None:
+                                st.warning("Il y a moins de locaux que de promotions : la séparation stricte est impossible. "
+                                           "Ajoutez des locaux ou choisissez la répartition mélangée.")
+                                _defaut_ep = {}
+                                for _p in _common_promos:
+                                    _b_p, _r_p = divmod(_eff_promos_dict[_p], len(_lieux_selection_common))
+                                    _defaut_ep[_p] = {x: _b_p + (1 if i < _r_p else 0) for i, x in enumerate(_lieux_selection_common)}
+                            _df_ep = pd.DataFrame({"Local": _lieux_selection_common})
+                            for _p in _common_promos:
+                                _df_ep[_p] = [int(_defaut_ep.get(_p, {}).get(x, 0)) for x in _lieux_selection_common]
+                            st.caption("Chaque local ne doit contenir qu'une seule promotion (une seule colonne non nulle par ligne). "
+                                       "Le total de chaque colonne doit être égal à l'effectif de la promotion.")
+                            _cfg_ep = {_p: st.column_config.NumberColumn(f"{_p} (effectif {_eff_promos_dict[_p]})", min_value=0,
+                                                                         max_value=max(_eff_promos_dict[_p], 1), step=1, required=True)
+                                       for _p in _common_promos}
+                            _common_editor_ep = st.data_editor(
+                                _df_ep, hide_index=True, use_container_width=True, disabled=["Local"], column_config=_cfg_ep,
+                                key=f"exam_common_eff_editor_sep_{_exam_norm(_common_sel)}_{'|'.join(_lieux_selection_common)}_{'-'.join(str(v) for v in _eff_promos_dict.values())}",
+                            )
+                            _eff_promo_saisis = {_p: {} for _p in _common_promos}
+                            _effs_common_saisis = []
+                            for _, _lg_ep in _common_editor_ep.iterrows():
+                                _tot_loc = 0
+                                _nb_promos_loc = 0
+                                for _p in _common_promos:
+                                    _v_ep = max(0, int(_lg_ep[_p])) if pd.notna(_lg_ep[_p]) else 0
+                                    if _v_ep > 0:
+                                        _eff_promo_saisis[_p][_lg_ep["Local"]] = _v_ep
+                                        _nb_promos_loc += 1
+                                    _tot_loc += _v_ep
+                                if _nb_promos_loc > 1:
+                                    _erreurs_separe_common.append(f"{_lg_ep['Local']} contient plusieurs promotions")
+                                _effs_common_saisis.append(_tot_loc)
+                            for _p in _common_promos:
+                                _som_p = sum(_eff_promo_saisis[_p].values())
+                                if _som_p != _eff_promos_dict[_p]:
+                                    _erreurs_separe_common.append(f"{_p} : {_som_p} attribué(s) sur {_eff_promos_dict[_p]}")
+                            _total_common_saisi = sum(_effs_common_saisis)
+                        else:
+                            _base_common, _reste_common = divmod(_common_effectif_total, len(_lieux_selection_common))
+                            _default_eff_common = [int(_ancien_common.get("effectifs", {}).get(x, _base_common + (1 if i < _reste_common else 0))) for i, x in enumerate(_lieux_selection_common)]
+                            _common_editor = st.data_editor(
+                                pd.DataFrame({"Local": _lieux_selection_common, "Effectif étudiants": _default_eff_common}),
+                                hide_index=True, use_container_width=True, disabled=["Local"],
+                                column_config={"Effectif étudiants": st.column_config.NumberColumn("Effectif étudiants", min_value=0, max_value=max(_common_effectif_total, 1), step=1, required=True)},
+                                key=f"exam_common_eff_editor_{_exam_norm(_common_sel)}_{'|'.join(_lieux_selection_common)}_{_common_effectif_total}",
+                            )
+                            _effs_common_saisis = [max(0, int(v)) if pd.notna(v) else 0 for v in _common_editor["Effectif étudiants"].tolist()]
+                            _total_common_saisi = sum(_effs_common_saisis)
                         _cm1, _cm2 = st.columns(2)
                         _cm1.metric("Étudiants à répartir", _common_effectif_total)
                         _cm2.metric("Effectifs attribués aux locaux", _total_common_saisi, delta=_total_common_saisi-_common_effectif_total, delta_color="off")
                         if _total_common_saisi != _common_effectif_total:
                             st.warning("La somme des effectifs par local doit être égale à l'effectif total des promotions concernées.")
+                        if _erreurs_separe_common:
+                            st.warning("Répartition séparée incomplète : " + " ; ".join(_erreurs_separe_common))
                         if st.button("💾 Enregistrer les locaux et effectifs de cette matière commune", type="primary", key=f"exam_common_save_{_exam_norm(_common_sel)}"):
                             if not _lieux_selection_common:
                                 st.error("Sélectionnez au moins un local.")
                             elif _total_common_saisi != _common_effectif_total:
                                 st.error("La somme des effectifs par local ne correspond pas à l'effectif total.")
+                            elif _erreurs_separe_common:
+                                st.error("Répartition séparée invalide : " + " ; ".join(_erreurs_separe_common))
                             else:
                                 _common_overrides[_common_override_key] = {
                                     "matiere": _common_info["matiere"], "promotions": list(_common_promos),
                                     "lieux": list(_lieux_selection_common), "effectifs": dict(zip(_lieux_selection_common, _effs_common_saisis)),
                                     "nb_amphi": _nb_am_common, "nb_salle": _nb_sa_common,
+                                    "mode": _mode_common,
                                 }
+                                if _eff_promo_saisis is not None:
+                                    _common_overrides[_common_override_key]["effectifs_promo"] = _eff_promo_saisis
                                 st.session_state["exam_common_room_overrides"] = _common_overrides
                                 st.success("Réglage particulier enregistré. Il sera utilisé uniquement pour cette matière commune.")
                                 st.rerun()
@@ -38299,6 +38442,20 @@ if df is not None:
                 curseur = 0
                 _curseurs_promo_common = {p: 0 for p in _listes_matricules_par_promo}
 
+                # Mode de répartition d'une matière commune : « separe » (défaut, aucune promotion mélangée)
+                # ou « melange » (un local peut accueillir plusieurs promotions).
+                _effp_override = None
+                if _utiliser_override_common and (_exam_txt(_override_common.get("mode", "separe")) or "separe") != "melange":
+                    _effp_override = _override_common.get("effectifs_promo")
+                    if not _effp_override:
+                        _effp_override = _exam_repartir_locaux_separes(
+                            [_l_pl["lieu"] for _l_pl, _n_pl in plan_lieux],
+                            {_p_com: int(effectifs_par_promo.get(_p_com, 0)) for _p_com in _promos_override})
+                        if _effp_override is None:
+                            erreurs.append({"Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure,
+                                            "Problème": "Moins de locaux que de promotions : séparation impossible, "
+                                                        "répartition mélangée appliquée pour cette matière commune"})
+
                 _id_exam = (examen["_matiere_base"], _exam_norm(jour), _exam_norm(heure))
                 cle_resp = (examen["_promo_key"], examen["_matiere_base"])
                 resp_candidates = responsables.get(cle_resp, [])
@@ -38328,7 +38485,12 @@ if df is not None:
                         for _p_com in _promos_override:
                             _liste_p_com = _listes_matricules_par_promo.get(_p_com, [])
                             _debut_p_com = _curseurs_promo_common.get(_p_com, 0)
-                            _a_prendre_p_com = min(_places_restantes_local, max(0, len(_liste_p_com) - _debut_p_com))
+                            if _effp_override is not None:
+                                # Mode séparé : nombre exact d'étudiants de CETTE promotion dans CE local.
+                                _voulu_p_com = int((_effp_override.get(_p_com, {}) or {}).get(local["lieu"], 0))
+                            else:
+                                _voulu_p_com = _places_restantes_local
+                            _a_prendre_p_com = min(_voulu_p_com, _places_restantes_local, max(0, len(_liste_p_com) - _debut_p_com))
                             _tranche_p_com = _liste_p_com[_debut_p_com:_debut_p_com + _a_prendre_p_com]
                             _curseurs_promo_common[_p_com] = _debut_p_com + _a_prendre_p_com
                             _detail_effectifs_promo[_p_com] = len(_tranche_p_com)
@@ -38344,6 +38506,10 @@ if df is not None:
                         _detail_effectifs_promo[promo] = len(tranche)
                         _detail_matricules_promo[promo] = list(tranche)
                     curseur += nb_etu
+                    # Promotions réellement présentes dans ce local (une seule en mode séparé).
+                    _promos_ligne_loc = [_p for _p in (_promos_override if _utiliser_override_common else [promo])
+                                         if _detail_effectifs_promo.get(_p, 0) > 0] \
+                        or list(_promos_override if _utiliser_override_common else [promo])
                     # Responsable du cours prioritaire dans le binôme, mais le Permanent
                     # demeure obligatoirement responsable du local.
                     permanent = _choisir_profils("Permanent", jour, plage, responsable_cours, exam_id=_id_exam)
@@ -38374,7 +38540,7 @@ if df is not None:
                         "Matière": matiere,
                         "Chargé de matière": responsable_cours or "Non identifié dans l'EDT",
                         "Responsable du cours (prioritaire)": responsable_cours or "Non identifié dans l'EDT",
-                        "Promotion": promo,
+                        "Promotion": " / ".join(_promos_ligne_loc),
                         "Effectif": effectif,
                         "Date": jour,
                         "Heure": heure,
@@ -38390,12 +38556,12 @@ if df is not None:
                         # Champs dédiés : même local, listes clairement séparées par promotion.
                         "Effectifs par promotion": " | ".join(
                             f"{_p}: {_detail_effectifs_promo.get(_p, 0)}"
-                            for _p in (_promos_override if _utiliser_override_common else [promo])
+                            for _p in _promos_ligne_loc
                         ),
                         "Listes de matricules par promotion": "\n".join(
                             f"{_p} ({len(_detail_matricules_promo.get(_p, []))}) : "
                             + ";".join(_detail_matricules_promo.get(_p, []))
-                            for _p in (_promos_override if _utiliser_override_common else [promo])
+                            for _p in _promos_ligne_loc
                         ),
                         "Matricules par promotion JSON": json.dumps(
                             _detail_matricules_promo, ensure_ascii=False
