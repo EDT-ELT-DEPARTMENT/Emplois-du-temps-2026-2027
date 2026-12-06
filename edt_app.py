@@ -27472,9 +27472,9 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                         "statut": "Ouvert", "promotion_cible": cible,
                     }
                     if b.get("coencadrant"):
-                        _nom_co, _email_co = _coencadrants_possibles.get(b["coencadrant"], (b["coencadrant"], ""))
+                        # Usage strictement interne : seul le nom est mémorisé (aucun e-mail, aucun envoi).
+                        _nom_co, _ = _coencadrants_possibles.get(b["coencadrant"], (b["coencadrant"], ""))
                         payload["coencadrant_nom"] = _nom_co
-                        payload["coencadrant_email"] = _email_co
                     # Insertion tolérante : si une colonne n'existe pas encore dans Supabase, elle est retirée
                     # et le sujet est tout de même publié (avertissement affiché ensuite).
                     payload_ins = dict(payload)
@@ -27483,7 +27483,7 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                             rep_ins = supabase.table("pfe_sujets_enseignants").insert(payload_ins).execute()
                             break
                         except Exception as exc_ins:
-                            _manquante = next((c for c in ("promotion_cible", "coencadrant_nom", "coencadrant_email")
+                            _manquante = next((c for c in ("promotion_cible", "coencadrant_nom")
                                                if c in payload_ins and c in str(exc_ins)), None)
                             if not _manquante:
                                 raise
@@ -27506,7 +27506,7 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                     st.session_state["pfe_ens_flash"] = ("warning",
                         f"{publies} sujet(s) publié(s), mais le co-encadrant n'a pas pu être enregistré : "
                         "exécutez dans Supabase « alter table pfe_sujets_enseignants add column if not exists "
-                        "coencadrant_nom text, add column if not exists coencadrant_email text; » "
+                        "coencadrant_nom text; » "
                         "puis republiez pour enregistrer le co-encadrant.")
                 else:
                     st.session_state["pfe_ens_flash"] = ("success",
