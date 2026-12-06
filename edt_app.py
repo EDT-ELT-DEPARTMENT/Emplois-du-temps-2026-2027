@@ -26892,6 +26892,35 @@ def _pfe_est_enseignant_permanent(nom_enseignant, email_enseignant=""):
     return False
 
 
+def _pfe_liste_coencadrants_possibles(nom_enseignant, email_enseignant=""):
+    """Enseignants permanents (fichier officiel du personnel, colonne Qualité) proposables comme
+    co-encadrants, à l'exclusion de l'encadrant principal. Retourne {libellé affiché: (nom, email)}."""
+    resultat = {}
+    if not isinstance(df_contacts, pd.DataFrame) or df_contacts.empty:
+        return resultat
+    c_nom = _pfe_col(df_contacts, ["NOM", "Nom"])
+    c_pre = _pfe_col(df_contacts, ["PRÉNOM", "PRENOM", "Prénom", "Prenom"])
+    c_qualite = _pfe_col(df_contacts, ["Qualité", "Qualite", "Statut"])
+    c_email = _pfe_col(df_contacts, ["Email", "E-mail", "Courriel"])
+    if not c_nom or not c_pre or not c_qualite:
+        return resultat
+    cible_nom = _pfe_norm(nom_enseignant)
+    cible_email = _pfe_norm(email_enseignant)
+    for _, row in df_contacts.iterrows():
+        nom = _pfe_clean(row.get(c_nom, ""))
+        prenom = _pfe_clean(row.get(c_pre, ""))
+        qualite = _pfe_clean(row.get(c_qualite, "")).upper()
+        email = _pfe_clean(row.get(c_email, "")) if c_email else ""
+        if "PERMANENT" not in qualite or not nom:
+            continue
+        nom_complet = f"{nom} {prenom}".strip()
+        variantes = {_pfe_norm(nom_complet), _pfe_norm(f"{prenom} {nom}"), _pfe_norm(nom)}
+        if (cible_email and email and cible_email == _pfe_norm(email)) or (cible_nom and cible_nom in variantes):
+            continue  # l'encadrant principal ne peut pas être son propre co-encadrant
+        resultat.setdefault(nom_complet, (nom_complet, email))
+    return dict(sorted(resultat.items(), key=lambda kv: kv[0].casefold()))
+
+
 def _pfe_db_lire_tout(table, taille_page=1000):
     """Lecture paginée Supabase pour ne pas perdre les lignes après 1000."""
     if not MODE_SUPABASE or supabase is None:
@@ -27089,7 +27118,9 @@ def _pfe_rendre_page_etudiant(preview_student=None):
                         st.markdown(f"### {sujet.get('titre', 'Sujet sans titre')}")
                         _promo_sujet = _pfe_clean(sujet.get("promotion_cible", ""))
                         _promo_sujet = "Toutes les promotions éligibles" if _promo_sujet.upper() in ("", PFE_VALEUR_TOUTES_PROMOTIONS) else _promo_sujet
-                        st.caption(f"{sujet.get('type_sujet', '')} · Promotion : {_promo_sujet} · Encadrant : {sujet.get('enseignant_nom', '')} · Déposé le : {sujet.get('created_at', '')}")
+                        st.caption(f"{sujet.get('type_sujet', '')} · Promotion : {_promo_sujet} · Encadrant : {sujet.get('enseignant_nom', '')}"
+                                   + (f" · Co-encadrant : {sujet.get('coencadrant_nom', '')}" if _pfe_clean(sujet.get('coencadrant_nom', '')) else "")
+                                   + f" · Déposé le : {sujet.get('created_at', '')}")
                         st.write(sujet.get("resume", ""))
                         if sid in deja:
                             st.info("Vous avez déjà envoyé une candidature pour ce sujet.")
@@ -27290,6 +27321,8 @@ def _pfe_rendre_vue_globale_sujets_responsable():
                 ):
                     st.write(f"**Type :** {sujet.get('type_sujet', '')}")
                     st.write(f"**Enseignant déposant :** {enseignant}")
+                    if _pfe_clean(sujet.get("coencadrant_nom", "")):
+                        st.write(f"**Co-encadrant :** {sujet.get('coencadrant_nom', '')}")
                     st.write(f"**E-mail :** {sujet.get('enseignant_email', '')}")
                     st.write(f"**Date de dépôt :** {sujet.get('created_at', '')}")
                     st.markdown(f"**Résumé :** {sujet.get('resume', '')}")
@@ -27388,6 +27421,7 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
             st.rerun()
         cb3.caption(f"📝 {nb_sujets} sujet(s) à publier (10 au maximum). "
                     "Pour chaque sujet, choisissez la promotion que vous souhaitez encadrer.")
+        _coencadrants_possibles = _pfe_liste_coencadrants_possibles(nom_enseignant, email_enseignant)
 
         blocs_sujets = []
         for i in range(1, nb_sujets + 1):
@@ -27403,7 +27437,15 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                 promo_cible = st.selectbox(
                     "Promotion à encadrer * (promotions éligibles)", _opts_promo, index=None,
                     placeholder="Choisir la promotion concernée", key=f"pfe_ens_promo_{sfx}")
-                blocs_sujets.append({"type": type_sujet, "titre": titre, "resume": resume, "promo": promo_cible})
+                coencadrant_lib = st.selectbox(
+                    "Co-encadrant (optionnel) — partenaire de l'encadrant principal",
+                    list(_coencadrants_possibles.keys()), index=None,
+                    placeholder="Choisir un co-encadrant (laisser vide si aucun)",
+                    key=f"pfe_ens_coenc_{sfx}",
+                    help="Liste des enseignants permanents. Le co-encadrant verra ce sujet dans son espace "
+                         "« Mes sujets et candidatures » ; la validation des candidatures reste réservée à l'encadrant principal.")
+                blocs_sujets.append({"type": type_sujet, "titre": titre, "resume": resume, "promo": promo_cible,
+                                     "coencadrant": coencadrant_lib})
         libelle_envoi = "📤 Publier le sujet" if nb_sujets == 1 else f"📤 Publier les {nb_sujets} sujets"
         envoyer = st.button(libelle_envoi, type="primary", use_container_width=True, key="pfe_ens_btn_publier")
         if envoyer:
@@ -27418,6 +27460,7 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                     if _pfe_nb_mots(b["resume"]) > 200:
                         raise ValueError(f"{etiquette} : le résumé dépasse 200 mots ({_pfe_nb_mots(b['resume'])} mots).")
                 colonne_absente = False
+                colonne_coenc_absente = False
                 for b in blocs_sujets:
                     cible = (PFE_VALEUR_TOUTES_PROMOTIONS if b["promo"] == PFE_OPTION_TOUTES_PROMOTIONS
                              else b["promo"])
@@ -27428,15 +27471,27 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                         "resume": b["resume"].strip(), "nombre_mots_resume": _pfe_nb_mots(b["resume"]),
                         "statut": "Ouvert", "promotion_cible": cible,
                     }
-                    try:
-                        rep_ins = supabase.table("pfe_sujets_enseignants").insert(payload).execute()
-                    except Exception as exc_ins:
-                        if "promotion_cible" not in str(exc_ins):
-                            raise
-                        # Colonne pas encore créée dans Supabase : le sujet est publié sans la promotion ciblée.
-                        colonne_absente = True
-                        payload_sans = {k: v for k, v in payload.items() if k != "promotion_cible"}
-                        rep_ins = supabase.table("pfe_sujets_enseignants").insert(payload_sans).execute()
+                    if b.get("coencadrant"):
+                        _nom_co, _email_co = _coencadrants_possibles.get(b["coencadrant"], (b["coencadrant"], ""))
+                        payload["coencadrant_nom"] = _nom_co
+                        payload["coencadrant_email"] = _email_co
+                    # Insertion tolérante : si une colonne n'existe pas encore dans Supabase, elle est retirée
+                    # et le sujet est tout de même publié (avertissement affiché ensuite).
+                    payload_ins = dict(payload)
+                    while True:
+                        try:
+                            rep_ins = supabase.table("pfe_sujets_enseignants").insert(payload_ins).execute()
+                            break
+                        except Exception as exc_ins:
+                            _manquante = next((c for c in ("promotion_cible", "coencadrant_nom", "coencadrant_email")
+                                               if c in payload_ins and c in str(exc_ins)), None)
+                            if not _manquante:
+                                raise
+                            if _manquante == "promotion_cible":
+                                colonne_absente = True
+                            else:
+                                colonne_coenc_absente = True
+                            payload_ins.pop(_manquante)
                     ligne = (rep_ins.data or [{}])[0]
                     _pfe_enregistrer_historique("SUJET_ENSEIGNANT_PUBLIE", nom_enseignant, ligne.get("id", ""), payload)
                     publies += 1
@@ -27447,6 +27502,12 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                         f"{publies} sujet(s) publié(s), mais la promotion choisie n'a pas pu être enregistrée : "
                         "exécutez dans Supabase « alter table pfe_sujets_enseignants add column if not exists "
                         "promotion_cible text; » puis republiez pour cibler une promotion.")
+                elif colonne_coenc_absente:
+                    st.session_state["pfe_ens_flash"] = ("warning",
+                        f"{publies} sujet(s) publié(s), mais le co-encadrant n'a pas pu être enregistré : "
+                        "exécutez dans Supabase « alter table pfe_sujets_enseignants add column if not exists "
+                        "coencadrant_nom text, add column if not exists coencadrant_email text; » "
+                        "puis republiez pour enregistrer le co-encadrant.")
                 else:
                     st.session_state["pfe_ens_flash"] = ("success",
                         f"{publies} sujet(s) publié(s). Ils sont désormais visibles dans les comptes des étudiants "
@@ -27457,13 +27518,26 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                 st.error(f"Publication impossible : {exc}{reste}")
     with tab_sujets:
         try:
-            sujets = supabase.table("pfe_sujets_enseignants").select("*").eq("enseignant_nom", str(nom_enseignant or "").strip()).order("created_at", desc=True).execute().data or []
+            _nom_moi = str(nom_enseignant or "").strip()
+            try:
+                # Sujets déposés par moi OU pour lesquels je suis co-encadrant.
+                sujets = supabase.table("pfe_sujets_enseignants").select("*").or_(
+                    f'enseignant_nom.eq."{_nom_moi}",coencadrant_nom.eq."{_nom_moi}"'
+                ).order("created_at", desc=True).execute().data or []
+            except Exception:
+                # Colonne coencadrant_nom absente : comportement d'origine.
+                sujets = supabase.table("pfe_sujets_enseignants").select("*").eq("enseignant_nom", _nom_moi).order("created_at", desc=True).execute().data or []
             if not sujets:
                 st.info("Vous n'avez pas encore déposé de sujet.")
             for sujet in sujets:
                 sid = str(sujet.get("id", ""))
-                with st.expander(f"{sujet.get('titre', 'Sujet')} — {sujet.get('statut', '')}"):
+                _je_suis_principal = _pfe_norm(sujet.get("enseignant_nom", "")) == _pfe_norm(_nom_moi)
+                with st.expander(f"{sujet.get('titre', 'Sujet')} — {sujet.get('statut', '')}"
+                                 + ("" if _je_suis_principal else " — (vous êtes co-encadrant)")):
                     st.write(f"**Type :** {sujet.get('type_sujet', '')}")
+                    st.write(f"**Encadrant principal :** {sujet.get('enseignant_nom', '')}")
+                    if _pfe_clean(sujet.get("coencadrant_nom", "")):
+                        st.write(f"**Co-encadrant :** {sujet.get('coencadrant_nom', '')}")
                     _pc = _pfe_clean(sujet.get("promotion_cible", ""))
                     st.write(f"**Promotion :** {'Toutes les promotions éligibles' if _pc.upper() in ('', PFE_VALEUR_TOUTES_PROMOTIONS) else _pc}")
                     st.write(sujet.get("resume", ""))
@@ -27472,7 +27546,7 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                     for cand in candidatures:
                         st.markdown(f"**{cand.get('etudiant_nom', '')}** — {cand.get('promotion', '')} — {cand.get('statut', '')}")
                         st.caption(f"Matricule : {cand.get('matricule_etudiant', '')} · Téléphone : {cand.get('telephone', '')} · E-mail : {cand.get('email', '')}")
-                        if cand.get("statut") == "En attente" and sujet.get("statut") == "Ouvert":
+                        if _je_suis_principal and cand.get("statut") == "En attente" and sujet.get("statut") == "Ouvert":
                             if st.button("✅ Accepter cet étudiant et clôturer le sujet", key=f"pfe_accept_{cand.get('id')}", type="primary"):
                                 try:
                                     result = supabase.rpc("pfe_valider_candidature", {
@@ -27484,7 +27558,9 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                                     st.rerun()
                                 except Exception as exc:
                                     st.error(f"Validation impossible : {exc}. Vérifiez que le script SQL PFE a été exécuté.")
-                    if sujet.get("statut") == "Ouvert" and not any(x.get("statut") == "Acceptée" for x in candidatures):
+                    if not _je_suis_principal:
+                        st.caption("Seul l'encadrant principal peut accepter une candidature ou fermer le sujet.")
+                    if _je_suis_principal and sujet.get("statut") == "Ouvert" and not any(x.get("statut") == "Acceptée" for x in candidatures):
                         if st.button("🔒 Fermer ce sujet", key=f"pfe_close_{sid}"):
                             try:
                                 supabase.table("pfe_sujets_enseignants").update({"statut": "Fermé", "updated_at": datetime.now().isoformat()}).eq("id", sid).eq("enseignant_nom", str(nom_enseignant or "").strip()).execute()
@@ -27547,7 +27623,7 @@ def _pfe_rendre_page_admin():
     with tab_sujets:
         if sujets:
             df_sujets = pd.DataFrame(sujets)
-            colonnes = [c for c in ["titre", "type_sujet", "promotion_cible", "enseignant_nom", "enseignant_email", "statut", "created_at", "resume"] if c in df_sujets.columns]
+            colonnes = [c for c in ["titre", "type_sujet", "promotion_cible", "enseignant_nom", "coencadrant_nom", "enseignant_email", "statut", "created_at", "resume"] if c in df_sujets.columns]
             st.dataframe(df_sujets[colonnes], use_container_width=True, hide_index=True)
         else:
             st.info("Aucun sujet enseignant enregistré.")
