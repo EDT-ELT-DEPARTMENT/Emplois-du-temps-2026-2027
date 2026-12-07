@@ -34308,6 +34308,85 @@ def _au_equipe_automatique(ligne, historique, personnel, quota_par_nom, exclus, 
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 🎓 PROMOTIONS À 100 % DE MATIÈRES COMMUNES : jumelage global de toutes leurs matières
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_cle_examen_ligne(r):
+    return (_au_matiere_base(r.get("Matière", "")), _pe_norm(r.get("Date", "")), _pe_norm(r.get("Heure", "")))
+
+
+def _au_promos_100_communes(historique, dept_tag, promos_ok=None):
+    """Groupes de promotions dont TOUTES les épreuves (matière, date, heure) sont identiques : 100 % communes."""
+    exams = defaultdict(set)
+    noms = {}
+    for r in historique:
+        if r.get("Département", "") != dept_tag or len(_au_promos_ligne(r)) != 1 or not _au_nb_etudiants_ligne(r):
+            continue
+        p = _au_promos_ligne(r)[0]
+        if promos_ok is not None and _pe_norm(p) not in promos_ok:
+            continue
+        exams[_pe_norm(p)].add(_au_cle_examen_ligne(r))
+        noms[_pe_norm(p)] = p
+    groupes = defaultdict(list)
+    for pk, ens in exams.items():
+        groupes[frozenset(ens)].append(noms[pk])
+    return sorted((sorted(g, key=_pe_cle_nat) for g in groupes.values() if len(g) > 1),
+                  key=lambda g: _pe_cle_nat(g[0]))
+
+
+def _au_jumeler_promotions_totalement(historique, dept_tag, promos, ref):
+    """Réunit `promos` dans les locaux de la promotion de référence pour TOUS leurs examens (en place).
+
+    Chaque promotion garde ses propres étudiants, réparties dans les locaux de la référence au prorata de leur
+    taille ; les lignes (donc listes et PV) restent séparées par promotion ; l'équipe de chaque local est celle
+    de la référence. Retourne le nombre de lignes créées."""
+    cles_p = {_pe_norm(p) for p in promos}
+    ref_k = _pe_norm(ref)
+    exams = {}
+    for r in historique:
+        if r.get("Département", "") != dept_tag or len(_au_promos_ligne(r)) != 1 or not _au_nb_etudiants_ligne(r):
+            continue
+        pk = _pe_norm(_au_promos_ligne(r)[0])
+        if pk in cles_p:
+            exams.setdefault(_au_cle_examen_ligne(r), {}).setdefault(pk, []).append(r)
+    nouvelles, supprimer = [], set()
+    for cle, par in exams.items():
+        if ref_k not in par:
+            continue
+        lignes_ref = sorted(par[ref_k], key=lambda r: _pe_cle_nat(r.get("Lieu", "")))
+        tailles = [max(1, _au_nb_etudiants_ligne(r)) for r in lignes_ref]
+        for pk, rows in par.items():
+            if pk == ref_k:
+                continue
+            mats = list(dict.fromkeys(m for r in rows for m in _pe_txt(r.get("Matricules", "")).split(";") if m))
+            n, tot = len(mats), sum(tailles)
+            parts = [n * t // tot for t in tailles]
+            reste = n - sum(parts)
+            for i in sorted(range(len(tailles)), key=lambda i: -(n * tailles[i] % tot))[:reste]:
+                parts[i] += 1
+            curseur = 0
+            promo = _au_promos_ligne(rows[0])[0]
+            for rr, k in zip(lignes_ref, parts):
+                morceau = mats[curseur:curseur + k]
+                curseur += k
+                if not morceau:
+                    continue
+                nv = dict(rows[0])
+                nv.update({
+                    "Lieu": rr.get("Lieu", ""), "Type de lieu": _au_type_local(rr.get("Lieu", "")),
+                    "Capacité": len(morceau), "Matricules": ";".join(morceau),
+                    "Effectifs par promotion": f"{promo}: {len(morceau)}",
+                    "Listes de matricules par promotion": f"{promo} ({len(morceau)}) : " + ";".join(morceau),
+                    "Matricules par promotion JSON": json.dumps({promo: morceau}, ensure_ascii=False),
+                })
+                _au_appliquer_equipe(nv, [dict(m) for m in _au_equipe_ligne(rr)])
+                nouvelles.append(nv)
+            supprimer |= {id(r) for r in rows}
+    historique[:] = [r for r in historique if id(r) not in supprimer] + nouvelles
+    _au_rafraichir_jumelages(historique)
+    return len(nouvelles)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 📥 EXPORTS : planning général, listes d'étudiants par promotion et par local, archive complète
 # ─────────────────────────────────────────────────────────────────────────────
 def _au_preparer_planning(df_planning):
@@ -35850,7 +35929,8 @@ def _au_ui_jumelage(dept_tag, promos_ok, lieux_possibles, personnel, quota_par_n
     if not lignes:
         st.info("Aucune affectation disponible pour le jumelage.")
         return
-    onglets = st.tabs(["➕ Réunir des promotions", "✂️ Séparer des promotions jumelées"])
+    onglets = st.tabs(["➕ Réunir des promotions", "✂️ Séparer des promotions jumelées",
+                       "🎓 Promotions 100 % communes"])
 
     with onglets[0]:
         creneaux = sorted({(_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", ""))) for r in lignes},
@@ -35903,6 +35983,7 @@ def _au_ui_jumelage(dept_tag, promos_ok, lieux_possibles, personnel, quota_par_n
                               f"{_au_promos_ligne(groupe[i_eq])[0]} surveille le local.")
                     st.rerun()
 
+    _au_ui_jumelage_total(onglets[2], historique, dept_tag, promos_ok)
     with onglets[1]:
         jumelees = [r for r in lignes if _pe_txt(r.get("Lieu commun avec", ""))]
         if not jumelees:
@@ -35958,6 +36039,65 @@ def _au_ui_jumelage(dept_tag, promos_ok, lieux_possibles, personnel, quota_par_n
                             st.session_state.pop(k, None)
                         _au_flash("Promotions séparées : nouveaux locaux et nouvelles équipes sans chevauchement.")
                         st.rerun()
+
+
+
+def _au_ui_jumelage_total(onglet, historique, dept_tag, promos_ok):
+    """Onglet : jumeler d'un coup les promotions dont toutes les matières sont communes."""
+    with onglet:
+        groupes = _au_promos_100_communes(historique, dept_tag, promos_ok)
+        if not groupes:
+            st.info("Aucune promotion n'a 100 % de matières communes (mêmes matières, mêmes dates et mêmes heures) "
+                    "avec une autre promotion dans les affectations générées.")
+            return
+        st.caption("Ces promotions passent exactement les mêmes épreuves aux mêmes créneaux. Vous pouvez les jumeler pour "
+                   "TOUTES leurs matières : elles partagent les locaux et l'équipe de la promotion de référence, mais "
+                   "gardent leurs étudiants, leurs listes et leurs PV séparés.")
+        i_g = st.selectbox("🎓 Groupe de promotions 100 % communes", list(range(len(groupes))),
+                           format_func=lambda i: " + ".join(groupes[i]), key=_surv_cle("au_jt_groupe", [tuple(g) for g in groupes]))
+        choisies = st.multiselect("Promotions à jumeler (2 ou plus)", groupes[i_g], default=groupes[i_g],
+                                  key=_surv_cle("au_jt_promos", groupes[i_g]))
+        if len(choisies) < 2:
+            st.caption("Choisissez au moins deux promotions.")
+            return
+        ref = st.selectbox("📍 Promotion de référence (ses locaux et son équipe sont conservés)", choisies,
+                           key=_surv_cle("au_jt_ref", choisies))
+        essai = [dict(r) for r in historique]
+        _au_jumeler_promotions_totalement(essai, dept_tag, choisies, ref)
+        cles_c = {_pe_norm(p) for p in choisies}
+        apres = [r for r in essai if r.get("Département", "") == dept_tag and len(_au_promos_ligne(r)) == 1
+                 and _pe_norm(_au_promos_ligne(r)[0]) in cles_c and _pe_txt(r.get("Lieu commun avec", ""))]
+        cap_a, cap_s = int(st.session_state.get("au_cap_amphi", 120)), int(st.session_state.get("au_cap_salle", 30))
+        resume = {}
+        for r in apres:
+            k = (_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", "")), _pe_txt(r.get("Lieu", "")))
+            d = resume.setdefault(k, {"Date": k[0], "Heure": k[1], "Local": k[2], "Promotions": [], "Étudiants": 0,
+                                      "Matière(s)": []})
+            d["Promotions"].append(f"{_au_promos_ligne(r)[0]} ({_au_nb_etudiants_ligne(r)})")
+            d["Étudiants"] += _au_nb_etudiants_ligne(r)
+            if _pe_txt(r.get("Matière", "")) not in d["Matière(s)"]:
+                d["Matière(s)"].append(_pe_txt(r.get("Matière", "")))
+        lignes = []
+        for d in sorted(resume.values(), key=lambda x: (_surv_info_date(x["Date"])[0], x["Heure"], _pe_cle_nat(x["Local"]))):
+            cap = cap_a if _au_local_est_amphi(d["Local"]) else cap_s
+            lignes.append({"Date": d["Date"], "Heure": d["Heure"], "Local": d["Local"],
+                           "Promotions réunies": " + ".join(d["Promotions"]), "Étudiants": d["Étudiants"],
+                           "Matière(s)": " / ".join(d["Matière(s)"]),
+                           "Contrôle capacité": f"⚠️ > {cap} (indicatif)" if d["Étudiants"] > cap else "✅"})
+        st.markdown("**Aperçu après jumelage (aucun chevauchement : seuls les locaux de la promotion de référence sont utilisés)**")
+        st.dataframe(pd.DataFrame(lignes), hide_index=True, use_container_width=True)
+        trop = sum(1 for l in lignes if l["Contrôle capacité"].startswith("⚠️"))
+        if trop:
+            st.warning(f"{trop} local(aux) dépassent la capacité indicative définie dans la proposition automatique "
+                       "(modifiable). Choisissez une référence avec de plus grands locaux ou ajustez ensuite les locaux.")
+        if st.button(f"🎓 Jumeler {' + '.join(choisies)} pour toutes les matières", key="au_jt_go", type="primary"):
+            n = _au_jumeler_promotions_totalement(historique, dept_tag, choisies, ref)
+            _hist_surv_sauver(historique)
+            for k in ("au_archive", "au_pv_pdf", "au_pv_zip"):
+                st.session_state.pop(k, None)
+            _au_flash(f"Jumelage total effectué : {' + '.join(choisies)} dans les locaux de {ref} ({n} ligne(s) de local "
+                      "créée(s)). Listes et PV restent séparés par promotion.")
+            st.rerun()
 
 
 # =============================================================================
