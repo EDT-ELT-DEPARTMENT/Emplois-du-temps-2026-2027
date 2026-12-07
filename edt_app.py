@@ -31215,10 +31215,12 @@ def _surv_grille(df_ref, df_vue, mode, cible, titre, sous_titre):
         for _, r in df_vue.iterrows():
             perm = _pe_txt(r.get("Permanent responsable du lieu"))
             vac = _pe_txt(r.get("Vacataire co-surveillant"))
+            _equipe_l = [n for n in re.split(r"\s*/\s*", perm + " / " + vac) if _pe_txt(n)]
             if _pe_norm(perm) == cle_ens:
-                role, autre = "Responsable du lieu", vac
-            elif _pe_norm(vac) == cle_ens:
-                role, autre = "Co-surveillant", perm
+                role, autre = "Responsable du lieu", " / ".join(n for n in _equipe_l if _pe_norm(n) != cle_ens)
+            elif cle_ens in {_pe_norm(n) for n in re.split(r"\s*/\s*", vac) if _pe_txt(n)}:
+                role = "Co-surveillant" if _pe_norm(re.split(r"\s*/\s*", vac)[0]) == cle_ens else "Surveillant supplémentaire"
+                autre = " / ".join(n for n in _equipe_l if _pe_norm(n) != cle_ens)
             else:
                 continue
             cle = (_surv_info_date(r.get("Date"))[0], _pe_txt(r.get("Heure")))
@@ -31786,8 +31788,9 @@ def _surv_afficher_grilles(df_planning, dept_label=""):
         st.info("Aucune promotion dans le planning généré.")
 
     st.subheader("6. 👤 EDT de surveillance individuel")
-    noms = sorted({_pe_txt(v) for col in ("Permanent responsable du lieu", "Vacataire co-surveillant")
-                   for v in df_planning[col] if _pe_txt(v)}, key=str.casefold)
+    noms = sorted({_n_s for col in ("Permanent responsable du lieu", "Vacataire co-surveillant")
+                   for v in df_planning[col] for _n_s in re.split(r"\s*/\s*", _pe_txt(v)) if _pe_txt(_n_s)},
+                  key=str.casefold)
     if noms:
         ens_sel = st.selectbox("👤 Choisir l'enseignant", noms, key=_surv_cle("exam_grille_ens", noms))
         g2 = _surv_grille_enseignant(df_planning, ens_sel, dept_label)
@@ -33592,7 +33595,7 @@ def _au_portee_conserves(historique, dept_tag, unites_cible, promos_gen_keys):
 # MOTEUR D'AFFECTATION DES BINÔMES (mêmes règles que le mode manuel)
 # ─────────────────────────────────────────────────────────────────────────────
 def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota_par_nom, exclus,
-                          responsables, resp_par_matiere, conserves, dept_tag):
+                          responsables, resp_par_matiere, conserves, dept_tag, regles=None):
     """Génère, en une passe, tous les binômes de toutes les promotions et matières.
 
     unites_a_generer : unités à produire (matières communes = plusieurs promotions)
@@ -33606,6 +33609,7 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
     autre examen pendant son propre examen ; au plus 3 surveillances par jour et pas de séances collées
     à partir de la 3e ; 1 Permanent responsable + 1 Vacataire co-surveillant par local.
     """
+    regles = _au_regles_completes(regles)
     planning, erreurs = [], []
     compteur = {cle: 0 for cle in personnel}
     occupation_prof, occupation_lieu, occupation_charge = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -33614,8 +33618,8 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
     for r in conserves:
         jour_r = _pe_norm(r.get("Date", ""))
         plage_r = _au_plage(r.get("Heure", ""))
-        for col_n in ("Permanent responsable du lieu", "Vacataire co-surveillant"):
-            cle_n = _pe_norm(r.get(col_n, ""))
+        for nom_n in _au_noms_surveillants(r):
+            cle_n = _pe_norm(nom_n)
             if cle_n in personnel:
                 compteur[cle_n] = compteur.get(cle_n, 0) + 1
                 occupation_prof[cle_n].append({"jour": jour_r, "plage": plage_r,
@@ -33697,6 +33701,13 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
         candidats.sort()
         return candidats[0] if candidats else None
 
+    def _choisir_extra(statut_pref, jour, plage, deja, exam_id):
+        if statut_pref in ("Permanent", "Vacataire"):
+            return _choisir_profils(statut_pref, jour, plage, None, deja=deja, exam_id=exam_id)
+        options = [c for c in (_choisir_profils("Vacataire", jour, plage, None, deja=deja, exam_id=exam_id),
+                               _choisir_profils("Permanent", jour, plage, None, deja=deja, exam_id=exam_id)) if c]
+        return min(options) if options else None
+
     for u in unites_a_generer:
         jour, heure, plage = u["date"], u["heure"], u["plage"]
         jk = _pe_norm(jour)
@@ -33724,6 +33735,13 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
                 mats = plan["par_local"].get(local, [])
                 if not mats:
                     continue                      # local sans étudiant : pas de binôme
+                if not _au_type_local_autorise(local, regles):
+                    erreurs.append({
+                        "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": local,
+                        "Problème": "Type de local non autorisé par les règles (uniquement "
+                                    + ("les amphis" if regles["types_locaux"] == "amphis" else "les salles") + ")",
+                    })
+                    continue
                 if not _est_libre(occupation_lieu[_pe_norm(local)], jour, plage):
                     erreurs.append({
                         "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": local,
@@ -33755,6 +33773,25 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
                 occupation_lieu[_pe_norm(local)].append(
                     {"jour": jk, "plage": plage, "matiere": matiere, "promo": promo})
                 nom_perm, nom_vac = personnel[cle_perm]["nom"], personnel[cle_vac]["nom"]
+                equipe = [{"nom": nom_perm, "statut": "Permanent", "fonction": "Responsable du lieu"},
+                          {"nom": nom_vac, "statut": "Vacataire", "fonction": "Co-surveillant"}]
+                choisis = {cle_perm, cle_vac}
+                n_extra = (regles["extra_amphi"] if _au_local_est_amphi(local) else regles["extra_salle"])
+                if regles["seuil_effectif"] > 0 and len(mats) >= regles["seuil_effectif"]:
+                    n_extra += regles["extra_seuil"]
+                for _i_x in range(int(n_extra)):
+                    extra = _choisir_extra(regles["statut_extra"], jour, plage, choisis, id_exam)
+                    if extra is None:
+                        erreurs.append({
+                            "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": local,
+                            "Problème": "Surveillant supplémentaire non affecté : aucun enseignant disponible "
+                                        "(le local garde son binôme)"})
+                        break
+                    choisis.add(extra[3])
+                    compteur[extra[3]] = compteur.get(extra[3], 0) + 1
+                    occupation_prof[extra[3]].append({"jour": jk, "plage": plage, "matiere": matiere, "lieu": local})
+                    equipe.append({"nom": personnel[extra[3]]["nom"], "statut": personnel[extra[3]]["statut"],
+                                   "fonction": "Surveillant supplémentaire"})
                 planning.append({
                     "Matière": matiere,
                     "Chargé de matière": responsable_cours or "Non identifié dans l'EDT",
@@ -33769,8 +33806,10 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
                     "Capacité": len(mats),
                     "Effectif du lieu": len(mats),
                     "Permanent responsable du lieu": nom_perm,
-                    "Vacataire co-surveillant": nom_vac,
-                    "Binôme": nom_perm + " / " + nom_vac,
+                    "Vacataire co-surveillant": " / ".join(m["nom"] for m in equipe[1:]),
+                    "Binôme": " / ".join(m["nom"] for m in equipe),
+                    "Nombre de surveillants": len(equipe),
+                    "Équipe de surveillance JSON": json.dumps(equipe, ensure_ascii=False),
                     "Département": dept_tag,
                     "Matricules": ";".join(mats),
                     "Effectifs par promotion": f"{promo}: {len(mats)}",
@@ -33784,9 +33823,16 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
 
 
 def _au_precontrole(unites_cible, plans, cfg_dept, slots_par_promo, conserves, personnel,
-                    quota_par_nom, exclus):
+                    quota_par_nom, exclus, regles=None):
     """Contrôles AVANT génération. Retourne une liste d'anomalies {Niveau, Promotion, Détail}."""
     issues = []
+    regles = _au_regles_completes(regles)
+    # 0) type de locaux autorisé par les règles
+    for pk, c in cfg_dept.items():
+        interdits = [l for l in (c or {}).get("lieux", []) if not _au_type_local_autorise(l, regles)]
+        if interdits and pk in {_pe_norm(p) for u in unites_cible for p in u["promos"]}:
+            issues.append({"Niveau": "❌ Bloquant", "Promotion": (c or {}).get("promo", pk),
+                           "Détail": "Locaux non conformes à la règle « types de locaux » : " + ", ".join(interdits)})
     # 1) promotions sans plan valide
     vues = set()
     for u in unites_cible:
@@ -33835,8 +33881,8 @@ def _au_precontrole(unites_cible, plans, cfg_dept, slots_par_promo, conserves, p
     # 4) personnel suffisant ?
     deja = defaultdict(int)
     for r in conserves:
-        for col in ("Permanent responsable du lieu", "Vacataire co-surveillant"):
-            deja[_pe_norm(r.get(col, ""))] += 1
+        for nom_n in _au_noms_surveillants(r):
+            deja[_pe_norm(nom_n)] += 1
     besoin_rows, simult = 0, 0
     lignes_u = []
     for u in unites_cible:
@@ -33863,6 +33909,225 @@ def _au_precontrole(unites_cible, plans, cfg_dept, slots_par_promo, conserves, p
                            "Détail": f"Jusqu'à {simult} locaux sont surveillés en même temps pour seulement "
                                      f"{len(retenus)} {statut.lower()}(s) retenu(s)."})
     return issues
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 🪄 PROPOSITION AUTOMATIQUE DES LOCAUX ET DES EFFECTIFS (promotions non configurées)
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_repartir_selon_capacites(effectif, lieux, cap_amphi, cap_salle):
+    """Répartit l'effectif proportionnellement à la capacité de chaque local (somme exacte)."""
+    caps = {l: max(1, int(cap_amphi if _au_local_est_amphi(l) else cap_salle)) for l in lieux}
+    total_cap = sum(caps.values())
+    effectif = int(effectif)
+    res = {l: min(caps[l], effectif * caps[l] // total_cap) for l in lieux}
+    reste = effectif - sum(res.values())
+    ordre = sorted(lieux, key=lambda l: (-(caps[l] - res[l]), _pe_cle_nat(l)))
+    while reste > 0:
+        place = False
+        for l in ordre:
+            if reste > 0 and res[l] < caps[l]:
+                res[l] += 1
+                reste -= 1
+                place = True
+        if not place:          # capacité totale insuffisante : on équilibre le surplus
+            for i in range(reste):
+                res[ordre[i % len(ordre)]] += 1
+            reste = 0
+    return res
+
+
+def _au_proposer_configuration(promos, etu_par_promo, cfg_dept, slots_par_promo, amphis, salles,
+                               cap_amphi, cap_salle, ecraser=False):
+    """Propose des locaux et des effectifs pour les promotions données.
+
+    Règles : aucun local partagé entre deux promotions dont les créneaux se recoupent (les promotions d'une
+    matière commune reçoivent donc des locaux distincts) ; le moins de locaux possible pour un effectif
+    donné (_etu_combo) ; amphis puis salles dans l'ordre naturel. Les configurations existantes sont
+    conservées sauf si `ecraser`. Retourne (nouvelles configurations, messages).
+    """
+    msgs, nouvelles = [], {}
+    travail = {k: dict(v) for k, v in cfg_dept.items()}
+    cibles = []
+    for p in promos:
+        pk = _pe_norm(p)
+        if pk in travail and not ecraser and (travail[pk] or {}).get("lieux"):
+            continue
+        if ecraser:
+            travail.pop(pk, None)
+        eff = len(_au_matricules(etu_par_promo.get(pk)))
+        if eff == 0:
+            msgs.append(f"{p} : aucun étudiant à inscription validée, promotion ignorée.")
+            continue
+        cibles.append((p, pk, eff))
+    cibles.sort(key=lambda t: (-t[2], _pe_cle_nat(t[0])))
+    for p, pk, eff in cibles:
+        pris = _au_locaux_pris_par_autres(travail, slots_par_promo, pk)
+        libres_a = [a for a in amphis if a not in pris]
+        libres_s = [s for s in salles if s not in pris]
+        na, ns = _etu_combo(eff, cap_amphi, cap_salle)
+        choix = libres_a[:na] + libres_s[:ns]
+        manque_a, manque_s = na - min(na, len(libres_a)), ns - min(ns, len(libres_s))
+        # Manque d'amphis : compléter par des salles libres restantes, et inversement.
+        restants = [l for l in libres_s[ns:] + libres_a[na:] if l not in choix]
+        cap_ok = sum(cap_amphi if _au_local_est_amphi(l) else cap_salle for l in choix)
+        while cap_ok < eff and restants:
+            l = restants.pop(0)
+            choix.append(l)
+            cap_ok += cap_amphi if _au_local_est_amphi(l) else cap_salle
+        if not choix:
+            msgs.append(f"{p} : aucun local libre sur ses créneaux, à configurer manuellement.")
+            continue
+        if cap_ok < eff:
+            msgs.append(f"{p} : capacité indicative insuffisante ({cap_ok} places pour {eff} étudiants), "
+                        f"locaux libres épuisés : vérifiez la répartition.")
+        choix = sorted(choix, key=lambda l: (0 if _au_local_est_amphi(l) else 1, _pe_cle_nat(l)))
+        cfg = {"promo": p, "lieux": choix,
+               "effectifs": _au_repartir_selon_capacites(eff, choix, cap_amphi, cap_salle),
+               "affectation": None, "maj": datetime.now().isoformat(timespec="seconds"), "auto": True}
+        travail[pk] = cfg
+        nouvelles[pk] = cfg
+    return nouvelles, msgs
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚙️ RÈGLES DE GÉNÉRATION (types de locaux, surveillants supplémentaires)
+# ─────────────────────────────────────────────────────────────────────────────
+_AU_REGLES_DEFAUT = {
+    "types_locaux": "tous",          # "tous" | "amphis" | "salles"
+    "extra_amphi": 0,                # surveillants supplémentaires par amphi
+    "extra_salle": 0,                # surveillants supplémentaires par salle
+    "statut_extra": "Au choix",      # "Au choix" | "Permanent" | "Vacataire"
+    "seuil_effectif": 0,             # 0 = désactivé ; sinon +extra_seuil si le local a au moins N étudiants
+    "extra_seuil": 1,
+}
+
+
+def _au_regles_completes(regles):
+    r = dict(_AU_REGLES_DEFAUT)
+    if isinstance(regles, dict):
+        for k in r:
+            if k in regles and regles[k] is not None:
+                r[k] = regles[k]
+    for k in ("extra_amphi", "extra_salle", "seuil_effectif", "extra_seuil"):
+        try:
+            r[k] = max(0, int(r[k]))
+        except Exception:
+            r[k] = _AU_REGLES_DEFAUT[k]
+    if r["types_locaux"] not in ("tous", "amphis", "salles"):
+        r["types_locaux"] = "tous"
+    if r["statut_extra"] not in ("Au choix", "Permanent", "Vacataire"):
+        r["statut_extra"] = "Au choix"
+    return r
+
+
+def _au_type_local_autorise(local, regles):
+    t = _au_regles_completes(regles)["types_locaux"]
+    if t == "amphis":
+        return _au_local_est_amphi(local)
+    if t == "salles":
+        return not _au_local_est_amphi(local)
+    return True
+
+
+def _au_regles_lire(dept_tag):
+    store = _au_cfg_store()
+    return _au_regles_completes((store.get("_regles") or {}).get(_pe_norm(dept_tag) or "TOUS"))
+
+
+def _au_regles_sauver(dept_tag, regles):
+    store = _au_cfg_store()
+    store.setdefault("_regles", {})[_pe_norm(dept_tag) or "TOUS"] = _au_regles_completes(regles)
+    return _au_cfg_sauver(store)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 👥 ÉQUIPE DE SURVEILLANCE D'UN LOCAL (principal, co-surveillant, surveillants supplémentaires)
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_noms_cellule(valeur):
+    """Noms d'une cellule d'équipe (« A / B / C »)."""
+    return [n for n in (_pe_txt(x) for x in re.split(r"\s*/\s*|\s*;\s*", _pe_txt(valeur))) if n]
+
+
+def _au_noms_surveillants(ligne):
+    """Tous les surveillants d'une ligne d'historique (principal + co-surveillant + supplémentaires)."""
+    noms = []
+    for col in ("Permanent responsable du lieu", "Vacataire co-surveillant"):
+        for n in _au_noms_cellule(ligne.get(col, "")):
+            if n not in noms:
+                noms.append(n)
+    return noms
+
+
+def _au_equipe_ligne(ligne, personnel=None):
+    """[{nom, statut, fonction}] — depuis le JSON d'équipe, sinon déduit des colonnes classiques."""
+    brut = _pe_txt(ligne.get("Équipe de surveillance JSON", ""))
+    if brut:
+        try:
+            eq = json.loads(brut)
+            if isinstance(eq, list) and eq:
+                return [{"nom": _pe_txt(m.get("nom")), "statut": _pe_txt(m.get("statut")) or "—",
+                         "fonction": _pe_txt(m.get("fonction")) or "Surveillant"} for m in eq if _pe_txt(m.get("nom"))]
+        except Exception:
+            pass
+    equipe = []
+    for n in _au_noms_cellule(ligne.get("Permanent responsable du lieu", "")):
+        equipe.append({"nom": n, "statut": "Permanent", "fonction": "Responsable du lieu"})
+    for i, n in enumerate(_au_noms_cellule(ligne.get("Vacataire co-surveillant", ""))):
+        st_n = ((personnel or {}).get(_pe_norm(n)) or {}).get("statut") or "Vacataire"
+        equipe.append({"nom": n, "statut": st_n,
+                       "fonction": "Co-surveillant" if i == 0 else "Surveillant supplémentaire"})
+    return equipe
+
+
+def _au_appliquer_equipe(ligne, equipe):
+    """Réécrit les colonnes d'équipe d'une ligne d'historique (format compatible avec tout le reste de l'application)."""
+    equipe = [m for m in equipe if _pe_txt(m.get("nom"))]
+    principal = next((m for m in equipe if m["fonction"] == "Responsable du lieu"), None)
+    autres = [m for m in equipe if m is not principal]
+    ligne["Permanent responsable du lieu"] = principal["nom"] if principal else ""
+    ligne["Vacataire co-surveillant"] = " / ".join(m["nom"] for m in autres)
+    ligne["Binôme"] = " / ".join(m["nom"] for m in ([principal] if principal else []) + autres)
+    ligne["Nombre de surveillants"] = len(equipe)
+    ligne["Équipe de surveillance JSON"] = json.dumps(equipe, ensure_ascii=False)
+    return ligne
+
+
+def _au_cle_ligne(r):
+    return (_pe_txt(r.get("Département")), _pe_norm(r.get("Matière")), _pe_norm(r.get("Promotion")),
+            _pe_norm(r.get("Date")), _pe_norm(r.get("Heure")), _pe_norm(r.get("Lieu")))
+
+
+def _au_conflits_enseignant(nom, ligne, historique, tous_unites=None, responsables=None):
+    """Raisons empêchant d'affecter `nom` à la surveillance `ligne` (liste vide = possible).
+
+    Contrôles : jamais deux examens simultanés ; pas déjà dans l'équipe du local ; un chargé de matière ne
+    surveille pas un AUTRE examen pendant son propre examen."""
+    raisons = []
+    cle_nom = _pe_norm(nom)
+    jk, plage = _pe_norm(ligne.get("Date", "")), _au_plage(ligne.get("Heure", ""))
+    cle_l = _au_cle_ligne(ligne)
+    for r in historique:
+        if _au_cle_ligne(r) == cle_l:
+            continue
+        if cle_nom not in {_pe_norm(n) for n in _au_noms_surveillants(r)}:
+            continue
+        if _au_creneaux_se_chevauchent((jk, "", plage), (_pe_norm(r.get("Date", "")), "", _au_plage(r.get("Heure", "")))):
+            raisons.append(f"déjà surveillant le {r.get('Date', '')} ({r.get('Heure', '')}) à {r.get('Lieu', '')} "
+                           f"pour « {r.get('Matière', '')} »")
+    if tous_unites and responsables is not None:
+        base_ligne = _au_matiere_base(ligne.get("Matière", ""))
+        for u in tous_unites:
+            if (u["base"], _pe_norm(u["date"]), _pe_norm(u["heure"])) == (base_ligne, jk, _pe_norm(ligne.get("Heure", ""))):
+                continue
+            if not _au_creneaux_se_chevauchent((jk, "", plage), (_pe_norm(u["date"]), "", u["plage"])):
+                continue
+            for promo in u["promos"]:
+                noms_ch = responsables.get((_pe_norm(promo), u["base"]), [])
+                if cle_nom in {_pe_norm(n) for n in noms_ch}:
+                    raisons.append(f"chargé de matière de « {u['matieres'].get(promo, '')} » au même moment")
+    if cle_nom in {_pe_norm(n) for n in _au_noms_surveillants(ligne)}:
+        raisons.append("fait déjà partie de l'équipe de ce local")
+    return list(dict.fromkeys(raisons))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -34015,7 +34280,7 @@ def _au_feuilles_listes(df_planning, df_etu_src, dept_label=""):
                 g["examens"].append((cle_ex, en_tete))
             g["equipes"].append(
                 f"Surveillance {_pe_txt(lg.get('Matière', ''))} ({_pe_txt(lg.get('Date', ''))} {_pe_txt(lg.get('Heure', ''))}) : "
-                f"{_pe_txt(lg.get('Permanent responsable du lieu', ''))} / {_pe_txt(lg.get('Vacataire co-surveillant', ''))}")
+                " / ".join(_au_noms_surveillants(lg)))
         if not groupes:
             continue
         entetes_tous = [examens[k] for k in sorted(examens)]
@@ -34066,7 +34331,8 @@ def _au_excel_synthese(df_planning):
                 "Étudiants dans le local": r.get("Effectif du lieu", ""),
                 "Matière commune avec": r.get("Matière commune avec", "") if "Matière commune avec" in r.index else "",
                 "Permanent responsable": r.get("Permanent responsable du lieu", ""),
-                "Vacataire co-surveillant": r.get("Vacataire co-surveillant", ""),
+                "Co-surveillant(s) et supplémentaires": r.get("Vacataire co-surveillant", ""),
+                "Nombre de surveillants": r.get("Nombre de surveillants", "") if "Nombre de surveillants" in r.index else "",
             })
     lignes.sort(key=lambda x: (_pe_cle_nat(x["Promotion"]), _surv_info_date(x["Date"])[0],
                                _pe_txt(x["Heure"]), _pe_cle_nat(x["Local"])))
@@ -34092,9 +34358,8 @@ def _au_archive_complete(df_planning, df_etu_src, dept_label, personnel, compteu
     tampon = io.BytesIO()
     horodatage = datetime.now().strftime("%d_%m_%Y")
     promos = _surv_promos_individuelles(df_planning)
-    noms = sorted({_pe_txt(v) for col in ("Permanent responsable du lieu", "Vacataire co-surveillant")
-                   for v in df_planning[col] if _pe_txt(v)}, key=str.casefold)
-    total = max(1, len(promos) + len(noms) + 3)
+    noms = sorted({n for _, r in df_planning.iterrows() for n in _au_noms_surveillants(r)}, key=str.casefold)
+    total = max(1, len(promos) + len(noms) + 4)
     fait = 0
 
     def _avancer(texte):
@@ -34153,7 +34418,314 @@ def _au_archive_complete(df_planning, df_etu_src, dept_label, personnel, compteu
         if toutes:
             z.writestr(f"04_Listes_etudiants/Listes_toutes_promotions_{horodatage}.xlsx", _etu_excel_bytes(toutes))
         _avancer("Listes d'étudiants")
+        try:
+            lignes_pv = df_planning.to_dict("records")
+            pdf_pv = _au_pv_pdf_bytes(lignes_pv, df_etu_src, dept_label=dept_label, personnel=personnel)
+            if pdf_pv:
+                z.writestr("05_PV_surveillance/PV_surveillance_TOUS.pdf", pdf_pv)
+        except Exception:
+            pass
+        _avancer("PV de surveillance")
         _avancer("Finalisation")
+    tampon.seek(0)
+    return tampon.getvalue()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 📝 PV DE SURVEILLANCE D'EXAMEN (PDF moderne, logo de l'université, « Remplacé par »)
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_pv_logo_chemin():
+    for nom in ("logo.PNG", "logo.png", "Logo.png", "logo.jpg", "logo.jpeg"):
+        p = _BASE_DIR / nom
+        if p.exists():
+            return str(p)
+    return None
+
+
+def _au_pv_reference(ligne, numero):
+    d = re.sub(r"\D", "", _pe_txt(ligne.get("Date", "")))
+    d = (d[4:8] + d[2:4] + d[0:2]) if len(d) >= 8 else d
+    return f"PV-{d or 'SANSDATE'}-{numero:03d}"
+
+
+def _au_pv_lignes_etudiants(ligne, promo, index):
+    """Liste des étudiants (Matricule, Nom, Prénom, Groupe) d'une promotion dans le local de la ligne."""
+    mats = _au_matricules_ligne(ligne, promo, index)
+    lignes = []
+    for m in mats:
+        if m in index.index:
+            r = index.loc[m]
+            lignes.append((m, _pe_txt(r.get("Nom", "")), _pe_txt(r.get("Prénom", "")),
+                           _pe_txt(r.get("Groupe", ""))))
+        else:
+            lignes.append((m, "", "", ""))
+    lignes.sort(key=lambda x: (x[1].casefold(), x[2].casefold(), x[0]))
+    return lignes
+
+
+def _au_pv_pdf_bytes(lignes, df_etu_src=None, dept_label="", universite="Université Djillali Liabès de Sidi Bel Abbès",
+                     faculte="Faculté de Génie Électrique", annee_univ="2026-2027", session="Session normale",
+                     remplacements=None, numero_depart=1, personnel=None):
+    """PDF de PV : une section (≥ 1 page) par local et par promotion.
+
+    lignes        : lignes d'historique (une par local)
+    remplacements : {clé de ligne (_au_cle_ligne): {nom surveillant: nom du remplaçant}} — pré-remplit « Remplacé par »
+    Chaque PV contient : en-tête avec logo, références de l'épreuve, équipe de surveillance (présence,
+    « Remplacé par », signature), déroulement, liste d'émargement des étudiants, incidents, signatures, QR."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+    from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, Paragraph, Spacer, Table, TableStyle,
+                                    PageBreak, Image, KeepTogether, Flowable)
+    from reportlab.pdfgen import canvas as _canvas
+
+    police, gras = _surv_police_pdf()
+    bleu, gris, clair = colors.HexColor("#1e3a8a"), colors.HexColor("#475569"), colors.HexColor("#eef2ff")
+    remplacements = remplacements or {}
+    logo = _au_pv_logo_chemin()
+
+    def sty(nom, **kw):
+        base = dict(fontName=police, fontSize=8.5, leading=11, textColor=colors.HexColor("#0f172a"))
+        base.update(kw)
+        return ParagraphStyle(nom, **base)
+
+    s_norm, s_petit = sty("n"), sty("p", fontSize=7.5, leading=9.5, textColor=gris)
+    s_titre = sty("t", fontName=gras, fontSize=15, leading=18, alignment=TA_CENTER, textColor=bleu)
+    s_sous = sty("s", fontSize=9, alignment=TA_CENTER, textColor=gris)
+    s_h = sty("h", fontName=gras, fontSize=9.5, leading=12, textColor=colors.white)
+    s_cell_g = sty("cg", fontName=gras)
+    s_centre = sty("c", alignment=TA_CENTER)
+    s_univ = sty("u", fontName=gras, fontSize=10, leading=12, alignment=TA_CENTER, textColor=bleu)
+
+    class _Ref(Flowable):
+        """Mémorise la référence du PV courant pour le pied de page."""
+        def __init__(self, ref):
+            super().__init__()
+            self.ref = ref
+            self.width = self.height = 0
+
+        def draw(self):
+            self.canv._pv_ref = self.ref
+
+    class _Numerote(_canvas.Canvas):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self._pages = []
+
+        def showPage(self):
+            self._pages.append(dict(self.__dict__))
+            self._startPage()
+
+        def save(self):
+            total = len(self._pages)
+            for etat in self._pages:
+                self.__dict__.update(etat)
+                self.setFont(police, 7)
+                self.setFillColor(gris)
+                ref = getattr(self, "_pv_ref", "")
+                self.drawString(15 * mm, 9 * mm, f"{ref} · Document généré le {datetime.now().strftime('%d/%m/%Y %H:%M')}")
+                self.drawRightString(195 * mm, 9 * mm, f"Page {self._pageNumber} / {total}")
+                self.setStrokeColor(colors.HexColor("#cbd5e1"))
+                self.line(15 * mm, 12 * mm, 195 * mm, 12 * mm)
+                super().showPage()
+            super().save()
+
+    def _qr(texte, taille=20 * mm):
+        try:
+            from reportlab.graphics.barcode import qr
+            from reportlab.graphics.shapes import Drawing
+            w = qr.QrCodeWidget(texte)
+            x0, y0, x1, y1 = w.getBounds()
+            d = Drawing(taille, taille, transform=[taille / (x1 - x0), 0, 0, taille / (y1 - y0), 0, 0])
+            d.add(w)
+            return d
+        except Exception:
+            return Spacer(1, 1)
+
+    def _entete(ref):
+        cel_logo = ""
+        if logo:
+            try:
+                cel_logo = Image(logo, width=22 * mm, height=22 * mm, kind="proportional")
+            except Exception:
+                cel_logo = ""
+        centre = [Paragraph("RÉPUBLIQUE ALGÉRIENNE DÉMOCRATIQUE ET POPULAIRE", sty("r", fontName=gras, fontSize=7.5, alignment=TA_CENTER)),
+                  Paragraph("Ministère de l'Enseignement Supérieur et de la Recherche Scientifique",
+                            sty("m", fontSize=7.5, alignment=TA_CENTER)),
+                  Paragraph(universite, s_univ),
+                  Paragraph(" — ".join(x for x in [faculte, dept_label and f"Département : {dept_label}"] if x),
+                            sty("f", fontSize=8, alignment=TA_CENTER, textColor=gris))]
+        droite = [Paragraph(f"<b>Année universitaire</b><br/>{annee_univ}", sty("a", alignment=TA_RIGHT)),
+                  Spacer(1, 2), Paragraph(session, sty("se", alignment=TA_RIGHT, textColor=gris))]
+        t = Table([[cel_logo, centre, droite]], colWidths=[26 * mm, 118 * mm, 36 * mm])
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LINEBELOW", (0, 0), (-1, 0), 1.2, bleu),
+                               ("BOTTOMPADDING", (0, 0), (-1, 0), 6)]))
+        return t
+
+    def _bandeau(texte):
+        t = Table([[Paragraph(texte, s_h)]], colWidths=[180 * mm])
+        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), bleu), ("TOPPADDING", (0, 0), (-1, -1), 3),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+        return t
+
+    def _champ(titre, valeur=""):
+        return [Paragraph(titre, s_cell_g), Paragraph(_pe_txt(valeur) or "&nbsp;", s_norm)]
+
+    index = None
+    if df_etu_src is not None and not getattr(df_etu_src, "empty", True):
+        std = _etu_standard(df_etu_src)
+        index = std[std["Matricule"].ne("")].drop_duplicates("Matricule").set_index("Matricule")
+    else:
+        index = pd.DataFrame(columns=["Nom", "Prénom", "Groupe"]).rename_axis("Matricule")
+
+    histoire = []
+    numero = numero_depart
+    cases = "☐" if police != "Helvetica" else "[  ]"
+    for ligne in lignes:
+        promos = [_pe_txt(x) for x in re.split(r"\s*/\s*", _pe_txt(ligne.get("Promotion", ""))) if _pe_txt(x)] or [""]
+        equipe = _au_equipe_ligne(ligne, personnel)
+        subst = remplacements.get(_au_cle_ligne(ligne), {})
+        jour = _pe_txt(ligne.get("Jour", "")) or _surv_info_date(ligne.get("Date", ""))[1]
+        for promo in promos:
+            etus = _au_pv_lignes_etudiants(ligne, promo, index) if promo else []
+            ref = _au_pv_reference(ligne, numero)
+            numero += 1
+            commun = _pe_txt(ligne.get("Matière commune avec", ""))
+            histoire.append(_Ref(ref))
+            histoire.append(_entete(ref))
+            histoire.append(Spacer(1, 6))
+            histoire.append(Paragraph("PROCÈS-VERBAL DE SURVEILLANCE D'EXAMEN", s_titre))
+            histoire.append(Paragraph(f"Référence : <b>{ref}</b>", s_sous))
+            histoire.append(Spacer(1, 6))
+
+            heure = _pe_txt(ligne.get("Heure", ""))
+            info = [
+                _champ("Matière", ligne.get("Matière", "")) + _champ("Promotion", promo),
+                _champ("Date", f"{jour} {ligne.get('Date', '')}".strip()) + _champ("Horaire", heure),
+                _champ("Lieu", f"{ligne.get('Lieu', '')} ({_pe_txt(ligne.get('Type de lieu', '')) or 'local'})")
+                + _champ("Effectif attendu", len(etus) or ligne.get("Effectif du lieu", "")),
+                _champ("Chargé de matière", ligne.get("Chargé de matière", "")
+                       or ligne.get("Responsable du cours (prioritaire)", ""))
+                + _champ("Épreuve commune avec", commun or "—"),
+            ]
+            t = Table(info, colWidths=[30 * mm, 60 * mm, 30 * mm, 60 * mm])
+            t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+                                   ("BACKGROUND", (0, 0), (0, -1), clair), ("BACKGROUND", (2, 0), (2, -1), clair),
+                                   ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
+            histoire.append(_bandeau("1. Identification de l'épreuve"))
+            histoire.append(t)
+            histoire.append(Spacer(1, 6))
+
+            # Équipe de surveillance + « Remplacé par »
+            lignes_eq = [[Paragraph(x, sty("th", fontName=gras, alignment=TA_CENTER, fontSize=7)) for x in
+                          ("N°", "Surveillant", "Statut / fonction", "Présent", "Absent", "Remplacé par (nom et prénom)",
+                           "Signature")]]
+            for i, m in enumerate(equipe, 1):
+                rempl = _pe_txt(subst.get(m["nom"], ""))
+                lignes_eq.append([Paragraph(str(i), s_centre), Paragraph(f"<b>{m['nom']}</b>", s_norm),
+                                  Paragraph(f"{m['statut']}<br/><font color='#475569'>{m['fonction']}</font>", s_norm),
+                                  Paragraph(cases, s_centre), Paragraph(cases, s_centre),
+                                  Paragraph(rempl or "&nbsp;", s_norm), ""])
+            for j in range(2):      # lignes libres : surveillant supplémentaire ajouté le jour de l'examen
+                lignes_eq.append([Paragraph(str(len(equipe) + j + 1), s_centre),
+                                  Paragraph("<font color='#94a3b8'>(ajout éventuel)</font>", s_norm), "", "", "", "", ""])
+            te = Table(lignes_eq, colWidths=[7 * mm, 38 * mm, 40 * mm, 16 * mm, 16 * mm, 35 * mm, 28 * mm],
+                       rowHeights=[9 * mm] + [11 * mm] * (len(lignes_eq) - 1))
+            te.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#94a3b8")),
+                                    ("BACKGROUND", (0, 0), (-1, 0), clair), ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
+            histoire.append(_bandeau("2. Équipe de surveillance — en cas d'absence, indiquer l'enseignant « Remplacé par »"))
+            histoire.append(te)
+            histoire.append(Paragraph("Si un surveillant est absent le jour de l'examen, cocher « Absent » et inscrire le nom "
+                                      "de l'enseignant qui le remplace dans la colonne « Remplacé par ».", s_petit))
+            histoire.append(Spacer(1, 6))
+
+            # Déroulement
+            dero = [[Paragraph("Heure de distribution des sujets", s_cell_g), "", Paragraph("Heure de début effectif", s_cell_g), ""],
+                    [Paragraph("Heure de fin de l'épreuve", s_cell_g), "", Paragraph("Nombre de copies ramassées", s_cell_g), ""],
+                    [Paragraph("Étudiants présents", s_cell_g), "", Paragraph("Étudiants absents", s_cell_g), ""],
+                    [Paragraph("Sujets distribués", s_cell_g), "", Paragraph("Brouillons distribués", s_cell_g), ""]]
+            td = Table(dero, colWidths=[50 * mm, 40 * mm, 50 * mm, 40 * mm], rowHeights=[7.5 * mm] * 4)
+            td.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+                                    ("BACKGROUND", (0, 0), (0, -1), clair), ("BACKGROUND", (2, 0), (2, -1), clair),
+                                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
+            histoire.append(KeepTogether([_bandeau("3. Déroulement de l'épreuve"), td]))
+            histoire.append(Spacer(1, 6))
+
+            # Incidents
+            inc = Table([[Paragraph("Incidents / fraudes / observations (identité des étudiants concernés, heure, mesures prises) :", s_norm)],
+                         [""], [""]], colWidths=[180 * mm], rowHeights=[7 * mm, 9 * mm, 9 * mm])
+            inc.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#94a3b8")),
+                                     ("LINEBELOW", (0, 0), (-1, 1), 0.3, colors.HexColor("#cbd5e1"))]))
+            histoire.append(KeepTogether([_bandeau("4. Incidents et observations"), inc]))
+            histoire.append(Spacer(1, 8))
+
+            # Signatures + QR
+            sig = Table([[Paragraph("<b>Surveillant responsable</b><br/>(nom, signature)", s_centre),
+                          Paragraph("<b>Co-surveillant(s)</b><br/>(nom, signature)", s_centre),
+                          Paragraph("<b>Chargé de matière</b><br/>(visa)", s_centre),
+                          Paragraph("<b>Chef de département</b><br/>(visa et cachet)", s_centre),
+                          _qr(f"{ref}|{ligne.get('Matière', '')}|{promo}|{ligne.get('Date', '')}|{heure}|{ligne.get('Lieu', '')}")]],
+                        colWidths=[40 * mm, 40 * mm, 35 * mm, 40 * mm, 25 * mm], rowHeights=[24 * mm])
+            sig.setStyle(TableStyle([("BOX", (0, 0), (-2, -1), 0.4, colors.HexColor("#94a3b8")),
+                                     ("INNERGRID", (0, 0), (-2, -1), 0.4, colors.HexColor("#cbd5e1")),
+                                     ("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (4, 0), (4, 0), "CENTER"),
+                                     ("VALIGN", (4, 0), (4, 0), "MIDDLE")]))
+            histoire.append(KeepTogether([_bandeau("5. Signatures"), sig]))
+
+            # Liste d'émargement
+            histoire.append(PageBreak())
+            histoire.append(_entete(ref))
+            histoire.append(Spacer(1, 4))
+            histoire.append(_bandeau(f"6. Liste d'émargement — {promo} — {ligne.get('Lieu', '')} — "
+                                     f"{ligne.get('Matière', '')} — {ligne.get('Date', '')} {heure} ({len(etus)} étudiant(s))"))
+            tete = [Paragraph(x, sty("th2", fontName=gras, alignment=TA_CENTER, fontSize=7.5)) for x in
+                    ("N°", "Matricule", "Nom", "Prénom", "Groupe", "Présent", "Absent", "N° copie", "Signature")]
+            corps = [tete]
+            for i, (m, nom, pre, grp) in enumerate(etus, 1):
+                corps.append([Paragraph(str(i), s_centre), Paragraph(m, s_norm), Paragraph(nom, s_norm),
+                              Paragraph(pre, s_norm), Paragraph(grp, s_centre), Paragraph(cases, s_centre),
+                              Paragraph(cases, s_centre), "", ""])
+            if len(corps) == 1:
+                corps.append([Paragraph("Aucun étudiant affecté à ce local.", s_norm)] + [""] * 8)
+            tl = Table(corps, colWidths=[8 * mm, 24 * mm, 34 * mm, 34 * mm, 14 * mm, 12 * mm, 12 * mm, 16 * mm, 26 * mm],
+                       repeatRows=1, rowHeights=[8 * mm] + [7.2 * mm] * (len(corps) - 1))
+            tl.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#94a3b8")),
+                                    ("BACKGROUND", (0, 0), (-1, 0), clair), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")])]))
+            histoire.append(tl)
+            histoire.append(PageBreak())
+
+    if histoire and isinstance(histoire[-1], PageBreak):
+        histoire.pop()
+    if not histoire:
+        return b""
+    tampon = io.BytesIO()
+    doc = BaseDocTemplate(tampon, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=12 * mm,
+                          bottomMargin=16 * mm, title="Procès-verbal de surveillance d'examen",
+                          author=universite)
+    doc.addPageTemplates([PageTemplate(id="pv", frames=[Frame(15 * mm, 16 * mm, 180 * mm, 269 * mm, id="f",
+                                                              leftPadding=0, rightPadding=0, topPadding=0,
+                                                              bottomPadding=0)])])
+    doc.build(histoire, canvasmaker=_Numerote)
+    return tampon.getvalue()
+
+
+def _au_pv_archive_zip(lignes, df_etu_src=None, **kw):
+    """ZIP : un PV par local (et par promotion) + un PDF fusionné de tous les PV."""
+    tampon = io.BytesIO()
+    with zipfile.ZipFile(tampon, "w", zipfile.ZIP_DEFLATED) as z:
+        tout = _au_pv_pdf_bytes(lignes, df_etu_src, **kw)
+        if tout:
+            z.writestr("PV_surveillance_TOUS.pdf", tout)
+        numero = kw.pop("numero_depart", 1)
+        for i, ligne in enumerate(lignes):
+            pdf = _au_pv_pdf_bytes([ligne], df_etu_src, numero_depart=numero + i, **kw)
+            if pdf:
+                nom = "PV_" + "_".join(_surv_nom_fichier(_pe_txt(ligne.get(c, ""))) for c in
+                                       ("Promotion", "Matière", "Date", "Lieu"))
+                z.writestr(f"par_local/{nom}.pdf", pdf)
     tampon.seek(0)
     return tampon.getvalue()
 
@@ -34398,7 +34970,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
     st.markdown("## ⚡ Génération automatique complète des surveillances")
     st.info(
         "Choisissez les locaux de chaque promotion et le nombre d'étudiants par local, puis générez TOUT en un seul clic : "
-        "binômes (1 Permanent responsable + 1 Vacataire co-surveillant par local), listes d'étudiants par local, "
+        "binômes (1 Permanent responsable + 1 Vacataire co-surveillant par local, plus surveillants supplémentaires si la règle est activée), listes d'étudiants par local, "
         "EDT par promotion, EDT individuels et planning général. Les matières communes utilisent la somme des locaux "
         "de leurs promotions, chaque promotion gardant ses propres étudiants et ses propres listes. "
         "Rien n'est publié automatiquement."
@@ -34458,6 +35030,14 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
     if not amphis and not salles:
         st.error("Aucun local autorisé (Amphi 01–12, AS01–AS20) n'a été trouvé dans le fichier DATA.")
         return
+    regles = _au_ui_regles(dept_tag)
+    if regles["types_locaux"] == "amphis":
+        salles = []
+    elif regles["types_locaux"] == "salles":
+        amphis = []
+    if not amphis and not salles:
+        st.error("Aucun local du type choisi (règle « types de locaux ») n'est disponible dans le fichier DATA.")
+        return
     cfg_dept = _au_cfg_dept(dept_tag)
 
     # ── 1. Épreuves et créneaux ───────────────────────────────────────────
@@ -34502,6 +35082,33 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
             "Affectation": "individuelle" if plans[_pe_norm(p)]["individuel"] else "par effectifs",
             "État": "✅ Prête" if plans[_pe_norm(p)]["ok"] else "⏳ " + (plans[_pe_norm(p)]["erreur"] or "À configurer"),
         } for p in promos_unites]), hide_index=True, use_container_width=True)
+    with st.expander("🪄 Proposer automatiquement les locaux et les effectifs (promotions non configurées)", expanded=False):
+        st.caption("Pour gagner du temps : l'application choisit des amphis et des salles libres (jamais partagés entre "
+                   "promotions dont les créneaux se recoupent, donc distincts pour les matières communes) et répartit les "
+                   "étudiants. Vous pouvez ensuite modifier chaque promotion à la main. Les promotions déjà configurées "
+                   "sont conservées, sauf si vous cochez l'option d'écrasement.")
+        pc1, pc2 = st.columns(2)
+        cap_a = int(pc1.number_input("Capacité indicative d'un amphi (étudiants)", min_value=10, max_value=1000,
+                                     value=int(st.session_state.get("au_cap_amphi", 120)), step=10, key="au_cap_amphi"))
+        cap_s = int(pc2.number_input("Capacité indicative d'une salle (étudiants)", min_value=5, max_value=300,
+                                     value=int(st.session_state.get("au_cap_salle", 30)), step=5, key="au_cap_salle"))
+        non_cfg = [p for p in promos_unites if not plans[_pe_norm(p)]["ok"]]
+        ecraser = st.checkbox("Écraser aussi les configurations existantes", value=False, key="au_prop_ecraser")
+        promos_prop = st.multiselect("🎓 Promotions concernées", promos_unites,
+                                     default=promos_unites if ecraser else non_cfg,
+                                     key=_surv_cle(f"au_prop_promos_{dtag}_{ecraser}", promos_unites + non_cfg))
+        if st.button("🪄 Proposer et enregistrer les locaux pour ces promotions", key="au_prop_go",
+                     use_container_width=True, disabled=not promos_prop):
+            nouvelles, msgs_prop = _au_proposer_configuration(
+                promos_prop, etu_par_promo, cfg_dept, slots_par_promo, amphis, salles, cap_a, cap_s, ecraser)
+            for pk_n, c_n in nouvelles.items():
+                cfg_dept[pk_n] = c_n
+            if nouvelles:
+                _au_cfg_sauver()
+            st.session_state["au_ver"] = st.session_state.get("au_ver", 0) + 1
+            _au_flash(f"{len(nouvelles)} promotion(s) configurée(s) automatiquement."
+                      + ("".join("\n- " + m for m in msgs_prop) if msgs_prop else ""))
+            st.rerun()
     promo_sel = st.selectbox("🎓 Promotion à configurer", promos_unites, format_func=_lib_promo,
                              key=_surv_cle(f"au_promo_sel_{dtag}", promos_unites))
     _au_ui_config_promotion(promo_sel, etu_par_promo.get(_pe_norm(promo_sel)), unites, slots_par_promo,
@@ -34548,7 +35155,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
     g3.metric("Affectations remplacées", nb_remplace,
               delta=f"{len(conserves)} conservée(s)", delta_color="off")
     issues = _au_precontrole(unites_cible, plans, cfg_dept, slots_par_promo, conserves, personnel,
-                             quota_par_nom, exclus) if promos_gen else []
+                             quota_par_nom, exclus, regles) if promos_gen else []
     bloquants = [i for i in issues if i["Niveau"].startswith("❌")]
     if issues:
         with st.expander(f"🔎 Contrôle avant génération : {len(bloquants)} point(s) bloquant(s), "
@@ -34565,7 +35172,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
             responsables, resp_par_matiere = _au_responsables(df_edt_exam, exam_dept, exam_dept_label)
             planning, erreurs, _cpt = _au_moteur_generation(
                 unites_cible, unites, plans, personnel, quota_par_nom, exclus,
-                responsables, resp_par_matiere, conserves, dept_tag)
+                responsables, resp_par_matiere, conserves, dept_tag, regles)
             _hist_surv_sauver(conserves + planning)
             # Une nouvelle génération n'est jamais visible automatiquement : la publication reste manuelle.
             _hist_surv_publication_sauver(False)
@@ -34591,16 +35198,16 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
     df_planning = _au_preparer_planning(df_planning) if not df_planning.empty else df_planning
     compteurs = {}
     if not df_planning.empty:
-        for col in ("Permanent responsable du lieu", "Vacataire co-surveillant"):
-            for n in df_planning[col].tolist():
+        for _, lg in df_planning.iterrows():
+            for n in _au_noms_surveillants(lg):
                 k = _pe_norm(n)
                 if k:
                     compteurs[k] = compteurs.get(k, 0) + 1
     r1, r2, r3 = st.columns(3)
     r1.metric("Lieux / binômes affectés", len(df_planning))
     r2.metric("Épreuves non résolues", len(df_erreurs) if isinstance(df_erreurs, pd.DataFrame) else 0)
-    r3.metric("Enseignants mobilisés", len({n for col in ("Permanent responsable du lieu", "Vacataire co-surveillant")
-                                            if col in df_planning.columns for n in df_planning[col].tolist() if n}))
+    r3.metric("Enseignants mobilisés", len({_pe_norm(n) for _, lg in df_planning.iterrows()
+                                            for n in _au_noms_surveillants(lg)}))
     if df_planning.empty:
         st.warning("Aucun binôme n'a pu être affecté. Consultez les problèmes ci-dessous.")
     else:
@@ -34619,6 +35226,8 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True, key="au_dl_planning_general")
 
+        responsables_ed, _rpm = _au_responsables(df_edt_exam, exam_dept, exam_dept_label)
+        _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
         # Mêmes sections que le mode manuel : EDT par promotion, EDT individuel, listes par lieu.
         _surv_afficher_grilles(df_planning, exam_dept_label)
         _surv_afficher_listes_etudiants(df_planning, df_etu_src, exam_dept_label)
@@ -34649,6 +35258,8 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
         else:
             st.info("Les listes nominatives apparaîtront après la génération.")
 
+        _au_ui_pv(df_planning, df_etu_src, exam_dept_label, personnel)
+
         # ── 9. Archive complète ─────────────────────────────────────────────
         st.subheader("9. 🗜️ Archive complète (tous les plannings et toutes les listes)")
         st.caption("Planning général, EDT de chaque promotion et de chaque enseignant (Excel, PDF, HTML) et listes "
@@ -34673,6 +35284,252 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
         st.error("Certaines affectations sont impossibles sans violer les règles "
                  "(capacité, quota, exclusion ou disponibilité).")
         st.dataframe(df_erreurs, use_container_width=True, hide_index=True)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚙️ RÈGLES : types de locaux, surveillants supplémentaires
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_ui_regles(dept_tag):
+    """Affiche et enregistre les règles de génération. Retourne le dictionnaire de règles à appliquer."""
+    regles = _au_regles_lire(dept_tag)
+    dtag = re.sub(r"\W+", "", dept_tag or "all")[:16]
+    st.subheader("⚙️ Règles de génération")
+    libelles = {"tous": "🏛️ Amphis ET salles", "amphis": "🏛️ Uniquement les amphis", "salles": "🚪 Uniquement les salles"}
+    cles = list(libelles)
+    with st.expander("Types de locaux et nombre de surveillants par local", expanded=True):
+        t = st.radio("Types de locaux utilisables", cles, index=cles.index(regles["types_locaux"]),
+                     format_func=lambda c: libelles[c], horizontal=True, key=f"au_r_types_{dtag}",
+                     help="Seuls les locaux du type choisi sont proposés, configurables et utilisés par la génération. "
+                          "Toutes les autres règles (créneaux, quotas, binômes, chargés de matière…) s'appliquent ensuite.")
+        st.markdown("**Surveillants supplémentaires** (en plus du binôme obligatoire : 1 Permanent responsable + "
+                    "1 Vacataire co-surveillant). Par exemple 1 supplémentaire = 3 surveillants dans le local.")
+        c1, c2, c3 = st.columns(3)
+        ea = c1.number_input("Supplémentaires par amphi", 0, 10, int(regles["extra_amphi"]), key=f"au_r_ea_{dtag}")
+        es = c2.number_input("Supplémentaires par salle", 0, 10, int(regles["extra_salle"]), key=f"au_r_es_{dtag}")
+        stx = c3.selectbox("Statut des supplémentaires", ["Au choix", "Permanent", "Vacataire"],
+                           index=["Au choix", "Permanent", "Vacataire"].index(regles["statut_extra"]),
+                           key=f"au_r_st_{dtag}", help="« Au choix » : l'application prend le moins chargé, Permanent ou Vacataire.")
+        c4, c5 = st.columns(2)
+        seuil = c4.number_input("Seuil d'effectif (0 = désactivé)", 0, 2000, int(regles["seuil_effectif"]),
+                                key=f"au_r_seuil_{dtag}", help="Si un local contient au moins ce nombre d'étudiants, "
+                                                               "des surveillants supplémentaires sont ajoutés.")
+        ex_seuil = c5.number_input("Supplémentaires au-delà du seuil", 0, 10, int(regles["extra_seuil"]),
+                                   key=f"au_r_exs_{dtag}")
+        nouvelles = _au_regles_completes({"types_locaux": t, "extra_amphi": ea, "extra_salle": es,
+                                          "statut_extra": stx, "seuil_effectif": seuil, "extra_seuil": ex_seuil})
+        if nouvelles != regles:
+            _au_regles_sauver(dept_tag, nouvelles)
+            regles = nouvelles
+        st.caption("Règles enregistrées automatiquement. Un supplémentaire respecte les mêmes contraintes que le binôme "
+                   "(quotas, exclusions, pas de chevauchement, chargés de matière). S'il manque d'enseignants "
+                   "disponibles, le local garde son binôme et le point est signalé.")
+    return regles
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ✏️ MODIFICATION DES ÉQUIPES DE SURVEILLANCE (changer, ajouter, retirer)
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables):
+    st.subheader("✏️ Modifier les surveillants d'un local")
+    st.caption("Changez le surveillant principal ou son binôme, ajoutez un surveillant (Permanent ou Vacataire) dans un "
+               "local précis — par exemple pour passer à trois surveillants — ou retirez un surveillant supplémentaire. "
+               "Aucun enseignant ne peut être placé sur deux examens simultanés. La publication n'est pas modifiée.")
+    historique = _hist_surv_charger()
+    lignes = [r for r in historique if r.get("Département", "") == dept_tag
+              and (promos_ok is None or any(_pe_norm(p) in promos_ok for p in
+                                            re.split(r"\s*/\s*", _pe_txt(r.get("Promotion", ""))) if _pe_txt(p)))]
+    if not lignes:
+        st.info("Aucune affectation à modifier pour le moment.")
+        return
+    f1, f2 = st.columns(2)
+    promos_dispo = sorted({_pe_txt(r.get("Promotion", "")) for r in lignes}, key=_pe_cle_nat)
+    p_f = f1.selectbox("Promotion", ["(toutes)"] + promos_dispo, key="au_ed_promo")
+    dates_dispo = sorted({_pe_txt(r.get("Date", "")) for r in lignes if p_f in ("(toutes)", _pe_txt(r.get("Promotion", "")))},
+                         key=lambda d: _surv_info_date(d)[0])
+    d_f = f2.selectbox("Date", ["(toutes)"] + dates_dispo, key="au_ed_date")
+    filtrees = [r for r in lignes if p_f in ("(toutes)", _pe_txt(r.get("Promotion", "")))
+                and d_f in ("(toutes)", _pe_txt(r.get("Date", "")))]
+    filtrees.sort(key=lambda r: (_pe_cle_nat(r.get("Promotion", "")), _surv_info_date(r.get("Date", ""))[0],
+                                 _pe_txt(r.get("Heure", "")), _pe_cle_nat(r.get("Lieu", ""))))
+    if not filtrees:
+        st.info("Aucun local pour ce filtre.")
+        return
+
+    def _lib(i):
+        r = filtrees[i]
+        return (f"{r.get('Promotion', '')} — {r.get('Matière', '')} — {r.get('Date', '')} {r.get('Heure', '')} — "
+                f"{r.get('Lieu', '')} — {_pe_txt(r.get('Binôme', ''))}")
+
+    i_sel = st.selectbox("Local à modifier", list(range(len(filtrees))), format_func=_lib,
+                         key=_surv_cle("au_ed_ligne", [_au_cle_ligne(r) for r in filtrees]))
+    ligne = filtrees[i_sel]
+    equipe = _au_equipe_ligne(ligne, personnel)
+    st.dataframe(pd.DataFrame(equipe).rename(columns={"nom": "Surveillant", "statut": "Statut", "fonction": "Fonction"}),
+                 hide_index=True, use_container_width=True)
+
+    def _enregistrer(nouvelle_equipe, message):
+        cle = _au_cle_ligne(ligne)
+        modifie = False
+        for r in historique:
+            if _au_cle_ligne(r) == cle:
+                _au_appliquer_equipe(r, nouvelle_equipe)
+                modifie = True
+        if modifie:
+            _hist_surv_sauver(historique)       # n'altère ni les autres lignes, ni l'état de publication
+            _au_flash(message)
+            st.session_state.pop("au_archive", None)
+            st.rerun()
+
+    def _candidats(statuts, ignorer=()):
+        dispo, bloques = [], []
+        for cle, p in sorted(personnel.items(), key=lambda kv: kv[1]["nom"].casefold()):
+            if p["statut"] not in statuts or p["nom"] in ignorer:
+                continue
+            raisons = _au_conflits_enseignant(p["nom"], ligne, historique, unites, responsables)
+            (bloques if raisons else dispo).append((p, raisons))
+        return dispo, bloques
+
+    def _avertissements(nom):
+        cle = _pe_norm(nom)
+        w = []
+        nb = sum(1 for r in historique if cle in {_pe_norm(n) for n in _au_noms_surveillants(r)})
+        if cle in exclus:
+            w.append("cet enseignant est marqué « exclu » des surveillances")
+        if nb >= quota_par_nom.get(cle, 0):
+            w.append(f"quota atteint ({nb}/{quota_par_nom.get(cle, 0)})")
+        return w
+
+    def _selecteur(titre, statuts, cle_w, ignorer=()):
+        dispo, bloques = _candidats(statuts, ignorer)
+        noms = [p["nom"] for p, _ in dispo]
+        choix = st.selectbox(titre, noms, key=cle_w, format_func=lambda n: f"{n} — {personnel[_pe_norm(n)]['statut']}") \
+            if noms else None
+        if not noms:
+            st.warning("Aucun enseignant disponible sur ce créneau pour ce choix.")
+        if bloques:
+            with st.expander(f"🚫 {len(bloques)} enseignant(s) indisponible(s) sur ce créneau", expanded=False):
+                st.dataframe(pd.DataFrame([{"Enseignant": p["nom"], "Statut": p["statut"], "Raison": " ; ".join(r)}
+                                           for p, r in bloques]), hide_index=True, use_container_width=True)
+        forcer = False
+        if choix:
+            w = _avertissements(choix)
+            if w:
+                st.warning("⚠️ " + " ; ".join(w) + ".")
+                forcer = st.checkbox("Je confirme cette affectation malgré l'avertissement", key=cle_w + "_force")
+        return choix, (not choix) or (not _avertissements(choix)) or forcer
+
+    cle_ed = re.sub(r"\W+", "", "|".join(map(str, _au_cle_ligne(ligne))))[:40]
+    onglets = st.tabs(["🔁 Changer un surveillant", "➕ Ajouter un surveillant", "➖ Retirer un surveillant"])
+    with onglets[0]:
+        membre = st.selectbox("Surveillant à remplacer (principal ou binôme)", [m["nom"] for m in equipe],
+                              format_func=lambda n: f"{n} — {next(m['fonction'] for m in equipe if m['nom'] == n)}",
+                              key=f"au_ed_chg_{cle_ed}")
+        m_cible = next(m for m in equipe if m["nom"] == membre)
+        statuts_ok = ["Permanent"] if m_cible["fonction"] == "Responsable du lieu" else ["Permanent", "Vacataire"]
+        if m_cible["fonction"] == "Responsable du lieu":
+            st.caption("Le surveillant principal doit être un enseignant Permanent.")
+        nouveau, ok = _selecteur("Nouveau surveillant", statuts_ok, f"au_ed_new_{cle_ed}_{membre}", ignorer=(membre,))
+        if st.button("✅ Appliquer le changement", key=f"au_ed_go_chg_{cle_ed}", disabled=not (nouveau and ok)):
+            eq2 = [dict(m) for m in equipe]
+            for m in eq2:
+                if m["nom"] == membre:
+                    m["nom"], m["statut"] = nouveau, personnel[_pe_norm(nouveau)]["statut"]
+            _enregistrer(eq2, f"{membre} remplacé par {nouveau} ({ligne.get('Lieu', '')}, {ligne.get('Matière', '')}).")
+    with onglets[1]:
+        st.caption("Ajoute un surveillant supplémentaire dans ce local (3e, 4e surveillant…).")
+        stat = st.radio("Statut du surveillant à ajouter", ["Permanent ou Vacataire", "Permanent", "Vacataire"],
+                        horizontal=True, key=f"au_ed_stat_{cle_ed}")
+        statuts_ajout = ["Permanent", "Vacataire"] if stat.startswith("Permanent ou") else [stat]
+        nouveau_a, ok_a = _selecteur("Surveillant à ajouter", statuts_ajout, f"au_ed_add_{cle_ed}_{stat}")
+        if st.button("➕ Ajouter dans ce local", key=f"au_ed_go_add_{cle_ed}", disabled=not (nouveau_a and ok_a)):
+            eq2 = [dict(m) for m in equipe] + [{"nom": nouveau_a, "statut": personnel[_pe_norm(nouveau_a)]["statut"],
+                                                "fonction": "Surveillant supplémentaire"}]
+            _enregistrer(eq2, f"{nouveau_a} ajouté dans {ligne.get('Lieu', '')} ({len(eq2)} surveillants).")
+    with onglets[2]:
+        retirables = [m["nom"] for m in equipe if m["fonction"] == "Surveillant supplémentaire"]
+        if not retirables:
+            st.info("Seuls les surveillants supplémentaires peuvent être retirés : le binôme (principal + co-surveillant) "
+                    "est obligatoire. Utilisez « Changer un surveillant » pour le remplacer.")
+        else:
+            a_retirer = st.selectbox("Surveillant supplémentaire à retirer", retirables, key=f"au_ed_rm_{cle_ed}")
+            if st.button("➖ Retirer", key=f"au_ed_go_rm_{cle_ed}"):
+                _enregistrer([dict(m) for m in equipe if m["nom"] != a_retirer],
+                             f"{a_retirer} retiré de {ligne.get('Lieu', '')}.")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 📝 PV DE SURVEILLANCE
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_ui_pv(df_planning, df_etu_src, exam_dept_label, personnel):
+    st.subheader("📝 PV de surveillance (procès-verbaux d'examen)")
+    st.caption("PV moderne au format PDF A4 : logo de l'université, références de l'épreuve, équipe de surveillance avec "
+               "présence et champ « Remplacé par », déroulement, incidents, liste d'émargement des étudiants du local, "
+               "signatures, QR de contrôle et numérotation des pages. Un PV par local et par promotion.")
+    if df_planning is None or df_planning.empty:
+        st.info("Les PV seront disponibles après la génération.")
+        return
+    if _au_pv_logo_chemin() is None:
+        st.warning("Logo introuvable (logo.PNG à côté de l'application) : les PV seront générés sans logo.")
+    a1, a2 = st.columns(2)
+    universite = a1.text_input("Université", "Université Djillali Liabès de Sidi Bel Abbès", key="au_pv_univ")
+    faculte = a2.text_input("Faculté / établissement", "Faculté de Génie Électrique", key="au_pv_fac")
+    b1, b2 = st.columns(2)
+    annee = b1.text_input("Année universitaire", "2026-2027", key="au_pv_annee")
+    session = b2.text_input("Session", "Session normale", key="au_pv_session")
+
+    lignes = df_planning.to_dict("records")
+    promos = sorted({_pe_txt(r.get("Promotion", "")) for r in lignes}, key=_pe_cle_nat)
+    p_sel = st.multiselect("🎓 Promotions", promos, default=promos, key="au_pv_promos")
+    dates = sorted({_pe_txt(r.get("Date", "")) for r in lignes if _pe_txt(r.get("Promotion", "")) in p_sel},
+                   key=lambda d: _surv_info_date(d)[0])
+    d_sel = st.multiselect("📅 Dates d'examen", dates, default=dates, key=_surv_cle("au_pv_dates", dates))
+    locs = sorted({_pe_txt(r.get("Lieu", "")) for r in lignes if _pe_txt(r.get("Promotion", "")) in p_sel
+                   and _pe_txt(r.get("Date", "")) in d_sel}, key=_pe_cle_nat)
+    l_sel = st.multiselect("🏛️ Locaux", locs, default=locs, key=_surv_cle("au_pv_locs", locs))
+    choisies = [r for r in lignes if _pe_txt(r.get("Promotion", "")) in p_sel and _pe_txt(r.get("Date", "")) in d_sel
+                and _pe_txt(r.get("Lieu", "")) in l_sel]
+    choisies.sort(key=lambda r: (_pe_cle_nat(r.get("Promotion", "")), _surv_info_date(r.get("Date", ""))[0],
+                                 _pe_txt(r.get("Heure", "")), _pe_cle_nat(r.get("Lieu", ""))))
+    st.metric("PV à générer", len(choisies))
+
+    # « Remplacé par » : pré-remplissage facultatif d'un PV (sinon le champ est laissé vide pour l'écrire à la main)
+    remplacements = st.session_state.setdefault("au_pv_rempl", {})
+    with st.expander("🔁 Pré-remplir « Remplacé par » (si l'absence est déjà connue)", expanded=False):
+        st.caption("Le jour de l'examen, le champ « Remplacé par » reste modifiable à la main sur le PV imprimé. "
+                   "Ici vous pouvez l'écrire à l'avance pour un local précis.")
+        if choisies:
+            i_r = st.selectbox("Local", list(range(len(choisies))), key=_surv_cle("au_pv_rempl_sel", [_au_cle_ligne(r) for r in choisies]),
+                               format_func=lambda i: f"{choisies[i].get('Promotion', '')} — {choisies[i].get('Matière', '')} — "
+                                                     f"{choisies[i].get('Date', '')} {choisies[i].get('Heure', '')} — {choisies[i].get('Lieu', '')}")
+            lr = choisies[i_r]
+            cle_r = _au_cle_ligne(lr)
+            actuel = remplacements.get(cle_r, {})
+            base = pd.DataFrame([{"Surveillant": m["nom"], "Remplacé par": actuel.get(m["nom"], "")}
+                                 for m in _au_equipe_ligne(lr, personnel)])
+            ed = st.data_editor(base, hide_index=True, use_container_width=True, disabled=["Surveillant"],
+                                key=_surv_cle("au_pv_rempl_ed", [cle_r]))
+            if st.button("💾 Enregistrer ce remplacement dans le PV", key="au_pv_rempl_save"):
+                remplacements[cle_r] = {r["Surveillant"]: _pe_txt(r["Remplacé par"]) for _, r in ed.iterrows()
+                                        if _pe_txt(r["Remplacé par"])}
+                st.success("Remplacement enregistré pour ce PV.")
+    kw = dict(dept_label=exam_dept_label, universite=universite, faculte=faculte, annee_univ=annee, session=session,
+              remplacements=remplacements, personnel=personnel)
+    g1, g2 = st.columns(2)
+    if g1.button("📝 Générer les PV (PDF unique)", key="au_pv_go_pdf", use_container_width=True, disabled=not choisies):
+        with st.spinner("Génération des PV…"):
+            st.session_state["au_pv_pdf"] = _au_pv_pdf_bytes(choisies, df_etu_src, **kw)
+    if g2.button("🗜️ Générer les PV (ZIP : un PDF par local)", key="au_pv_go_zip", use_container_width=True,
+                 disabled=not choisies):
+        with st.spinner("Génération des PV…"):
+            st.session_state["au_pv_zip"] = _au_pv_archive_zip(choisies, df_etu_src, **kw)
+    if st.session_state.get("au_pv_pdf"):
+        st.download_button("📥 Télécharger les PV (PDF)", st.session_state["au_pv_pdf"],
+                           f"PV_Surveillance_{datetime.now().strftime('%d_%m_%Y')}.pdf", "application/pdf",
+                           use_container_width=True, key="au_dl_pv_pdf")
+    if st.session_state.get("au_pv_zip"):
+        st.download_button("📥 Télécharger les PV (ZIP)", st.session_state["au_pv_zip"],
+                           f"PV_Surveillance_Par_Local_{datetime.now().strftime('%d_%m_%Y')}.zip", "application/zip",
+                           use_container_width=True, key="au_dl_pv_zip")
 
 
 # =============================================================================
@@ -38431,9 +39288,9 @@ if df is not None:
             _surv_noms_admin = set()
             for _surv_ligne_admin in _surv_historique_compte:
                 for _surv_col_admin in (_surv_col_perm, _surv_col_vac):
-                    _surv_nom_admin = str(_surv_ligne_admin.get(_surv_col_admin, "")).strip()
-                    if _surv_nom_admin:
-                        _surv_noms_admin.add(_surv_nom_admin)
+                    for _surv_nom_admin in re.split(r"\s*/\s*", str(_surv_ligne_admin.get(_surv_col_admin, "")).strip()):
+                        if _surv_nom_admin.strip():
+                            _surv_noms_admin.add(_surv_nom_admin.strip())
             _surv_options_admin = ["Tous les enseignants"] + sorted(_surv_noms_admin, key=str.casefold)
             _surv_filtre_admin = st.selectbox(
                 "🔎 Consulter les surveillances de :",
@@ -40224,7 +41081,8 @@ if df is not None:
                 _jour_r = _exam_norm(_r.get("Date", ""))
                 _plage_r = _exam_plage(_r.get("Heure", ""))
                 for _col_n in ("Permanent responsable du lieu", "Vacataire co-surveillant"):
-                    _cle_n = _exam_norm(_r.get(_col_n, ""))
+                  for _nom_n in re.split(r"\s*/\s*", str(_r.get(_col_n, "") or "")):
+                    _cle_n = _exam_norm(_nom_n)
                     if _cle_n in personnel:
                         compteur[_cle_n] = compteur.get(_cle_n, 0) + 1
                         occupation_prof[_cle_n].append({"jour": _jour_r, "plage": _plage_r,
@@ -40626,7 +41484,7 @@ if df is not None:
                 df_planning["Chargé de matière"] = _charge_existant.where(_charge_existant.ne(""), _charge_prioritaire)
             df_planning["Chargé de matière"] = df_planning["Chargé de matière"].replace({"": "Non renseigné", "nan": "Non renseigné", "None": "Non renseigné"})
             for _col_c in ("Permanent responsable du lieu", "Vacataire co-surveillant"):
-                for _n_c in df_planning[_col_c].tolist():
+                for _n_c in [_x for _v in df_planning[_col_c].tolist() for _x in re.split(r"\s*/\s*", str(_v or ""))]:
                     _k_c = _exam_norm(_n_c)
                     if _k_c:
                         compteurs[_k_c] = compteurs.get(_k_c, 0) + 1
