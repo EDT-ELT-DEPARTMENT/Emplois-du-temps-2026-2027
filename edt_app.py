@@ -34131,6 +34131,71 @@ def _au_conflits_enseignant(nom, ligne, historique, tous_unites=None, responsabl
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 🔄 CHANGEMENT DE LOCAL D'UNE PROMOTION (sans aucun chevauchement)
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_promos_ligne(ligne):
+    return [_pe_txt(x) for x in re.split(r"\s*/\s*", _pe_txt(ligne.get("Promotion", ""))) if _pe_txt(x)]
+
+
+def _au_conflits_changement_lieu(historique, lignes_deplacees, cible):
+    """Liste des occupations qui empêchent de mettre les lignes déplacées dans le local `cible`.
+
+    Une ligne est en conflit si le local cible est déjà utilisé (par n'importe quelle promotion ou département,
+    y compris un autre examen de la même promotion) sur un créneau qui se recoupe. Les lignes déplacées sont
+    ignorées entre elles uniquement si elles ne se recoupent pas."""
+    cles_dep = {_au_cle_ligne(r) for r in lignes_deplacees}
+    conflits = []
+    cible_n = _pe_norm(cible)
+    for ligne in lignes_deplacees:
+        a = (_pe_norm(ligne.get("Date", "")), "", _au_plage(ligne.get("Heure", "")))
+        for r in historique:
+            if _pe_norm(r.get("Lieu", "")) != cible_n or _au_cle_ligne(r) in cles_dep:
+                continue
+            b = (_pe_norm(r.get("Date", "")), "", _au_plage(r.get("Heure", "")))
+            if _au_creneaux_se_chevauchent(a, b):
+                conflits.append({"Examen déplacé": f"{ligne.get('Promotion', '')} — {ligne.get('Matière', '')}",
+                                 "Date": ligne.get("Date", ""), "Heure": ligne.get("Heure", ""),
+                                 "Local cible déjà pris par": f"{r.get('Promotion', '')} — {r.get('Matière', '')} "
+                                                              f"({r.get('Date', '')} {r.get('Heure', '')})"})
+    # deux lignes déplacées qui se recouperaient dans le même local cible
+    for i, l1 in enumerate(lignes_deplacees):
+        for l2 in lignes_deplacees[i + 1:]:
+            if _au_creneaux_se_chevauchent((_pe_norm(l1.get("Date", "")), "", _au_plage(l1.get("Heure", ""))),
+                                           (_pe_norm(l2.get("Date", "")), "", _au_plage(l2.get("Heure", "")))):
+                conflits.append({"Examen déplacé": f"{l1.get('Promotion', '')} — {l1.get('Matière', '')}",
+                                 "Date": l1.get("Date", ""), "Heure": l1.get("Heure", ""),
+                                 "Local cible déjà pris par": f"{l2.get('Promotion', '')} — {l2.get('Matière', '')} "
+                                                              "(autre local déplacé au même moment)"})
+    return conflits
+
+
+def _au_appliquer_changement_lieu(historique, cles_lignes, ancien, nouveau):
+    """Change le local des lignes désignées (équipes, étudiants, effectifs et publication inchangés)."""
+    n = 0
+    for r in historique:
+        if _au_cle_ligne(r) in cles_lignes and _pe_norm(r.get("Lieu", "")) == _pe_norm(ancien):
+            r["Lieu"] = nouveau
+            r["Type de lieu"] = _au_type_local(nouveau)
+            n += 1
+    return n
+
+
+def _au_maj_config_promotion(dept_tag, promo, ancien, nouveau):
+    """Reporte le changement dans la configuration de la promotion (pour qu'une régénération le conserve)."""
+    cfg = _au_cfg_dept(dept_tag)
+    c = cfg.get(_pe_norm(promo))
+    if not c or ancien not in c.get("lieux", []) or nouveau in c.get("lieux", []):
+        return False
+    c["lieux"] = [nouveau if l == ancien else l for l in c["lieux"]]
+    if isinstance(c.get("effectifs"), dict):
+        c["effectifs"] = {(nouveau if l == ancien else l): v for l, v in c["effectifs"].items()}
+    if isinstance(c.get("affectation"), dict):
+        c["affectation"] = {m: (nouveau if l == ancien else l) for m, l in c["affectation"].items()}
+    _au_cfg_sauver()
+    return True
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 📥 EXPORTS : planning général, listes d'étudiants par promotion et par local, archive complète
 # ─────────────────────────────────────────────────────────────────────────────
 def _au_preparer_planning(df_planning):
@@ -35196,9 +35261,12 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
         return
     st.markdown("### 📊 Résultats de la génération")
     df_planning = _au_preparer_planning(df_planning) if not df_planning.empty else df_planning
-    compteurs = {}
+    df_complet = df_planning          # planning complet : sert aux compteurs et aux quotas
     if not df_planning.empty:
-        for _, lg in df_planning.iterrows():
+        df_planning = _au_ui_selection_lieux(df_planning, dtag)
+    compteurs = {}
+    if not df_complet.empty:
+        for _, lg in df_complet.iterrows():
             for n in _au_noms_surveillants(lg):
                 k = _pe_norm(n)
                 if k:
@@ -35208,8 +35276,9 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
     r2.metric("Épreuves non résolues", len(df_erreurs) if isinstance(df_erreurs, pd.DataFrame) else 0)
     r3.metric("Enseignants mobilisés", len({_pe_norm(n) for _, lg in df_planning.iterrows()
                                             for n in _au_noms_surveillants(lg)}))
-    if df_planning.empty:
-        st.warning("Aucun binôme n'a pu être affecté. Consultez les problèmes ci-dessous.")
+    if df_complet.empty or df_planning.empty:
+        st.warning("Aucun binôme n'a pu être affecté. Consultez les problèmes ci-dessous." if df_complet.empty
+                   else "Aucun lieu sélectionné : choisissez au moins un lieu ci-dessus pour afficher les plannings et les PV.")
     else:
         with st.expander("📋 Détails complets des affectations (tableau)", expanded=False):
             st.dataframe(df_planning.drop(columns=["Matricules"], errors="ignore"),
@@ -35228,6 +35297,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
 
         responsables_ed, _rpm = _au_responsables(df_edt_exam, exam_dept, exam_dept_label)
         _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
+        _au_ui_changer_lieu_promotion(dept_tag, promos_ok, list(amphis) + list(salles))
         # Mêmes sections que le mode manuel : EDT par promotion, EDT individuel, listes par lieu.
         _surv_afficher_grilles(df_planning, exam_dept_label)
         _surv_afficher_listes_etudiants(df_planning, df_etu_src, exam_dept_label)
@@ -35530,6 +35600,110 @@ def _au_ui_pv(df_planning, df_etu_src, exam_dept_label, personnel):
         st.download_button("📥 Télécharger les PV (ZIP)", st.session_state["au_pv_zip"],
                            f"PV_Surveillance_Par_Local_{datetime.now().strftime('%d_%m_%Y')}.zip", "application/zip",
                            use_container_width=True, key="au_dl_pv_zip")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 🎛️ LIEUX À FAIRE APPARAÎTRE DANS LES PLANNINGS ET LES PV (choix modifiable après la génération)
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_ui_selection_lieux(df_planning, dtag):
+    """Filtre d'affichage : seuls les lieux choisis apparaissent dans les plannings, listes, PV et archive.
+    L'historique n'est jamais modifié ; on peut changer le choix puis régénérer les documents à volonté."""
+    lieux = sorted({_pe_txt(v) for v in df_planning["Lieu"] if _pe_txt(v)}, key=_pe_cle_nat)
+    cle = f"au_lieux_aff_{dtag}"
+    st.markdown("### 🎛️ Lieux à faire apparaître dans les plannings et les PV")
+    st.caption("Choisissez les lieux à afficher : les plannings (promotion, enseignant, général), les listes d'étudiants, "
+               "les PV et l'archive ne contiendront que ces lieux. Changez le choix à tout moment, puis régénérez les "
+               "documents (PV, archive) : l'historique des affectations n'est pas modifié.")
+    amphis_l = [l for l in lieux if _au_local_est_amphi(l)]
+    salles_l = [l for l in lieux if l not in amphis_l]
+    b1, b2, b3 = st.columns(3)
+    if b1.button("✅ Tous les lieux", key=f"au_lx_tous_{dtag}", use_container_width=True):
+        st.session_state[cle] = list(lieux)
+        st.rerun()
+    if b2.button("🏛️ Uniquement les amphis", key=f"au_lx_amphis_{dtag}", use_container_width=True):
+        st.session_state[cle] = list(amphis_l)
+        st.rerun()
+    if b3.button("🚪 Uniquement les salles", key=f"au_lx_salles_{dtag}", use_container_width=True):
+        st.session_state[cle] = list(salles_l)
+        st.rerun()
+    if cle not in st.session_state:
+        st.session_state[cle] = list(lieux)
+    st.session_state[cle] = [l for l in st.session_state[cle] if l in lieux]
+    choisis = st.multiselect("🏛️ Lieux affichés", lieux, key=cle)
+    signature = "|".join(sorted(choisis))
+    if st.session_state.get("au_lieux_signature") != signature:
+        st.session_state["au_lieux_signature"] = signature
+        for k in ("au_archive", "au_pv_pdf", "au_pv_zip"):
+            st.session_state.pop(k, None)       # les documents déjà préparés sont à régénérer
+    if not choisis:
+        st.warning("Aucun lieu sélectionné : les plannings et les PV sont vides.")
+        return df_planning.iloc[0:0]
+    st.caption(f"{len(choisis)} lieu(x) sur {len(lieux)} affiché(s).")
+    return df_planning[df_planning["Lieu"].map(_pe_txt).isin(choisis)].copy()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 🔄 CHANGER LE LOCAL D'UNE PROMOTION APRÈS LA GÉNÉRATION
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_ui_changer_lieu_promotion(dept_tag, promos_ok, lieux_possibles):
+    st.subheader("🔄 Changer le local d'une promotion")
+    st.caption("Exemple : une promotion affectée à AS01 passe en AS02. Le changement est refusé s'il crée un chevauchement : "
+               "le local cible ne doit être utilisé par aucune autre promotion, aucun autre examen ni aucune ancienne "
+               "affectation sur un créneau qui se recoupe. Les étudiants, les surveillants et la publication restent inchangés.")
+    historique = _hist_surv_charger()
+    lignes = [r for r in historique if r.get("Département", "") == dept_tag
+              and (promos_ok is None or any(_pe_norm(p) in promos_ok for p in _au_promos_ligne(r)))]
+    if not lignes:
+        st.info("Aucune affectation à modifier pour le moment.")
+        return
+    promos = sorted({p for r in lignes for p in _au_promos_ligne(r)}, key=_pe_cle_nat)
+    c1, c2, c3 = st.columns(3)
+    promo = c1.selectbox("🎓 Promotion", promos, key="au_cl_promo")
+    lignes_p = [r for r in lignes if _pe_norm(promo) in {_pe_norm(x) for x in _au_promos_ligne(r)}]
+    anciens = sorted({_pe_txt(r.get("Lieu", "")) for r in lignes_p}, key=_pe_cle_nat)
+    ancien = c2.selectbox("📍 Local actuel", anciens, key=_surv_cle("au_cl_ancien", [promo] + anciens))
+    cibles = [l for l in lieux_possibles if _pe_norm(l) != _pe_norm(ancien)]
+    nouveau = c3.selectbox("➡️ Nouveau local", cibles, key=_surv_cle("au_cl_nouveau", [promo, ancien] + cibles)) \
+        if cibles else None
+    concernees = [r for r in lignes_p if _pe_norm(r.get("Lieu", "")) == _pe_norm(ancien)]
+    concernees.sort(key=lambda r: (_surv_info_date(r.get("Date", ""))[0], _pe_txt(r.get("Heure", ""))))
+
+    def _lib(i):
+        r = concernees[i]
+        return f"{r.get('Date', '')} {r.get('Heure', '')} — {r.get('Matière', '')} ({r.get('Effectif du lieu', '')} étudiants)"
+
+    portee = st.radio("Examens concernés", ["Tous les examens de cette promotion dans ce local", "Certains examens seulement"],
+                      horizontal=True, key=_surv_cle("au_cl_portee", [promo, ancien]))
+    if portee.startswith("Tous"):
+        a_deplacer = concernees
+    else:
+        idx = st.multiselect("Examens à déplacer", list(range(len(concernees))), format_func=_lib,
+                             key=_surv_cle("au_cl_exams", [promo, ancien, len(concernees)]))
+        a_deplacer = [concernees[i] for i in idx]
+    partages = [r for r in a_deplacer if len(_au_promos_ligne(r)) > 1]
+    if partages:
+        st.warning(f"{len(partages)} examen(s) sont partagés entre plusieurs promotions (mode manuel) : le local change "
+                   "pour toutes les promotions concernées.")
+    if not nouveau or not a_deplacer:
+        st.caption("Choisissez un nouveau local et au moins un examen.")
+        return
+    conflits = _au_conflits_changement_lieu(historique, a_deplacer, nouveau)
+    if conflits:
+        st.error(f"❌ Changement impossible vers {nouveau} : {len(conflits)} chevauchement(s) détecté(s).")
+        st.dataframe(pd.DataFrame(conflits), hide_index=True, use_container_width=True)
+        return
+    st.success(f"✅ {nouveau} est libre sur les {len(a_deplacer)} créneau(x) concerné(s) : aucun chevauchement.")
+    maj_cfg = st.checkbox("Reporter aussi ce changement dans la configuration de la promotion (conservé si vous régénérez)",
+                          value=portee.startswith("Tous"), key=_surv_cle("au_cl_cfg", [promo, ancien, nouveau]))
+    if st.button(f"🔄 Déplacer {promo} : {ancien} → {nouveau}", key="au_cl_go", type="primary"):
+        n = _au_appliquer_changement_lieu(historique, {_au_cle_ligne(r) for r in a_deplacer}, ancien, nouveau)
+        _hist_surv_sauver(historique)           # publication et autres promotions inchangées
+        cfg_ok = _au_maj_config_promotion(dept_tag, promo, ancien, nouveau) if (maj_cfg and portee.startswith("Tous")) else False
+        for k in ("au_archive", "au_pv_pdf", "au_pv_zip"):
+            st.session_state.pop(k, None)
+        _au_flash(f"{promo} : {n} examen(s) déplacé(s) de {ancien} vers {nouveau}"
+                  + (" ; configuration mise à jour." if cfg_ok else "."))
+        st.rerun()
 
 
 # =============================================================================
