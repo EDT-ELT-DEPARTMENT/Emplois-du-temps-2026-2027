@@ -31191,6 +31191,11 @@ def _surv_grille(df_ref, df_vue, mode, cible, titre, sous_titre):
                         for _p_c in re.split(r"\s*/\s*", _pe_txt(_r_c.get("Promotion"))):
                             if _p_c and _pe_norm(_p_c) != _pe_norm(cible) and _p_c not in _autres_communes:
                                 _autres_communes.append(_p_c)
+                        # Génération automatique : le local reste propre à la promotion, la matière commune
+                        # est indiquée dans la colonne « Matière commune avec ».
+                        for _p_c in re.split(r"\s*,\s*|\s*/\s*", _pe_txt(_r_c.get("Matière commune avec"))):
+                            if _p_c and _pe_norm(_p_c) != _pe_norm(cible) and _p_c not in _autres_communes:
+                                _autres_communes.append(_p_c)
                 if _autres_communes:
                     lignes.append(("Matière commune avec", ", ".join(_autres_communes)))
                 for r in sorted(par_mat[m], key=lambda x: _pe_norm(x.get("Lieu"))):
@@ -31260,12 +31265,12 @@ def _surv_lignes_promotion(df_planning, promo, portee="tout", communes=None, mat
         if cle not in {_pe_norm(p) for p in parts}:
             masque.append(False)
             continue
-        est_commune = len(parts) > 1
+        est_commune = len(parts) > 1 or bool(_pe_txt(r.get("Matière commune avec")))
         if portee == "propres" and est_commune:
             masque.append(False)
         elif portee == "communes" and not est_commune:
             masque.append(False)
-        elif est_commune and communes_n is not None and _pe_norm(r.get("Promotion")) not in communes_n:
+        elif len(parts) > 1 and communes_n is not None and _pe_norm(r.get("Promotion")) not in communes_n:
             masque.append(False)
         elif matieres_n is not None and _pe_norm(r.get("Matière")) not in matieres_n:
             masque.append(False)
@@ -31716,9 +31721,13 @@ def _surv_afficher_grilles(df_planning, dept_label=""):
              if cle_promo in {_pe_norm(p) for p in _surv_parts_promotion(v)}},
             key=_pe_cle_nat)
         communes_dispo = [c for c in combos if len(_surv_parts_promotion(c)) > 1]
+        _lignes_promo_sel = df_planning[df_planning["Promotion"].map(
+            lambda v: cle_promo in {_pe_norm(p) for p in _surv_parts_promotion(v)})]
+        _a_communes_liees = ("Matière commune avec" in df_planning.columns
+                             and _lignes_promo_sel["Matière commune avec"].map(_pe_txt).ne("").any())
 
         portee = "tout"
-        if communes_dispo:
+        if communes_dispo or _a_communes_liees:
             options_portee = {
                 "📚 Propres + communes (EDT unique)": "tout",
                 "📘 Matières propres uniquement": "propres",
@@ -31758,13 +31767,15 @@ def _surv_afficher_grilles(df_planning, dept_label=""):
             g = _surv_grille_promotion(df_planning, promo_sel, dept_label, portee, communes_sel, matieres_sel)
             vue_finale = _surv_lignes_promotion(df_planning, promo_sel, portee, communes_sel, matieres_sel)
             nb_comm = len({_pe_txt(r["Matière"]) for _, r in vue_finale.iterrows()
-                           if len(_surv_parts_promotion(r.get("Promotion"))) > 1})
+                           if len(_surv_parts_promotion(r.get("Promotion"))) > 1
+                           or _pe_txt(r.get("Matière commune avec"))})
             nb_prop = len({_pe_txt(r["Matière"]) for _, r in vue_finale.iterrows()
-                           if len(_surv_parts_promotion(r.get("Promotion"))) <= 1})
+                           if len(_surv_parts_promotion(r.get("Promotion"))) <= 1
+                           and not _pe_txt(r.get("Matière commune avec"))})
             st.caption(f"📌 {nb_prop} matière(s) propre(s) · 🔗 {nb_comm} matière(s) commune(s) affichée(s) "
                        "(les matières communes indiquent « Matière commune avec … »).")
             st.markdown(_surv_html_table(g), unsafe_allow_html=True)
-            suffixe_portee = {"tout": "_propres_et_communes" if communes_dispo else "",
+            suffixe_portee = {"tout": "_propres_et_communes" if (communes_dispo or _a_communes_liees) else "",
                               "propres": "_propres", "communes": "_communes"}[portee]
             if matieres_sel is not None:
                 suffixe_portee += "_selection"
@@ -33134,6 +33145,1534 @@ def run_programmation_examens():
                 st.rerun()
             except Exception as exc:
                 st.error(f"❌ Restauration impossible : {exc}")
+
+
+# =============================================================================
+# 🤖 GÉNÉRATION AUTOMATIQUE COMPLÈTE DES SURVEILLANCES (UN SEUL CLIC)
+# -----------------------------------------------------------------------------
+# Ce module AJOUTE un second mode au « Générateur Automatique » : le mode manuel
+# existant est conservé tel quel (mêmes règles, mêmes historiques, même publication).
+#
+#  1. Configuration par promotion : sélection individuelle des amphis et des salles.
+#  2. Affichage des créneaux horaires (date + horaire) de chaque examen.
+#  3. Saisie du nombre exact d'étudiants par local, puis affectation INDIVIDUELLE
+#     de chaque étudiant (aucun doublon, déplaçable étudiant par étudiant).
+#  4. Matières communes : regroupement automatique des promotions concernées ;
+#     les locaux de l'examen commun = SOMME des locaux affectés à chaque promotion.
+#     Les étudiants de chaque promotion restent dans LEURS locaux, listes distinctes.
+#  5. Chaque local reçoit un binôme : 1 Permanent responsable + 1 Vacataire co-surveillant.
+#  6. Génération globale en un seul clic (toutes les promotions et toutes les matières).
+#  7. Excel des étudiants par promotion et par local, EDT par promotion, EDT individuel,
+#     planning général (mêmes grilles et mêmes téléchargements que le mode manuel).
+#  8. Les anciennes affectations (autres promotions / départements) sont conservées et
+#     prises en compte ; rien n'est publié automatiquement.
+# =============================================================================
+FICHIER_CONFIG_GENERATION_AUTO = str(_BASE_DIR / "generation_auto_config.json")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 💾 CONFIGURATION PERSISTANTE (locaux, effectifs, affectations individuelles)
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_cfg_charger():
+    try:
+        if os.path.exists(FICHIER_CONFIG_GENERATION_AUTO):
+            with open(FICHIER_CONFIG_GENERATION_AUTO, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _au_cfg_sauver(store=None):
+    """Écriture atomique ; un échec d'écriture n'interrompt jamais l'application."""
+    store = store if store is not None else _au_cfg_store()
+    try:
+        tmp = FICHIER_CONFIG_GENERATION_AUTO + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(store, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, FICHIER_CONFIG_GENERATION_AUTO)
+        return True
+    except Exception:
+        return False
+
+
+def _au_cfg_store():
+    if "au_cfg_store" not in st.session_state:
+        st.session_state["au_cfg_store"] = _au_cfg_charger()
+    return st.session_state["au_cfg_store"]
+
+
+def _au_cfg_dept(dept_tag):
+    """Configuration des promotions d'un département : {promotion normalisée: {...}}."""
+    return _au_cfg_store().setdefault(_pe_norm(dept_tag) or "TOUS", {})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# OUTILS DE BASE
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_col(df_source, aliases):
+    if df_source is None or not isinstance(df_source, pd.DataFrame) or df_source.empty:
+        return None
+    index = {_pe_norm(c): c for c in df_source.columns}
+    for a in aliases:
+        if _pe_norm(a) in index:
+            return index[_pe_norm(a)]
+    return None
+
+
+def _au_plage(valeur):
+    """Minutes début/fin d'un créneau (même règle que le mode manuel, créneaux d'une heure inclus)."""
+    s = _pe_txt(valeur).lower().replace(" ", "").replace("h", ":")
+    valeurs = re.findall(r"(?<!\d)(\d{1,2})(?::(\d{1,2}))?", s)
+    if len(valeurs) >= 2:
+        debut = int(valeurs[0][0]) * 60 + int(valeurs[0][1] or 0)
+        fin = int(valeurs[1][0]) * 60 + int(valeurs[1][1] or 0)
+        if fin <= debut and fin < 12 * 60:
+            fin += 12 * 60
+        if fin > debut:
+            return debut, fin
+    return None
+
+
+def _au_matiere_base(valeur):
+    """Base normalisée d'une matière (sans COURS/TD/TP, sans groupe ni section)."""
+    s = _pe_txt(valeur)
+    s = re.sub(r"^\s*(?:COURS|COUR|TD|TP)\s*[-:–—]?\s*", "", s, flags=re.I)
+    s = re.sub(r"\s*[-:–—]?\s*(?:SG|G)\s*\d+\s*$", "", s, flags=re.I)
+    return _pe_norm(_pe_sans_section(s))
+
+
+def _au_code_local(valeur):
+    return re.sub(r"[^A-Z0-9]", "", _pe_norm(valeur))
+
+
+def _au_local_autorise(valeur):
+    """Locaux d'examen autorisés : salles AS01–AS20 et amphis Amphi 01–12 (anciens codes A01–A12 acceptés)."""
+    code = _au_code_local(valeur)
+    est_salle = bool(re.fullmatch(r"AS0?(?:[1-9]|1[0-9]|20)", code))
+    est_amphi = bool(re.fullmatch(r"(?:AMPHI|A)0?(?:[1-9]|1[0-2])", code))
+    return est_salle or est_amphi
+
+
+def _au_local_est_amphi(valeur):
+    return bool(re.fullmatch(r"(?:AMPHI|A)0?(?:[1-9]|1[0-2])", _au_code_local(valeur)))
+
+
+def _au_type_local(valeur):
+    return "Amphi" if _au_local_est_amphi(valeur) else "Salle"
+
+
+def _au_date_txt(valeur):
+    """Date lisible jj/mm/aaaa (les dates Excel / ISO sont converties, le reste est conservé)."""
+    try:
+        if valeur is None or pd.isna(valeur):
+            return ""
+    except Exception:
+        pass
+    if isinstance(valeur, (datetime, pd.Timestamp)):
+        return valeur.strftime("%d/%m/%Y")
+    brut = _pe_txt(valeur)
+    info = _surv_info_date(brut)
+    return info[2] or brut
+
+
+def _au_repartir_equilibre(effectif, lieux):
+    base, reste = divmod(int(effectif), max(1, len(lieux)))
+    return {l: base + (1 if i < reste else 0) for i, l in enumerate(lieux)}
+
+
+@st.cache_data(show_spinner=False)
+def _au_lire_excel_cache(chemin, mtime):
+    d = pd.read_excel(chemin)
+    d.columns = [str(c).strip() for c in d.columns]
+    return d
+
+
+def _au_lire_excel(chemin):
+    if not chemin or not os.path.exists(chemin):
+        return pd.DataFrame()
+    try:
+        return _au_lire_excel_cache(chemin, os.path.getmtime(chemin)).copy()
+    except Exception:
+        return pd.DataFrame()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SOURCES : épreuves, personnel, chargés de matière (lignes COURS de DATA), locaux
+# ─────────────────────────────────────────────────────────────────────────────
+_AU_COLONNES_EPREUVES = ["Jour", "Date", "Heure", "matiere", "Promotion", "Département", "Groupe"]
+
+
+def _au_epreuves_depuis_programmation(dept=None, promos_ok=None):
+    """Épreuves programmées dans « Programmation des examens » (mêmes filtres que le mode manuel)."""
+    try:
+        store = _pe_store()
+    except Exception:
+        return pd.DataFrame(columns=_AU_COLONNES_EPREUVES)
+    source = store["epreuves"].items() if dept else _pe_actives(store)
+    lignes = []
+    for _k, e in source:
+        if not _pe_est_programme(e):
+            continue
+        if dept and e.get("dept") != dept:
+            continue
+        if promos_ok is not None and _pe_norm(e.get("promo")) not in promos_ok:
+            continue
+        d = _pe_date(e["date"])
+        if not d:
+            continue
+        lignes.append({
+            "Jour": _PE_JOURS_FR[d.weekday()], "Date": d.strftime("%d/%m/%Y"), "Heure": e["creneau"],
+            "matiere": e["matiere"], "Promotion": e["promo"], "Département": e.get("dept", ""),
+            "Groupe": e.get("groupe", ""),
+        })
+    return pd.DataFrame(lignes, columns=_AU_COLONNES_EPREUVES)
+
+
+def _au_epreuves_depuis_fichier(chemin, promos_ok=None):
+    """Épreuves du fichier surveillances_2027.xlsx (matière, promotion, date, heure)."""
+    d = _au_lire_excel(chemin)
+    if d.empty:
+        return pd.DataFrame(columns=_AU_COLONNES_EPREUVES)
+    d = d.fillna("")
+    c_mat = _au_col(d, ["matiere", "Matière", "Enseignements", "Enseignement"])
+    c_promo = _au_col(d, ["Promotion", "Promotions"])
+    c_date = _au_col(d, ["Date", "Jour", "Date examen"])
+    c_heure = _au_col(d, ["Heure", "Horaire", "Créneau"])
+    if not all([c_mat, c_promo, c_date, c_heure]):
+        return pd.DataFrame(columns=_AU_COLONNES_EPREUVES)
+    if promos_ok is not None:
+        d = d[d[c_promo].map(lambda v: _pe_norm(v) in promos_ok)]
+    return pd.DataFrame({
+        "Jour": [""] * len(d), "Date": d[c_date].map(_au_date_txt), "Heure": d[c_heure].map(_pe_txt),
+        "matiere": d[c_mat].map(_pe_txt), "Promotion": d[c_promo].map(_pe_txt),
+        "Département": [""] * len(d), "Groupe": [""] * len(d),
+    }).reset_index(drop=True)
+
+
+def _au_construire_unites(df_ep):
+    """Regroupe les épreuves en « unités d'examen ».
+
+    Une unité = une matière (base) à une date et un horaire donnés. Si plusieurs promotions
+    passent la même matière au même créneau, elles sont REGROUPÉES AUTOMATIQUEMENT (matière commune).
+    Retourne la liste triée chronologiquement.
+    """
+    unites = {}
+    if df_ep is None or df_ep.empty:
+        return []
+    for _, r in df_ep.iterrows():
+        matiere = _pe_txt(r.get("matiere"))
+        date = _au_date_txt(r.get("Date"))
+        heure = _pe_txt(r.get("Heure"))
+        promos = [p for p in re.split(r"\s*/\s*", _pe_txt(r.get("Promotion"))) if _pe_txt(p)]
+        if not matiere or not date or not heure or not promos:
+            continue
+        if re.match(r"^\s*(?:TD|TP)\s*[-:]", matiere, flags=re.I):
+            continue
+        base = _au_matiere_base(matiere)
+        if not base:
+            continue
+        cle = (base, _pe_norm(date), _pe_norm(heure))
+        info_date = _surv_info_date(date)
+        u = unites.setdefault(cle, {
+            "cle": cle, "base": base, "date": date, "heure": heure, "plage": _au_plage(heure),
+            "iso": info_date[0], "jour": _pe_txt(r.get("Jour")) or (info_date[1] if info_date[2] else ""),
+            "promos": [], "matieres": {},
+        })
+        for p in promos:
+            p = _pe_txt(p)
+            if p not in u["promos"]:
+                u["promos"].append(p)
+                u["matieres"][p] = matiere
+    for u in unites.values():
+        u["promos"] = sorted(u["promos"], key=_pe_cle_nat)
+        u["commune"] = len(u["promos"]) > 1
+    return sorted(
+        unites.values(),
+        key=lambda u: (u["iso"], (u["plage"] or (9999, 9999))[0], _pe_cle_nat(u["promos"][0]),
+                       _pe_norm(next(iter(u["matieres"].values()), ""))),
+    )
+
+
+def _au_creneaux_par_promo(unites):
+    """{promotion normalisée: [(date_clé, heure_clé, plage)]}"""
+    res = {}
+    for u in unites:
+        for p in u["promos"]:
+            res.setdefault(_pe_norm(p), []).append((_pe_norm(u["date"]), _pe_norm(u["heure"]), u["plage"]))
+    return res
+
+
+def _au_creneaux_se_chevauchent(a, b):
+    if a[0] != b[0]:
+        return False
+    if a[2] and b[2]:
+        return a[2][0] < b[2][1] and b[2][0] < a[2][1]
+    return True      # même jour, horaire illisible : prudence (comme le mode manuel)
+
+
+def _au_personnel(df_personnel, dept=None, idx_dept=None):
+    """{clé: {nom, statut, qualité}} — même lecture du fichier du personnel que le mode manuel."""
+    personnel = {}
+    if df_personnel is None or df_personnel.empty:
+        return personnel, 0
+    c_nom_p = _au_col(df_personnel, ["Nom complet", "Enseignant", "Enseignants", "Nom et prénom", "Nom_Prénom"])
+    c_nom = _au_col(df_personnel, ["NOM", "Nom"])
+    c_pre = _au_col(df_personnel, ["PRÉNOM", "Prénom", "PRENOM"])
+    c_qual = _au_col(df_personnel, ["Qualité", "Statut", "Catégorie"])
+    for _, rp in df_personnel.iterrows():
+        if c_nom_p:
+            nom = _pe_txt(rp.get(c_nom_p, ""))
+        elif c_nom:
+            nom = _pe_txt(_pe_txt(rp.get(c_nom, "")) + " " + (_pe_txt(rp.get(c_pre, "")) if c_pre else ""))
+        else:
+            nom = ""
+        cle = _pe_norm(nom)
+        if not cle:
+            continue
+        qualite = _pe_norm(rp.get(c_qual, "")) if c_qual else ""
+        statut = "Permanent" if "PERMANENT" in qualite else ("Vacataire" if "VACATAIRE" in qualite else "Autre")
+        personnel[cle] = {"nom": nom, "statut": statut, "qualite": _pe_txt(rp.get(c_qual, "")) if c_qual else ""}
+    total = len(personnel)
+    if dept and idx_dept is not None:
+        personnel = {c: p for c, p in personnel.items() if _pe_dept_de(p["nom"], idx_dept) == dept}
+    return personnel, total
+
+
+def _au_responsables(df_edt_exam, dept=None, dept_label=""):
+    """Chargés de matière identifiés UNIQUEMENT à partir des lignes COURS du fichier DATA.
+
+    Retourne (responsables, par_matiere) :
+      responsables : {(promotion normalisée, base de matière): [noms]}
+      par_matiere  : {base de matière: {clé du nom: {"nom": nom, "nb": occurrences}}}
+    Les lignes TD/TP ne sont jamais utilisées (un enseignant de TP ne remplace pas le chargé du cours).
+    """
+    responsables, par_matiere = {}, {}
+    c_mat = _au_col(df_edt_exam, ["Enseignements", "Enseignement", "Matière"])
+    c_ens = _au_col(df_edt_exam, ["Enseignants", "Enseignant", "Chargé de matière"])
+    c_promo = _au_col(df_edt_exam, ["Promotion", "Promotions"])
+    c_code = _au_col(df_edt_exam, ["Code"])
+    c_dept = _au_col(df_edt_exam, ["Département", "Departement", "Dépt"])
+    if df_edt_exam is None or df_edt_exam.empty or not (c_mat and c_ens and c_promo):
+        return responsables, par_matiere
+    depts_ok = {_pe_norm(dept), _pe_norm(dept_label)} - {""}
+    for _, redit in df_edt_exam.iterrows():
+        enseignement = _pe_txt(redit.get(c_mat, ""))
+        code = _pe_norm(redit.get(c_code, "")) if c_code else ""
+        prefixe = _pe_norm(enseignement).split(" ")[0] if _pe_norm(enseignement) else ""
+        if not ("COURS" in code or prefixe in {"COURS", "COUR"}) or prefixe in {"TD", "TP"}:
+            continue
+        if dept and c_dept:
+            d_src = _pe_norm(redit.get(c_dept, ""))
+            if d_src and d_src not in depts_ok:
+                continue
+        base = _au_matiere_base(enseignement)
+        promo_key = _pe_norm(redit.get(c_promo, ""))
+        if not base or not promo_key:
+            continue
+        liste = responsables.setdefault((promo_key, base), [])
+        for n in _pe_noms_enseignants(redit.get(c_ens, "")):
+            cle_nom = _pe_norm(n)
+            if not cle_nom:
+                continue
+            if cle_nom not in {_pe_norm(x) for x in liste}:
+                liste.append(n)
+            fiche = par_matiere.setdefault(base, {}).setdefault(cle_nom, {"nom": n, "nb": 0})
+            fiche["nb"] += 1
+    return responsables, par_matiere
+
+
+def _au_lieux_departement(df_edt_exam, dept=None, dept_label="", tous_departements=False):
+    """(amphis, salles) autorisés présents dans DATA (Amphi 01–12, AS01–AS20)."""
+    c_lieu = _au_col(df_edt_exam, ["Lieu", "Salle", "Local", "Locaux"])
+    c_dept = _au_col(df_edt_exam, ["Département", "Departement", "Dépt"])
+    if df_edt_exam is None or df_edt_exam.empty or not c_lieu:
+        return [], []
+    d = df_edt_exam
+    if c_dept and dept and not tous_departements:
+        ok = {_pe_norm(dept), _pe_norm(dept_label)} - {""}
+        sub = d[d[c_dept].map(_pe_norm).isin(ok)]
+        if not sub.empty:
+            d = sub
+    lieux = sorted(
+        {_pe_txt(v) for v in d[c_lieu]
+         if _pe_txt(v) and _lieu_controle_edt(_pe_txt(v)) and _au_local_autorise(v)},
+        key=_pe_cle_nat,
+    )
+    amphis = [l for l in lieux if _au_local_est_amphi(l)]
+    salles = [l for l in lieux if l not in amphis]
+    return amphis, salles
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PLAN D'UNE PROMOTION : étudiants → locaux (affectation individuelle, sans doublon)
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_matricules(df_etu_promo):
+    if df_etu_promo is None or len(df_etu_promo) == 0 or "Matricule" not in df_etu_promo.columns:
+        return []
+    return list(dict.fromkeys(m for m in df_etu_promo["Matricule"].tolist() if _pe_txt(m)))
+
+
+def _au_plan_promotion(cfg_p, df_etu_promo):
+    """Plan d'une promotion : {effectif, locaux, par_local{local: [matricules]}, ok, erreur, individuel}.
+
+    Priorité à l'affectation individuelle enregistrée (étudiant par étudiant) ; à défaut, les étudiants
+    (triés par nom) sont affectés dans l'ordre selon le nombre exact saisi pour chaque local.
+    Chaque matricule apparaît dans UN SEUL local.
+    """
+    mats = _au_matricules(df_etu_promo)
+    plan = {"effectif": len(mats), "locaux": [], "par_local": {}, "ok": False, "erreur": "", "individuel": False}
+    lieux = list(dict.fromkeys((cfg_p or {}).get("lieux", []) or []))
+    plan["locaux"] = lieux
+    if not lieux:
+        plan["erreur"] = "Aucun local n'est affecté à cette promotion."
+        return plan
+    if not mats:
+        plan["erreur"] = "Aucun étudiant à inscription validée n'a été trouvé pour cette promotion."
+        return plan
+    aff = (cfg_p or {}).get("affectation")
+    if isinstance(aff, dict) and aff and set(aff) == set(mats) and set(aff.values()) <= set(lieux):
+        plan["par_local"] = {l: [m for m in mats if aff[m] == l] for l in lieux}
+        plan["individuel"] = True
+        plan["ok"] = True
+        return plan
+    effs = {l: int(v) for l, v in ((cfg_p or {}).get("effectifs") or {}).items()}
+    if set(effs) != set(lieux) or any(v < 0 for v in effs.values()):
+        plan["erreur"] = "Les effectifs par local ne sont pas enregistrés : validez la configuration de la promotion."
+        return plan
+    if sum(effs.values()) != len(mats):
+        plan["erreur"] = (f"La somme des effectifs par local ({sum(effs.values())}) ne correspond pas "
+                          f"à l'effectif de la promotion ({len(mats)}) : réenregistrez la configuration.")
+        return plan
+    curseur = 0
+    for l in lieux:
+        plan["par_local"][l] = mats[curseur:curseur + effs[l]]
+        curseur += effs[l]
+    plan["ok"] = True
+    return plan
+
+
+def _au_locaux_pris_par_autres(cfg_dept, slots_par_promo, promo_key):
+    """{local: [promotions]} : locaux déjà affectés à une AUTRE promotion dont un créneau recoupe les siens."""
+    pris = {}
+    mes = slots_par_promo.get(promo_key, [])
+    for pk, c in cfg_dept.items():
+        if pk == promo_key:
+            continue
+        autres = slots_par_promo.get(pk, [])
+        if not any(_au_creneaux_se_chevauchent(a, b) for a in mes for b in autres):
+            continue
+        for l in (c or {}).get("lieux", []):
+            pris.setdefault(l, [])
+            if (c or {}).get("promo", pk) not in pris[l]:
+                pris[l].append((c or {}).get("promo", pk))
+    return pris
+
+
+def _au_portee_conserves(historique, dept_tag, unites_cible, promos_gen_keys):
+    """Historique CONSERVÉ : tout sauf les lignes du département concernant les promotions régénérées
+    (ou les épreuves communes régénérées). Les autres promotions et départements ne sont jamais touchés."""
+    cles_unites = {u["cle"]: {_pe_norm(p) for p in u["promos"]} for u in unites_cible}
+
+    def _a_regenerer(r):
+        if r.get("Département", "") != dept_tag:
+            return False
+        promos_r = {_pe_norm(x) for x in re.split(r"\s*/\s*", _pe_txt(r.get("Promotion", ""))) if _pe_txt(x)}
+        if promos_r & promos_gen_keys:
+            return True
+        cle = (_au_matiere_base(r.get("Matière", "")), _pe_norm(r.get("Date", "")), _pe_norm(r.get("Heure", "")))
+        return cle in cles_unites and bool(promos_r & cles_unites[cle])
+
+    return [r for r in historique if not _a_regenerer(r)]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MOTEUR D'AFFECTATION DES BINÔMES (mêmes règles que le mode manuel)
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota_par_nom, exclus,
+                          responsables, resp_par_matiere, conserves, dept_tag):
+    """Génère, en une passe, tous les binômes de toutes les promotions et matières.
+
+    unites_a_generer : unités à produire (matières communes = plusieurs promotions)
+    tous_unites      : toutes les épreuves du département (pour bloquer les chargés de matière)
+    plans            : {promotion normalisée: plan (voir _au_plan_promotion)}
+    conserves        : historique conservé (occupe déjà enseignants et locaux, compte dans les quotas)
+    Retourne (planning, erreurs, compteur).
+
+    Règles : un enseignant n'est jamais sur deux examens simultanés ; un local n'est jamais réservé
+    deux fois au même moment ; quotas et exclusions stricts ; un chargé de matière ne surveille pas un
+    autre examen pendant son propre examen ; au plus 3 surveillances par jour et pas de séances collées
+    à partir de la 3e ; 1 Permanent responsable + 1 Vacataire co-surveillant par local.
+    """
+    planning, erreurs = [], []
+    compteur = {cle: 0 for cle in personnel}
+    occupation_prof, occupation_lieu, occupation_charge = defaultdict(list), defaultdict(list), defaultdict(list)
+
+    # Anciennes affectations : elles occupent déjà enseignants et locaux et consomment les quotas.
+    for r in conserves:
+        jour_r = _pe_norm(r.get("Date", ""))
+        plage_r = _au_plage(r.get("Heure", ""))
+        for col_n in ("Permanent responsable du lieu", "Vacataire co-surveillant"):
+            cle_n = _pe_norm(r.get(col_n, ""))
+            if cle_n in personnel:
+                compteur[cle_n] = compteur.get(cle_n, 0) + 1
+                occupation_prof[cle_n].append({"jour": jour_r, "plage": plage_r,
+                                               "matiere": r.get("Matière", ""), "lieu": r.get("Lieu", "")})
+        occupation_lieu[_pe_norm(r.get("Lieu", ""))].append(
+            {"jour": jour_r, "plage": plage_r, "matiere": r.get("Matière", ""), "promo": r.get("Promotion", "")})
+
+    def _est_libre(occupations, jour, plage):
+        jk = _pe_norm(jour)
+        if plage is None:
+            return not any(x["jour"] == jk for x in occupations)
+        for x in occupations:
+            if x["jour"] != jk:
+                continue
+            autre = x.get("plage")
+            if autre is None:
+                return False
+            if plage[0] < autre[1] and autre[0] < plage[1]:
+                return False
+        return True
+
+    def _charges_de(promo_key, base):
+        noms = responsables.get((promo_key, base), [])
+        if not noms:
+            for (_pk, _mb), _n in responsables.items():
+                if _mb == base and _n:
+                    return _n
+        return noms
+
+    def _responsable_cours(promo_key, base):
+        noms = responsables.get((promo_key, base), [])
+        if noms:
+            return noms[0]
+        cand = resp_par_matiere.get(base, {})
+        if cand:
+            mx = max(v["nb"] for v in cand.values())
+            meilleurs = [v["nom"] for v in cand.values() if v["nb"] == mx]
+            if len(meilleurs) == 1:        # égalité : aucun choix arbitraire
+                return meilleurs[0]
+        return ""
+
+    # Un chargé de matière ne surveille pas un AUTRE examen pendant son propre examen.
+    for u in tous_unites:
+        jk = _pe_norm(u["date"])
+        if not jk or not _pe_txt(u["heure"]):
+            continue
+        id_ex = (u["base"], jk, _pe_norm(u["heure"]))
+        for promo in u["promos"]:
+            for n_ex in _charges_de(_pe_norm(promo), u["base"]):
+                c_ex = _pe_norm(n_ex)
+                if c_ex in personnel:
+                    occupation_charge[c_ex].append(
+                        {"jour": jk, "plage": u["plage"], "id": id_ex, "matiere": u["matieres"].get(promo, "")})
+
+    def _choisir_profils(statut, jour, plage, responsable=None, deja=(), exam_id=None):
+        candidats = []
+        jk = _pe_norm(jour)
+        for cle, p in personnel.items():
+            if p["statut"] != statut or cle in exclus or cle in deja:
+                continue
+            if compteur.get(cle, 0) >= quota_par_nom.get(cle, 0):
+                continue
+            if not _est_libre(occupation_prof[cle], jour, plage):
+                continue
+            if not _est_libre([x for x in occupation_charge[cle] if x["id"] != exam_id], jour, plage):
+                continue
+            du_jour = [x for x in occupation_prof[cle] if x["jour"] == jk]
+            if len(du_jour) >= 3:
+                continue
+            if len(du_jour) >= 2 and plage is not None:
+                collee = any(
+                    x.get("plage") and max(x["plage"][0] - plage[1], plage[0] - x["plage"][1]) <= 30
+                    for x in du_jour
+                )
+                if collee:
+                    continue
+            priorite = 0 if responsable and cle == _pe_norm(responsable) else 1
+            candidats.append((priorite, compteur.get(cle, 0), p["nom"], cle))
+        candidats.sort()
+        return candidats[0] if candidats else None
+
+    for u in unites_a_generer:
+        jour, heure, plage = u["date"], u["heure"], u["plage"]
+        jk = _pe_norm(jour)
+        id_exam = (u["base"], jk, _pe_norm(heure))
+        promos_u = list(u["promos"])
+        effectif_total = sum(plans[_pe_norm(p)]["effectif"] for p in promos_u
+                             if _pe_norm(p) in plans and plans[_pe_norm(p)]["ok"])
+        nb_locaux_total = sum(
+            1 for p in promos_u if _pe_norm(p) in plans and plans[_pe_norm(p)]["ok"]
+            for l in plans[_pe_norm(p)]["locaux"] if plans[_pe_norm(p)]["par_local"].get(l)
+        )
+        for promo in promos_u:
+            pk = _pe_norm(promo)
+            matiere = u["matieres"].get(promo, "")
+            plan = plans.get(pk)
+            if not plan or not plan["ok"]:
+                erreurs.append({
+                    "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": "",
+                    "Problème": (plan or {}).get("erreur") or "Promotion non configurée : aucun local affecté.",
+                })
+                continue
+            responsable_cours = _responsable_cours(pk, u["base"])
+            autres_promos = [p for p in promos_u if _pe_norm(p) != pk]
+            for local in plan["locaux"]:
+                mats = plan["par_local"].get(local, [])
+                if not mats:
+                    continue                      # local sans étudiant : pas de binôme
+                if not _est_libre(occupation_lieu[_pe_norm(local)], jour, plage):
+                    erreurs.append({
+                        "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": local,
+                        "Problème": "Local déjà réservé sur ce créneau (autre examen ou ancienne affectation)",
+                    })
+                    continue
+                permanent = _choisir_profils("Permanent", jour, plage, responsable_cours, exam_id=id_exam)
+                if permanent is None:
+                    erreurs.append({
+                        "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": local,
+                        "Problème": "Aucun Permanent disponible (quota, exclusion, chevauchement, examen dont il "
+                                    "est chargé ou règle des séances consécutives)",
+                    })
+                    continue
+                cle_perm = permanent[3]
+                vacataire = _choisir_profils("Vacataire", jour, plage, responsable_cours,
+                                             deja={cle_perm}, exam_id=id_exam)
+                if vacataire is None:
+                    erreurs.append({
+                        "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": local,
+                        "Problème": "Aucun Vacataire disponible (quota, exclusion, chevauchement, examen dont il "
+                                    "est chargé ou règle des séances consécutives)",
+                    })
+                    continue
+                cle_vac = vacataire[3]
+                for cle in (cle_perm, cle_vac):
+                    compteur[cle] = compteur.get(cle, 0) + 1
+                    occupation_prof[cle].append({"jour": jk, "plage": plage, "matiere": matiere, "lieu": local})
+                occupation_lieu[_pe_norm(local)].append(
+                    {"jour": jk, "plage": plage, "matiere": matiere, "promo": promo})
+                nom_perm, nom_vac = personnel[cle_perm]["nom"], personnel[cle_vac]["nom"]
+                planning.append({
+                    "Matière": matiere,
+                    "Chargé de matière": responsable_cours or "Non identifié dans l'EDT",
+                    "Responsable du cours (prioritaire)": responsable_cours or "Non identifié dans l'EDT",
+                    "Promotion": promo,
+                    "Effectif": effectif_total if u["commune"] else plan["effectif"],
+                    "Date": jour,
+                    "Jour": u["jour"],
+                    "Heure": heure,
+                    "Lieu": local,
+                    "Type de lieu": _au_type_local(local),
+                    "Capacité": len(mats),
+                    "Effectif du lieu": len(mats),
+                    "Permanent responsable du lieu": nom_perm,
+                    "Vacataire co-surveillant": nom_vac,
+                    "Binôme": nom_perm + " / " + nom_vac,
+                    "Département": dept_tag,
+                    "Matricules": ";".join(mats),
+                    "Effectifs par promotion": f"{promo}: {len(mats)}",
+                    "Listes de matricules par promotion": f"{promo} ({len(mats)}) : " + ";".join(mats),
+                    "Matricules par promotion JSON": json.dumps({promo: list(mats)}, ensure_ascii=False),
+                    "Matière commune avec": ", ".join(autres_promos) if u["commune"] else "",
+                    "Locaux de l'examen commun": nb_locaux_total if u["commune"] else "",
+                    "Mode de génération": "Automatique",
+                })
+    return planning, erreurs, compteur
+
+
+def _au_precontrole(unites_cible, plans, cfg_dept, slots_par_promo, conserves, personnel,
+                    quota_par_nom, exclus):
+    """Contrôles AVANT génération. Retourne une liste d'anomalies {Niveau, Promotion, Détail}."""
+    issues = []
+    # 1) promotions sans plan valide
+    vues = set()
+    for u in unites_cible:
+        for p in u["promos"]:
+            pk = _pe_norm(p)
+            if pk in vues:
+                continue
+            vues.add(pk)
+            plan = plans.get(pk)
+            if not plan or not plan["ok"]:
+                issues.append({"Niveau": "❌ Bloquant", "Promotion": p,
+                               "Détail": (plan or {}).get("erreur") or "Promotion non configurée."})
+    # 2) un même local pour deux promotions dont les créneaux se recoupent
+    promos_cfg = sorted(cfg_dept.items(), key=lambda kv: _pe_cle_nat((kv[1] or {}).get("promo", kv[0])))
+    for i in range(len(promos_cfg)):
+        for j in range(i + 1, len(promos_cfg)):
+            (k1, c1), (k2, c2) = promos_cfg[i], promos_cfg[j]
+            if not any(_au_creneaux_se_chevauchent(a, b)
+                       for a in slots_par_promo.get(k1, []) for b in slots_par_promo.get(k2, [])):
+                continue
+            communs = sorted(set((c1 or {}).get("lieux", [])) & set((c2 or {}).get("lieux", [])), key=_pe_cle_nat)
+            if communs:
+                issues.append({"Niveau": "❌ Bloquant",
+                               "Promotion": f"{(c1 or {}).get('promo', k1)} / {(c2 or {}).get('promo', k2)}",
+                               "Détail": "Local(aux) réservé(s) pour les deux promotions sur des créneaux qui se "
+                                         "recoupent : " + ", ".join(communs)})
+    # 3) locaux déjà occupés par l'historique conservé
+    occ = defaultdict(list)
+    for r in conserves:
+        occ[_pe_norm(r.get("Lieu", ""))].append(
+            (_pe_norm(r.get("Date", "")), _au_plage(r.get("Heure", "")), r.get("Matière", ""), r.get("Promotion", "")))
+    for u in unites_cible:
+        for p in u["promos"]:
+            plan = plans.get(_pe_norm(p))
+            if not plan or not plan["ok"]:
+                continue
+            for l in plan["locaux"]:
+                if not plan["par_local"].get(l):
+                    continue
+                for (dk, pl, mat, pr) in occ.get(_pe_norm(l), []):
+                    if _au_creneaux_se_chevauchent((_pe_norm(u["date"]), _pe_norm(u["heure"]), u["plage"]), (dk, None, pl)):
+                        issues.append({"Niveau": "⚠️ Avertissement", "Promotion": p,
+                                       "Détail": f"{l} est déjà occupé le {u['date']} par « {mat} » ({pr}) "
+                                                 f"d'une génération conservée."})
+                        break
+    # 4) personnel suffisant ?
+    deja = defaultdict(int)
+    for r in conserves:
+        for col in ("Permanent responsable du lieu", "Vacataire co-surveillant"):
+            deja[_pe_norm(r.get(col, ""))] += 1
+    besoin_rows, simult = 0, 0
+    lignes_u = []
+    for u in unites_cible:
+        n = 0
+        for p in u["promos"]:
+            plan = plans.get(_pe_norm(p))
+            if plan and plan["ok"]:
+                n += sum(1 for l in plan["locaux"] if plan["par_local"].get(l))
+        lignes_u.append((u, n))
+        besoin_rows += n
+    for u, n in lignes_u:
+        tot = sum(n2 for u2, n2 in lignes_u if _au_creneaux_se_chevauchent(
+            (_pe_norm(u["date"]), "", u["plage"]), (_pe_norm(u2["date"]), "", u2["plage"])))
+        simult = max(simult, tot)
+    for statut in ("Permanent", "Vacataire"):
+        retenus = [c for c, p in personnel.items() if p["statut"] == statut and c not in exclus]
+        dispo = sum(max(0, quota_par_nom.get(c, 0) - deja.get(c, 0)) for c in retenus)
+        if besoin_rows > dispo:
+            issues.append({"Niveau": "❌ Bloquant" if dispo == 0 else "⚠️ Avertissement", "Promotion": "—",
+                           "Détail": f"{statut}s : {besoin_rows} surveillance(s) nécessaire(s) pour {dispo} disponible(s) "
+                                     f"selon les quotas. Augmentez les quotas ou réduisez les exclusions."})
+        if simult > len(retenus):
+            issues.append({"Niveau": "⚠️ Avertissement", "Promotion": "—",
+                           "Détail": f"Jusqu'à {simult} locaux sont surveillés en même temps pour seulement "
+                                     f"{len(retenus)} {statut.lower()}(s) retenu(s)."})
+    return issues
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 📥 EXPORTS : planning général, listes d'étudiants par promotion et par local, archive complète
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_preparer_planning(df_planning):
+    """Normalise le champ « Chargé de matière » (compatibilité avec les anciens historiques)."""
+    if df_planning is None or df_planning.empty:
+        return df_planning
+    df_planning = df_planning.copy()
+    vide = pd.Series([""] * len(df_planning), index=df_planning.index)
+    prioritaire = df_planning.get("Responsable du cours (prioritaire)", vide).fillna("").astype(str).str.strip()
+    if "Chargé de matière" not in df_planning.columns:
+        df_planning["Chargé de matière"] = prioritaire
+    else:
+        existant = df_planning["Chargé de matière"].fillna("").astype(str).str.strip()
+        df_planning["Chargé de matière"] = existant.where(existant.ne(""), prioritaire)
+    df_planning["Chargé de matière"] = df_planning["Chargé de matière"].replace(
+        {"": "Non renseigné", "nan": "Non renseigné", "None": "Non renseigné"})
+    return df_planning
+
+
+def _au_style_classeur(wb):
+    from openpyxl.styles import Font, PatternFill, Alignment
+    for ws in wb.worksheets:
+        ws.freeze_panes = "A2"
+        if ws.max_row >= 1 and ws.max_column >= 1:
+            ws.auto_filter.ref = ws.dimensions
+        ws.sheet_view.showGridLines = False
+        for cell in ws[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="1E3A8A")
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.row_dimensions[1].height = 32
+        for col_cells in ws.columns:
+            largeur = min(max(max(len(str(c.value or "")) for c in col_cells) + 2, 12), 42)
+            ws.column_dimensions[col_cells[0].column_letter].width = largeur
+        for row_cells in ws.iter_rows(min_row=2):
+            for cell in row_cells:
+                cell.alignment = Alignment(vertical="center", wrap_text=True)
+
+
+def _au_stats_enseignants(personnel, compteurs, quota_par_nom, exclus):
+    lignes = [
+        {"Enseignant": personnel[k]["nom"], "Statut": personnel[k]["statut"],
+         "Surveillances affectées": int(v), "Quota cible": quota_par_nom.get(k, 0),
+         "Exclusion stricte": k in exclus}
+        for k, v in compteurs.items() if k in personnel
+    ]
+    if not lignes:
+        return pd.DataFrame(columns=["Enseignant", "Statut", "Surveillances affectées", "Quota cible", "Exclusion stricte"])
+    return pd.DataFrame(lignes).sort_values(["Statut", "Enseignant"])
+
+
+def _au_excel_planning_general(df_planning, df_stats=None, df_erreurs=None):
+    """Planning général des surveillances : feuille globale + quotas + une feuille par promotion."""
+    sortie = io.BytesIO()
+    with pd.ExcelWriter(sortie, engine="openpyxl") as writer:
+        df_export = df_planning.drop(columns=["Matricules"], errors="ignore").copy()
+        df_export.to_excel(writer, sheet_name="Planning surveillances", index=False)
+        noms_pris = {"Planning surveillances"}
+        if df_stats is not None and not df_stats.empty:
+            df_stats.to_excel(writer, sheet_name="Quotas enseignants", index=False)
+            noms_pris.add("Quotas enseignants")
+        if isinstance(df_erreurs, pd.DataFrame) and not df_erreurs.empty:
+            df_erreurs.to_excel(writer, sheet_name="Affectations impossibles", index=False)
+            noms_pris.add("Affectations impossibles")
+        promotions = sorted(
+            {_pe_txt(p) for v in df_export.get("Promotion", pd.Series(dtype=str)).tolist()
+             for p in re.split(r"\s*/\s*", _pe_txt(v)) if _pe_txt(p)}, key=_pe_cle_nat)
+        for promo in promotions:
+            sous = df_export[df_export["Promotion"].map(
+                lambda v: any(_pe_norm(p) == _pe_norm(promo) for p in re.split(r"\s*/\s*", _pe_txt(v))))].copy()
+            base = (re.sub(r"[\\/*?:\[\]]", "_", promo).strip() or "Promotion")[:31]
+            nom, n = base, 2
+            while nom in noms_pris:
+                suf = f"_{n}"
+                nom, n = base[:31 - len(suf)] + suf, n + 1
+            noms_pris.add(nom)
+            sous.to_excel(writer, sheet_name=nom, index=False)
+        _au_style_classeur(writer.book)
+    sortie.seek(0)
+    return sortie.getvalue()
+
+
+def _au_matricules_ligne(ligne, promo_cible, index):
+    """Matricules d'une promotion dans un local (listes TOUJOURS distinctes par promotion)."""
+    brut_json = _pe_txt(ligne.get("Matricules par promotion JSON", ""))
+    if brut_json:
+        try:
+            detail = json.loads(brut_json)
+            cle = next((k for k in detail if _pe_norm(k) == _pe_norm(promo_cible)), None)
+            if cle is not None:
+                return [_pe_txt(m) for m in detail.get(cle, []) if _pe_txt(m)]
+        except Exception:
+            pass
+    promos_ligne = [_pe_txt(x) for x in re.split(r"\s*/\s*", _pe_txt(ligne.get("Promotion", ""))) if _pe_txt(x)]
+    anciens = [m for m in _pe_txt(ligne.get("Matricules", "")).split(";") if m]
+    if [_pe_norm(p) for p in promos_ligne] == [_pe_norm(promo_cible)]:
+        return anciens
+    if anciens and _pe_norm(promo_cible) in {_pe_norm(p) for p in promos_ligne} and "Promotion" in index.columns:
+        info = index.reindex(anciens)
+        return [m for m, p in zip(anciens, info["Promotion"].tolist()) if _pe_norm(p) == _pe_norm(promo_cible)]
+    return []
+
+
+def _au_entete_presence(ligne):
+    jour = _pe_txt(ligne.get("Jour", "")) or _surv_info_date(ligne.get("Date", ""))[1]
+    date = _pe_txt(ligne.get("Date", ""))
+    return "Présence\n" + _pe_txt(ligne.get("Matière", "")) + "\n" + " — ".join(x for x in [jour, date] if x) \
+        + "\n" + _pe_txt(ligne.get("Heure", ""))
+
+
+def _au_feuilles_listes(df_planning, df_etu_src, dept_label=""):
+    """{promotion: [(nom de feuille, lignes d'info, DataFrame)]} — une feuille « liste générale » par
+    promotion (tous les étudiants avec leur local) puis une feuille par local, avec les colonnes de
+    présence de CHAQUE examen de la promotion."""
+    resultat = {}
+    if df_planning is None or df_planning.empty or "Matricules" not in df_planning.columns:
+        return resultat
+    std = _etu_standard(df_etu_src)
+    index = std[std["Matricule"].ne("")].drop_duplicates("Matricule").set_index("Matricule")
+    base = df_planning[df_planning["Matricules"].map(_pe_txt).ne("")]
+    promos = sorted({_pe_txt(p) for v in base["Promotion"] for p in re.split(r"\s*/\s*", _pe_txt(v)) if _pe_txt(p)},
+                    key=_pe_cle_nat)
+
+    def _liste(mats):
+        d = index.reindex(mats).reset_index()
+        d["Matricule"] = mats
+        for col in ("Nom", "Prénom", "Groupe", "Sous-groupe", "Email", "Téléphone"):
+            d[col] = d[col].fillna("") if col in d.columns else ""
+        return d[_ETU_COLS].copy()
+
+    for promo in promos:
+        sub = base[base["Promotion"].map(
+            lambda v: _pe_norm(promo) in {_pe_norm(p) for p in re.split(r"\s*/\s*", _pe_txt(v))})]
+        groupes = {}      # (lieu, matricules) -> {"mats": [...], "examens": {...}}
+        examens = {}      # (iso, minutes, matière, heure) -> en-tête
+        for _, lg in sub.iterrows():
+            mats = _au_matricules_ligne(lg, promo, index)
+            if not mats:
+                continue
+            lieu = _pe_txt(lg.get("Lieu", ""))
+            g = groupes.setdefault((lieu, tuple(sorted(mats))), {"mats": mats, "examens": [], "equipes": []})
+            en_tete = _au_entete_presence(lg)
+            cle_ex = (_surv_info_date(lg.get("Date", ""))[0], (_au_plage(lg.get("Heure", "")) or (9999, 9999))[0],
+                      _pe_txt(lg.get("Matière", "")))
+            examens[cle_ex] = en_tete
+            if (cle_ex, en_tete) not in g["examens"]:
+                g["examens"].append((cle_ex, en_tete))
+            g["equipes"].append(
+                f"Surveillance {_pe_txt(lg.get('Matière', ''))} ({_pe_txt(lg.get('Date', ''))} {_pe_txt(lg.get('Heure', ''))}) : "
+                f"{_pe_txt(lg.get('Permanent responsable du lieu', ''))} / {_pe_txt(lg.get('Vacataire co-surveillant', ''))}")
+        if not groupes:
+            continue
+        entetes_tous = [examens[k] for k in sorted(examens)]
+        feuilles = []
+        # Liste générale de la promotion : tous les étudiants, avec leur local d'examen.
+        gen_lignes, vus = [], set()
+        for (lieu, _cle), g in sorted(groupes.items(), key=lambda kv: _pe_cle_nat(kv[0][0])):
+            d = _liste(g["mats"])
+            d.insert(0, "Local d'examen", lieu)
+            gen_lignes.append(d)
+        if gen_lignes:
+            gen = pd.concat(gen_lignes, ignore_index=True)
+            gen = gen[~gen["Matricule"].duplicated(keep="first")]
+            gen["_k1"], gen["_k2"] = gen["Nom"].map(_pe_norm), gen["Prénom"].map(_pe_norm)
+            gen = gen.sort_values(["_k1", "_k2"]).drop(columns=["_k1", "_k2"]).reset_index(drop=True)
+            cols = [c for c in gen.columns if c != "Local d'examen"]
+            gen = gen[cols + ["Local d'examen"]]
+            for en in entetes_tous:
+                gen[en] = ""
+            feuilles.append((f"Liste générale {promo}", [
+                f"Liste générale des étudiants — {promo}",
+                f"Département : {dept_label}" if dept_label else "Département : —",
+                f"Effectif total : {len(gen)} étudiant(s) — répartis dans {len({k[0] for k in groupes})} local(aux)",
+            ], gen))
+        for (lieu, _cle), g in sorted(groupes.items(), key=lambda kv: _pe_cle_nat(kv[0][0])):
+            d = _liste(g["mats"])
+            for _ck, en in sorted(g["examens"], key=lambda x: x[0]):
+                d[en] = ""
+            infos = [f"Liste des étudiants — {promo}",
+                     f"Département : {dept_label}" if dept_label else "Département : —",
+                     f"Local : {lieu}   |   Effectif attribué : {len(d)}   |   Type : {_au_type_local(lieu)}"]
+            infos.extend(dict.fromkeys(g["equipes"]))
+            feuilles.append((f"{lieu}_{promo}", infos, d))
+        resultat[promo] = feuilles
+    return resultat
+
+
+def _au_excel_synthese(df_planning):
+    """Synthèse : une ligne par (promotion, matière, local) + résumé par promotion."""
+    sortie = io.BytesIO()
+    lignes = []
+    for _, r in df_planning.iterrows():
+        for p in [x for x in re.split(r"\s*/\s*", _pe_txt(r.get("Promotion", ""))) if _pe_txt(x)]:
+            lignes.append({
+                "Promotion": p, "Matière": r.get("Matière", ""), "Date": r.get("Date", ""),
+                "Jour": _pe_txt(r.get("Jour", "")) or _surv_info_date(r.get("Date", ""))[1],
+                "Heure": r.get("Heure", ""), "Local": r.get("Lieu", ""), "Type": r.get("Type de lieu", ""),
+                "Étudiants dans le local": r.get("Effectif du lieu", ""),
+                "Matière commune avec": r.get("Matière commune avec", "") if "Matière commune avec" in r.index else "",
+                "Permanent responsable": r.get("Permanent responsable du lieu", ""),
+                "Vacataire co-surveillant": r.get("Vacataire co-surveillant", ""),
+            })
+    lignes.sort(key=lambda x: (_pe_cle_nat(x["Promotion"]), _surv_info_date(x["Date"])[0],
+                               _pe_txt(x["Heure"]), _pe_cle_nat(x["Local"])))
+    det = pd.DataFrame(lignes)
+    if not det.empty:
+        resume = (det.groupby("Promotion", sort=False)
+                  .agg(**{"Locaux utilisés": ("Local", "nunique"), "Examens": ("Matière", "nunique"),
+                          "Binômes affectés": ("Local", "size")}).reset_index())
+    else:
+        resume = pd.DataFrame(columns=["Promotion", "Locaux utilisés", "Examens", "Binômes affectés"])
+    with pd.ExcelWriter(sortie, engine="openpyxl") as writer:
+        resume.to_excel(writer, sheet_name="Résumé par promotion", index=False)
+        det.to_excel(writer, sheet_name="Répartition par local", index=False)
+        _au_style_classeur(writer.book)
+    sortie.seek(0)
+    return sortie.getvalue()
+
+
+def _au_archive_complete(df_planning, df_etu_src, dept_label, personnel, compteurs, quota_par_nom, exclus,
+                         df_erreurs=None, progression=None):
+    """Archive ZIP : planning général, EDT par promotion, EDT individuels, listes d'étudiants par
+    promotion et par local — mêmes grilles et mêmes formats (Excel / PDF / HTML) que l'interface."""
+    tampon = io.BytesIO()
+    horodatage = datetime.now().strftime("%d_%m_%Y")
+    promos = _surv_promos_individuelles(df_planning)
+    noms = sorted({_pe_txt(v) for col in ("Permanent responsable du lieu", "Vacataire co-surveillant")
+                   for v in df_planning[col] if _pe_txt(v)}, key=str.casefold)
+    total = max(1, len(promos) + len(noms) + 3)
+    fait = 0
+
+    def _avancer(texte):
+        nonlocal fait
+        fait += 1
+        if progression is not None:
+            try:
+                progression(min(1.0, fait / total), texte)
+            except Exception:
+                pass
+
+    with zipfile.ZipFile(tampon, "w", zipfile.ZIP_DEFLATED) as z:
+        stats = _au_stats_enseignants(personnel, compteurs, quota_par_nom, exclus)
+        z.writestr(f"01_Planning_general/Planning_General_Surveillances_{horodatage}.xlsx",
+                   _au_excel_planning_general(df_planning, stats, df_erreurs))
+        z.writestr(f"01_Planning_general/Synthese_Repartition_Locaux_{horodatage}.xlsx", _au_excel_synthese(df_planning))
+        _avancer("Planning général")
+
+        for promo in promos:
+            g = _surv_grille_promotion(df_planning, promo, dept_label)
+            nom = f"02_EDT_par_promotion/EDT_Surveillance_{_surv_nom_fichier(promo)}"
+            try:
+                z.writestr(nom + ".xlsx", _surv_excel_bytes(g))
+            except Exception:
+                pass
+            try:
+                pdf = _surv_pdf_bytes(g)
+                if pdf:
+                    z.writestr(nom + ".pdf", pdf)
+            except Exception:
+                pass
+            z.writestr(nom + ".html", _surv_html_document(g).encode("utf-8"))
+            _avancer(f"EDT {promo}")
+
+        for n in noms:
+            g = _surv_grille_enseignant(df_planning, n, dept_label)
+            nom = f"03_EDT_individuels/EDT_Surveillance_{_surv_nom_fichier(n)}"
+            try:
+                z.writestr(nom + ".xlsx", _surv_excel_bytes(g))
+            except Exception:
+                pass
+            try:
+                pdf = _surv_pdf_bytes(g)
+                if pdf:
+                    z.writestr(nom + ".pdf", pdf)
+            except Exception:
+                pass
+            z.writestr(nom + ".html", _surv_html_document(g).encode("utf-8"))
+            _avancer(f"EDT {n}")
+
+        listes = _au_feuilles_listes(df_planning, df_etu_src, dept_label)
+        toutes = []
+        for promo, feuilles in sorted(listes.items(), key=lambda kv: _pe_cle_nat(kv[0])):
+            z.writestr(f"04_Listes_etudiants/Listes_{_surv_nom_fichier(promo)}_par_local.xlsx", _etu_excel_bytes(feuilles))
+            toutes.extend(feuilles)
+        if toutes:
+            z.writestr(f"04_Listes_etudiants/Listes_toutes_promotions_{horodatage}.xlsx", _etu_excel_bytes(toutes))
+        _avancer("Listes d'étudiants")
+        _avancer("Finalisation")
+    tampon.seek(0)
+    return tampon.getvalue()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 🖥️ INTERFACE DU MODE AUTOMATIQUE
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_flash(message):
+    st.session_state.setdefault("au_flash", []).append(message)
+
+
+def _au_ui_quotas(permanents, vacataires):
+    """Quotas et exclusions : mêmes mémoires persistantes que le mode manuel (fichier exclusions_surveillance.json)."""
+    quota_par_nom, exclus = {}, set()
+    onglets = st.tabs([f"👔 Permanents ({len(permanents)})", f"🎓 Vacataires ({len(vacataires)})"])
+    for onglet, statut, noms in zip(onglets, ["Permanent", "Vacataire"], [permanents, vacataires]):
+        with onglet:
+            pre = statut.lower()
+            stock = st.session_state.setdefault("exam_exclusions_store", _exclusions_surv_charger())
+            liste_stock = list(stock.get(statut, []))
+            noms_set = set(noms)
+            cle_excl, cle_qdef = f"au_excl_{pre}", f"au_quota_def_{pre}"
+            if st.button(f"↩️ Réinitialiser les exclusions ({statut}s)", key=f"au_excl_reset_{pre}"):
+                st.session_state[cle_excl] = []
+            if cle_excl not in st.session_state:
+                st.session_state[cle_excl] = [n for n in noms if n in set(liste_stock)]
+            else:
+                st.session_state[cle_excl] = [n for n in st.session_state[cle_excl] if n in noms_set]
+            if cle_qdef not in st.session_state:
+                st.session_state[cle_qdef] = max(0, min(50, int(stock.get("quota_defaut", {}).get(pre, 5))))
+            qdef = int(st.number_input(f"Nombre de surveillances par défaut ({statut}s)", min_value=0,
+                                       max_value=50, step=1, key=cle_qdef))
+            exc_sel = st.multiselect(f"🚫 {statut}s à exclure des surveillances (cochez dans la liste)", noms,
+                                     key=cle_excl, placeholder="Choisir les enseignants à exclure…")
+            nouveau_stock = [n for n in liste_stock if n not in noms_set] + list(exc_sel)
+            qdef_stock = dict(stock.get("quota_defaut", {}))
+            if sorted(nouveau_stock) != sorted(liste_stock) or qdef_stock.get(pre) != qdef:
+                qdef_stock[pre] = qdef
+                stock = {**stock, statut: nouveau_stock, "quota_defaut": qdef_stock}
+                st.session_state["exam_exclusions_store"] = stock
+                _exclusions_surv_sauver(stock)
+            st.caption(f"💾 Exclusions mémorisées : {len(nouveau_stock)} enseignant(s) — conservées d'une session à l'autre.")
+            vq = st.session_state.get(f"au_quota_ver_{pre}", 0)
+            q_edit = st.data_editor(
+                pd.DataFrame([{"Enseignant": n, "Exclu": n in exc_sel, "Nombre de surveillances": qdef} for n in noms]),
+                hide_index=True, use_container_width=True, disabled=["Enseignant", "Exclu"],
+                column_config={"Nombre de surveillances": st.column_config.NumberColumn(
+                    "Nombre de surveillances", min_value=0, max_value=50, step=1)},
+                key=_surv_cle(f"au_quota_editor_{pre}_{vq}_{qdef}", noms),
+            )
+            if st.button("↩️ Réinitialiser les nombres individuels", key=f"au_quota_reset_{pre}"):
+                st.session_state[f"au_quota_ver_{pre}"] = vq + 1
+                st.rerun()
+            total_q = 0
+            for _, rq in q_edit.iterrows():
+                cle_q = _pe_norm(rq["Enseignant"])
+                qv = rq["Nombre de surveillances"]
+                quota_par_nom[cle_q] = max(0, int(qv)) if pd.notna(qv) else qdef
+                if rq["Enseignant"] in exc_sel:
+                    exclus.add(cle_q)
+                else:
+                    total_q += quota_par_nom[cle_q]
+            k1, k2, k3 = st.columns(3)
+            k1.metric(f"{statut}s retenus", len(noms) - len(exc_sel))
+            k2.metric(f"{statut}s exclus", len(exc_sel))
+            k3.metric("Surveillances disponibles", total_q)
+    return quota_par_nom, exclus
+
+
+def _au_ui_config_promotion(promo_sel, etu_p, unites, slots_par_promo, cfg_dept, amphis, salles, dept_tag):
+    """Sélection des amphis / salles, nombre exact d'étudiants par local, affectation individuelle."""
+    ver = st.session_state.get("au_ver", 0)
+    dtag = re.sub(r"\W+", "", dept_tag or "all")[:16]
+    pk = _pe_norm(promo_sel)
+    mats = _au_matricules(etu_p)
+    eff = len(mats)
+    cfg_p = cfg_dept.get(pk, {})
+    cle_base = f"{dtag}_{pk.replace(' ', '')}_{ver}"
+
+    # Créneaux horaires de la promotion
+    lignes = []
+    for u in unites:
+        if promo_sel in u["promos"]:
+            lignes.append({
+                "Matière": u["matieres"][promo_sel], "Date": u["date"], "Jour": u["jour"],
+                "Créneau horaire": u["heure"],
+                "Matière commune avec": ", ".join(p for p in u["promos"] if p != promo_sel) or "—",
+            })
+    st.markdown(f"**🕒 Créneaux d'examen de {promo_sel}** ({len(lignes)} épreuve(s))")
+    st.dataframe(pd.DataFrame(lignes), hide_index=True, use_container_width=True)
+
+    m1, m2 = st.columns(2)
+    m1.metric("👥 Étudiants à inscription validée", eff)
+    sans_mat = int(len(etu_p) - eff) if etu_p is not None and len(etu_p) else 0
+    if sans_mat > 0:
+        m2.metric("⚠️ Sans matricule (ignorés)", sans_mat)
+    if eff == 0:
+        st.warning("Aucun étudiant à inscription validée pour cette promotion : elle ne peut pas être répartie.")
+        return
+
+    pris = _au_locaux_pris_par_autres(cfg_dept, slots_par_promo, pk)
+    if pris:
+        with st.expander("🚫 Locaux déjà réservés par d'autres promotions sur des créneaux qui se recoupent", expanded=False):
+            for l, ps in sorted(pris.items(), key=lambda kv: _pe_cle_nat(kv[0])):
+                st.warning(f"{l} : {', '.join(ps)}")
+    saved = list((cfg_p or {}).get("lieux", []))
+    opt_amphis = sorted(set(a for a in amphis if a not in pris) | {x for x in saved if x in amphis}, key=_pe_cle_nat)
+    opt_salles = sorted(set(s for s in salles if s not in pris) | {x for x in saved if x in salles}, key=_pe_cle_nat)
+
+    ca, cs = st.columns(2)
+    sel_amphis = ca.multiselect(f"🏛️ Amphis ({len(opt_amphis)} disponible(s))", opt_amphis,
+                                default=[x for x in saved if x in opt_amphis], key=f"au_amphis_{cle_base}")
+    sel_salles = cs.multiselect(f"🏫 Salles ({len(opt_salles)} disponible(s))", opt_salles,
+                                default=[x for x in saved if x in opt_salles], key=f"au_salles_{cle_base}")
+    lieux_sel = sel_amphis + sel_salles
+    if not lieux_sel:
+        st.info("Sélectionnez au moins un amphi ou une salle pour cette promotion.")
+        if cfg_p and st.button("🗑️ Supprimer la configuration enregistrée de cette promotion", key=f"au_del_{cle_base}"):
+            cfg_dept.pop(pk, None)
+            _au_cfg_sauver()
+            st.session_state["au_ver"] = ver + 1
+            _au_flash(f"Configuration de {promo_sel} supprimée.")
+            st.rerun()
+        return
+
+    effs_saved = (cfg_p or {}).get("effectifs") or {}
+    if set(effs_saved) == set(lieux_sel) and sum(int(v) for v in effs_saved.values()) == eff:
+        defaut = [int(effs_saved[l]) for l in lieux_sel]
+    else:
+        eq = _au_repartir_equilibre(eff, lieux_sel)
+        defaut = [eq[l] for l in lieux_sel]
+    st.markdown("**✏️ Nombre exact d'étudiants par local**")
+    st.caption("Répartition équilibrée proposée : modifiez la colonne « Nombre d'étudiants ». "
+               "La somme doit être égale à l'effectif de la promotion.")
+    ed = st.data_editor(
+        pd.DataFrame({"Local": lieux_sel, "Type": [_au_type_local(l) for l in lieux_sel],
+                      "Nombre d'étudiants": defaut}),
+        hide_index=True, use_container_width=True, disabled=["Local", "Type"],
+        column_config={"Nombre d'étudiants": st.column_config.NumberColumn(
+            "Nombre d'étudiants", min_value=0, max_value=int(eff), step=1, required=True)},
+        key=f"au_eff_{cle_base}_{'|'.join(lieux_sel)}_{eff}",
+    )
+    saisis = [int(v) if pd.notna(v) else 0 for v in ed["Nombre d'étudiants"].tolist()]
+    total = sum(saisis)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Étudiants à répartir", eff)
+    c2.metric("Étudiants attribués", total, delta=total - eff, delta_color="off")
+    c3.metric("Locaux sélectionnés", len(lieux_sel))
+    if total != eff:
+        st.error(f"La somme saisie ({total}) ne correspond pas à l'effectif ({eff}) : écart {total - eff:+d}.")
+    conflits = [l for l in lieux_sel if l in pris]
+    if conflits:
+        st.error("Locaux déjà réservés sur un créneau qui se recoupe : " + ", ".join(conflits))
+
+    b1, b2, b3 = st.columns(3)
+    if b1.button("💾 Enregistrer cette promotion", type="primary", use_container_width=True,
+                 key=f"au_save_{cle_base}", disabled=(total != eff or bool(conflits))):
+        cfg_dept[pk] = {
+            "promo": promo_sel, "lieux": list(lieux_sel),
+            "effectifs": {l: int(n) for l, n in zip(lieux_sel, saisis)},
+            "affectation": None, "maj": datetime.now().isoformat(timespec="seconds"),
+        }
+        _au_cfg_sauver()
+        st.session_state["au_ver"] = ver + 1
+        _au_flash(f"{promo_sel} : {len(lieux_sel)} local(aux) et {eff} étudiant(s) enregistré(s).")
+        st.rerun()
+    if b2.button("↩️ Répartition équilibrée", use_container_width=True, key=f"au_eq_{cle_base}"):
+        if pk in cfg_dept:
+            eq = _au_repartir_equilibre(eff, cfg_dept[pk].get("lieux", lieux_sel) or lieux_sel)
+            cfg_dept[pk]["effectifs"] = eq
+            cfg_dept[pk]["affectation"] = None
+            _au_cfg_sauver()
+        st.session_state["au_ver"] = ver + 1
+        st.rerun()
+    if cfg_p and b3.button("🗑️ Supprimer la configuration", use_container_width=True, key=f"au_del2_{cle_base}"):
+        cfg_dept.pop(pk, None)
+        _au_cfg_sauver()
+        st.session_state["au_ver"] = ver + 1
+        _au_flash(f"Configuration de {promo_sel} supprimée.")
+        st.rerun()
+
+    # Affectation individuelle (étudiant par étudiant) — uniquement une fois la promotion enregistrée.
+    plan = _au_plan_promotion(cfg_dept.get(pk), etu_p)
+    if plan["ok"]:
+        with st.expander("🔀 Affectation individuelle des étudiants (optionnel : déplacer un étudiant d'un local à l'autre)",
+                         expanded=False):
+            cols_etu = [c for c in ["Matricule", "Nom", "Prénom", "Groupe", "Sous-groupe"] if c in etu_p.columns]
+            base_etu = etu_p[etu_p["Matricule"].map(_pe_txt).ne("")].drop_duplicates("Matricule").reset_index(drop=True)
+            actuel = {m: l for l, lst in plan["par_local"].items() for m in lst}
+            df_aff = base_etu[cols_etu].copy()
+            df_aff.insert(0, "Local", [actuel.get(m, plan["locaux"][0]) for m in df_aff["Matricule"]])
+            st.caption("Choisissez le nouveau local de chaque étudiant : chaque étudiant reste dans UN SEUL local "
+                       "(aucun doublon possible).")
+            edit = st.data_editor(
+                df_aff, hide_index=True, use_container_width=True, disabled=cols_etu, height=380,
+                column_config={"Local": st.column_config.SelectboxColumn("Local", options=list(plan["locaux"]), required=True)},
+                key=f"au_aff_{cle_base}_{'|'.join(plan['locaux'])}_{plan['individuel']}",
+            )
+            nouvelle = {m: l for m, l in zip(edit["Matricule"].tolist(), edit["Local"].tolist()) if l in plan["locaux"]}
+            comptes = Counter(nouvelle.values())
+            st.dataframe(pd.DataFrame([{"Local": l, "Étudiants": comptes.get(l, 0)} for l in plan["locaux"]]),
+                         hide_index=True, use_container_width=True)
+            d1, d2 = st.columns(2)
+            if d1.button("💾 Enregistrer l'affectation individuelle", key=f"au_aff_save_{cle_base}",
+                         use_container_width=True, disabled=(set(nouvelle) != set(_au_matricules(etu_p)))):
+                cfg_dept[pk]["affectation"] = nouvelle
+                cfg_dept[pk]["effectifs"] = {l: int(comptes.get(l, 0)) for l in plan["locaux"]}
+                _au_cfg_sauver()
+                st.session_state["au_ver"] = ver + 1
+                _au_flash(f"Affectation individuelle de {promo_sel} enregistrée.")
+                st.rerun()
+            if d2.button("↩️ Annuler les déplacements", key=f"au_aff_reset_{cle_base}", use_container_width=True):
+                cfg_dept[pk]["affectation"] = None
+                _au_cfg_sauver()
+                st.session_state["au_ver"] = ver + 1
+                st.rerun()
+
+
+def _au_tableau_communes(unites, plans):
+    lignes = []
+    for u in unites:
+        if not u["commune"]:
+            continue
+        details, total = [], 0
+        for p in u["promos"]:
+            plan = plans.get(_pe_norm(p))
+            nb = sum(1 for l in (plan or {}).get("locaux", []) if (plan or {}).get("par_local", {}).get(l))
+            total += nb
+            details.append(f"{p} : {nb} local(aux)")
+        lignes.append({
+            "Matière commune": next(iter(u["matieres"].values())), "Promotions": " / ".join(u["promos"]),
+            "Date": u["date"], "Créneau horaire": u["heure"],
+            "Locaux par promotion": " + ".join(details), "Total de locaux": total, "Binômes à affecter": total,
+        })
+    return pd.DataFrame(lignes)
+
+
+def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label, promos_ok, idx_dept):
+    """Mode automatique : configuration par promotion puis génération complète en un seul clic."""
+    dept_tag = exam_dept or ""
+    dtag = re.sub(r"\W+", "", dept_tag or "all")[:16]
+    st.markdown("## ⚡ Génération automatique complète des surveillances")
+    st.info(
+        "Choisissez les locaux de chaque promotion et le nombre d'étudiants par local, puis générez TOUT en un seul clic : "
+        "binômes (1 Permanent responsable + 1 Vacataire co-surveillant par local), listes d'étudiants par local, "
+        "EDT par promotion, EDT individuels et planning général. Les matières communes utilisent la somme des locaux "
+        "de leurs promotions, chaque promotion gardant ses propres étudiants et ses propres listes. "
+        "Rien n'est publié automatiquement."
+    )
+    for msg in st.session_state.pop("au_flash", []):
+        st.success(msg)
+
+    # ── Sources ────────────────────────────────────────────────────────────
+    fichier_examens = str(_BASE_DIR / "surveillances_2027.xlsx")
+    fichier_personnel = str(_BASE_DIR / "Permanents-Vacataires-ELT2-2026-2027.xlsx")
+    fichier_edt = str(_BASE_DIR / "dataEDT-ELT-S1-2027.xlsx")
+    if not os.path.exists(fichier_edt):
+        fichier_edt = str(_BASE_DIR / "dataEDT-ELT-S1-2027(1).xlsx")
+    df_personnel = _au_lire_excel(fichier_personnel)
+    df_edt_exam = _au_lire_excel(fichier_edt)
+    df_etu_src = _au_lire_excel(FILE_ETUDIANTS)
+
+    df_prog = _au_epreuves_depuis_programmation(exam_dept, promos_ok)
+    utiliser_prog = not df_prog.empty
+    if utiliser_prog and os.path.exists(fichier_examens):
+        choix_source = st.radio(
+            "Source des épreuves (matières, promotions, dates et heures) :",
+            ["🗓️ Programmation des examens par promotion", "📄 Fichier surveillances_2027.xlsx"],
+            index=0, key="au_source_epreuves")
+        utiliser_prog = choix_source.startswith("🗓️")
+    df_ep = df_prog if utiliser_prog else _au_epreuves_depuis_fichier(fichier_examens, promos_ok)
+    if df_ep.empty:
+        st.error("Aucune épreuve exploitable. Programmez d'abord les examens dans « 🗓️ Programmation Examens » "
+                 "(date + créneau pour chaque matière) ou fournissez le fichier surveillances_2027.xlsx.")
+        return
+    unites = _au_construire_unites(df_ep)
+    if not unites:
+        st.warning("Aucune épreuve exploitable : vérifiez les matières, promotions, dates et heures.")
+        return
+    promos_unites = sorted({p for u in unites for p in u["promos"]}, key=_pe_cle_nat)
+    slots_par_promo = _au_creneaux_par_promo(unites)
+
+    personnel, nb_total_pers = _au_personnel(df_personnel, exam_dept, idx_dept)
+    if not personnel:
+        st.error("Impossible d'identifier les enseignants et leur Qualité dans le fichier du personnel pour ce département.")
+        return
+    permanents = sorted(v["nom"] for v in personnel.values() if v["statut"] == "Permanent")
+    vacataires = sorted(v["nom"] for v in personnel.values() if v["statut"] == "Vacataire")
+    if not permanents or not vacataires:
+        st.error("Le binôme obligatoire nécessite au moins un enseignant Permanent et un enseignant Vacataire "
+                 "correctement identifiés dans le fichier du personnel.")
+        return
+    st.caption(f"👥 {len(personnel)} enseignant(s) du département retenus sur {nb_total_pers} — "
+               f"{len(permanents)} Permanent(s), {len(vacataires)} Vacataire(s) — "
+               f"source des épreuves : {'programmation par promotion' if utiliser_prog else 'fichier surveillances_2027.xlsx'}.")
+
+    etu_std = _etu_standard(df_etu_src)
+    etu_par_promo = {_pe_norm(p): _etu_promo(etu_std, p) for p in promos_unites}
+    tous_depts = st.checkbox("Inclure aussi les locaux des autres départements", value=False, key="au_tous_depts",
+                             help="Par défaut, seuls les locaux du département choisi (fichier DATA) sont proposés.")
+    amphis, salles = _au_lieux_departement(df_edt_exam, exam_dept, exam_dept_label, tous_depts)
+    if not amphis and not salles:
+        st.error("Aucun local autorisé (Amphi 01–12, AS01–AS20) n'a été trouvé dans le fichier DATA.")
+        return
+    cfg_dept = _au_cfg_dept(dept_tag)
+
+    # ── 1. Épreuves et créneaux ───────────────────────────────────────────
+    st.subheader("1. 🕒 Épreuves et créneaux horaires")
+    nb_communes = sum(1 for u in unites if u["commune"])
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("🎓 Promotions", len(promos_unites))
+    k2.metric("📘 Épreuves (unités)", len(unites))
+    k3.metric("🔗 Matières communes", nb_communes)
+    k4.metric("🏛️ Locaux disponibles", len(amphis) + len(salles), delta=f"{len(amphis)} amphi(s) · {len(salles)} salle(s)",
+              delta_color="off")
+    with st.expander("📅 Toutes les épreuves : dates et créneaux par promotion", expanded=False):
+        lignes_ep = []
+        for u in unites:
+            for p in u["promos"]:
+                lignes_ep.append({"Promotion": p, "Matière": u["matieres"][p], "Date": u["date"], "Jour": u["jour"],
+                                  "Créneau horaire": u["heure"],
+                                  "Matière commune avec": ", ".join(x for x in u["promos"] if x != p) or "—"})
+        lignes_ep.sort(key=lambda r: (_pe_cle_nat(r["Promotion"]), _surv_info_date(r["Date"])[0], r["Créneau horaire"]))
+        st.dataframe(pd.DataFrame(lignes_ep), hide_index=True, use_container_width=True)
+
+    # ── 2. Locaux par promotion ───────────────────────────────────────────
+    st.subheader("2. 🏛️ Locaux et effectifs par promotion")
+    st.caption("Pour chaque promotion : choisissez individuellement ses amphis et ses salles, fixez le nombre exact "
+               "d'étudiants par local, puis enregistrez. Un local déjà pris par une autre promotion sur un créneau "
+               "qui se recoupe n'est plus proposé.")
+    plans = {}
+    for p in promos_unites:
+        plans[_pe_norm(p)] = _au_plan_promotion(cfg_dept.get(_pe_norm(p)), etu_par_promo.get(_pe_norm(p)))
+
+    def _lib_promo(p):
+        plan = plans.get(_pe_norm(p), {})
+        etat = (f"✅ {len(plan.get('locaux', []))} local(aux)" if plan.get("ok") else "⏳ à configurer")
+        return f"{p} — {plan.get('effectif', 0)} étudiant(s) — {etat}"
+
+    with st.expander("📋 Vue d'ensemble de toutes les promotions", expanded=False):
+        st.dataframe(pd.DataFrame([{
+            "Promotion": p, "Étudiants": plans[_pe_norm(p)]["effectif"],
+            "Locaux": ", ".join(plans[_pe_norm(p)]["locaux"]) or "—",
+            "Étudiants par local": " | ".join(f"{l}: {len(plans[_pe_norm(p)]['par_local'].get(l, []))}"
+                                              for l in plans[_pe_norm(p)]["locaux"]) or "—",
+            "Affectation": "individuelle" if plans[_pe_norm(p)]["individuel"] else "par effectifs",
+            "État": "✅ Prête" if plans[_pe_norm(p)]["ok"] else "⏳ " + (plans[_pe_norm(p)]["erreur"] or "À configurer"),
+        } for p in promos_unites]), hide_index=True, use_container_width=True)
+    promo_sel = st.selectbox("🎓 Promotion à configurer", promos_unites, format_func=_lib_promo,
+                             key=_surv_cle(f"au_promo_sel_{dtag}", promos_unites))
+    _au_ui_config_promotion(promo_sel, etu_par_promo.get(_pe_norm(promo_sel)), unites, slots_par_promo,
+                            cfg_dept, amphis, salles, dept_tag)
+    # Les plans sont recalculés après d'éventuelles modifications de la promotion affichée.
+    plans = {_pe_norm(p): _au_plan_promotion(cfg_dept.get(_pe_norm(p)), etu_par_promo.get(_pe_norm(p)))
+             for p in promos_unites}
+
+    # ── 3. Matières communes ──────────────────────────────────────────────
+    st.subheader("3. 🔗 Matières communes (somme des locaux des promotions)")
+    df_communes = _au_tableau_communes(unites, plans)
+    if df_communes.empty:
+        st.caption("Aucune matière commune entre plusieurs promotions n'a été détectée dans les épreuves programmées.")
+    else:
+        st.caption("Regroupement automatique : une matière passée au même créneau par plusieurs promotions est une matière "
+                   "commune. Ses locaux = somme des locaux affectés à chaque promotion ; les étudiants de chaque promotion "
+                   "restent dans leurs propres locaux et leurs listes restent distinctes.")
+        st.dataframe(df_communes, hide_index=True, use_container_width=True)
+
+    # ── 4. Quotas et exclusions ───────────────────────────────────────────
+    st.subheader("4. 👥 Quotas et exclusions du personnel")
+    quota_par_nom, exclus = _au_ui_quotas(permanents, vacataires)
+
+    # ── Génération en un clic ─────────────────────────────────────────────
+    st.divider()
+    st.markdown("### 🚀 Génération en un seul clic")
+    prets = [p for p in promos_unites if plans[_pe_norm(p)]["ok"]]
+    promos_gen = st.multiselect(
+        "🎓 Promotions à générer (toutes les matières et toutes les matières communes de ces promotions)",
+        promos_unites, default=prets,
+        key=_surv_cle(f"au_promos_gen_{dtag}_{st.session_state.get('au_ver', 0)}", promos_unites + prets),
+        help="Les affectations des autres promotions et des autres départements sont conservées et prises en compte.")
+    cles_gen = {_pe_norm(p) for p in promos_gen}
+    unites_cible = [u for u in unites if any(_pe_norm(p) in cles_gen for p in u["promos"])]
+    historique = _hist_surv_charger()
+    conserves = _au_portee_conserves(historique, dept_tag, unites_cible, cles_gen)
+    nb_remplace = len(historique) - len(conserves)
+    nb_rows_prevues = sum(
+        1 for u in unites_cible for p in u["promos"] if plans[_pe_norm(p)]["ok"]
+        for l in plans[_pe_norm(p)]["locaux"] if plans[_pe_norm(p)]["par_local"].get(l))
+    g1, g2, g3 = st.columns(3)
+    g1.metric("Épreuves à générer", len(unites_cible))
+    g2.metric("Binômes à affecter", nb_rows_prevues)
+    g3.metric("Affectations remplacées", nb_remplace,
+              delta=f"{len(conserves)} conservée(s)", delta_color="off")
+    issues = _au_precontrole(unites_cible, plans, cfg_dept, slots_par_promo, conserves, personnel,
+                             quota_par_nom, exclus) if promos_gen else []
+    bloquants = [i for i in issues if i["Niveau"].startswith("❌")]
+    if issues:
+        with st.expander(f"🔎 Contrôle avant génération : {len(bloquants)} point(s) bloquant(s), "
+                         f"{len(issues) - len(bloquants)} avertissement(s)", expanded=bool(bloquants)):
+            st.dataframe(pd.DataFrame(issues), hide_index=True, use_container_width=True)
+    elif promos_gen:
+        st.success("Contrôle préalable : configuration cohérente (locaux, effectifs et quotas).")
+    st.caption("Les enseignants, les locaux, les quotas, les exclusions et les anciennes affectations sont pris en compte. "
+               "Les chargés de matière sont identifiés à partir des lignes COURS du fichier DATA. "
+               "Le planning n'est PAS publié : la publication reste manuelle (« Surveillances Examens »).")
+    if st.button("🚀 GÉNÉRER TOUT EN UN CLIC (binômes, listes d'étudiants, EDT et planning général)",
+                 type="primary", use_container_width=True, key="au_generer_tout", disabled=not promos_gen):
+        with st.spinner("Génération en cours : répartition des binômes pour toutes les promotions…"):
+            responsables, resp_par_matiere = _au_responsables(df_edt_exam, exam_dept, exam_dept_label)
+            planning, erreurs, _cpt = _au_moteur_generation(
+                unites_cible, unites, plans, personnel, quota_par_nom, exclus,
+                responsables, resp_par_matiere, conserves, dept_tag)
+            _hist_surv_sauver(conserves + planning)
+            # Une nouvelle génération n'est jamais visible automatiquement : la publication reste manuelle.
+            _hist_surv_publication_sauver(False)
+        st.session_state["au_erreurs"] = pd.DataFrame(erreurs)
+        st.session_state.pop("au_archive", None)
+        _au_flash(f"Génération terminée : {len(planning)} binôme(s) affecté(s) pour {len(promos_gen)} promotion(s) ; "
+                  f"{len(erreurs)} point(s) non résolu(s). Le planning n'est pas publié.")
+        st.rerun()
+
+    # ── Résultats ─────────────────────────────────────────────────────────
+    hist_tout = _hist_surv_charger()
+    hist_dept = [r for r in hist_tout if r.get("Département", "") == dept_tag]
+    df_planning = pd.DataFrame([
+        r for r in hist_dept
+        if promos_ok is None or any(_pe_norm(p) in promos_ok
+                                    for p in re.split(r"\s*/\s*", _pe_txt(r.get("Promotion", ""))) if _pe_txt(p))
+    ])
+    df_erreurs = st.session_state.get("au_erreurs")
+    if df_planning.empty and not isinstance(df_erreurs, pd.DataFrame):
+        st.info("Aucun planning de surveillance enregistré pour ce département. Configurez les promotions puis lancez la génération.")
+        return
+    st.markdown("### 📊 Résultats de la génération")
+    df_planning = _au_preparer_planning(df_planning) if not df_planning.empty else df_planning
+    compteurs = {}
+    if not df_planning.empty:
+        for col in ("Permanent responsable du lieu", "Vacataire co-surveillant"):
+            for n in df_planning[col].tolist():
+                k = _pe_norm(n)
+                if k:
+                    compteurs[k] = compteurs.get(k, 0) + 1
+    r1, r2, r3 = st.columns(3)
+    r1.metric("Lieux / binômes affectés", len(df_planning))
+    r2.metric("Épreuves non résolues", len(df_erreurs) if isinstance(df_erreurs, pd.DataFrame) else 0)
+    r3.metric("Enseignants mobilisés", len({n for col in ("Permanent responsable du lieu", "Vacataire co-surveillant")
+                                            if col in df_planning.columns for n in df_planning[col].tolist() if n}))
+    if df_planning.empty:
+        st.warning("Aucun binôme n'a pu être affecté. Consultez les problèmes ci-dessous.")
+    else:
+        with st.expander("📋 Détails complets des affectations (tableau)", expanded=False):
+            st.dataframe(df_planning.drop(columns=["Matricules"], errors="ignore"),
+                         use_container_width=True, hide_index=True)
+        st.success("Contrôle de cohérence appliqué pendant chaque affectation : un enseignant et un local ne sont "
+                   "réservés qu'une seule fois sur des créneaux qui se recouvrent.")
+        df_stats = _au_stats_enseignants(personnel, compteurs, quota_par_nom, exclus)
+        st.markdown("#### Compteur de surveillances par enseignant")
+        st.dataframe(df_stats, use_container_width=True, hide_index=True)
+        st.download_button(
+            "📥 Télécharger le planning complet (Excel)",
+            _au_excel_planning_general(df_planning, df_stats, df_erreurs),
+            "Planning_Examens_Surveillances_Sans_Chevauchement.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True, key="au_dl_planning_general")
+
+        # Mêmes sections que le mode manuel : EDT par promotion, EDT individuel, listes par lieu.
+        _surv_afficher_grilles(df_planning, exam_dept_label)
+        _surv_afficher_listes_etudiants(df_planning, df_etu_src, exam_dept_label)
+
+        # ── 8. Excel des étudiants par promotion et par local ───────────────
+        st.subheader("8. 📚 Excel des étudiants par promotion et par local")
+        st.caption("Une feuille « liste générale » par promotion (avec le local de chaque étudiant), puis une feuille par "
+                   "local avec les colonnes de présence de chaque examen. Les listes ne mélangent jamais les promotions.")
+        listes = _au_feuilles_listes(df_planning, df_etu_src, exam_dept_label)
+        if listes:
+            toutes = [f for _p, fs in sorted(listes.items(), key=lambda kv: _pe_cle_nat(kv[0])) for f in fs]
+            e1, e2 = st.columns(2)
+            e1.download_button("📦 Excel — toutes les promotions et tous les locaux", _etu_excel_bytes(toutes),
+                               f"Listes_Etudiants_Toutes_Promotions_{datetime.now().strftime('%d_%m_%Y')}.xlsx",
+                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               use_container_width=True, key="au_dl_listes_toutes")
+            e2.download_button("📊 Excel — synthèse de la répartition par local", _au_excel_synthese(df_planning),
+                               f"Synthese_Repartition_Locaux_{datetime.now().strftime('%d_%m_%Y')}.xlsx",
+                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               use_container_width=True, key="au_dl_synthese")
+            promo_dl = st.selectbox("🎓 Télécharger les listes d'une promotion", sorted(listes, key=_pe_cle_nat),
+                                    key=_surv_cle("au_dl_promo_sel", sorted(listes)))
+            feuilles_p = listes.get(promo_dl, [])
+            st.download_button(f"📥 Excel — {promo_dl} ({len(feuilles_p) - 1} local(aux))", _etu_excel_bytes(feuilles_p),
+                               f"Listes_{_surv_nom_fichier(promo_dl)}_par_local.xlsx",
+                               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               use_container_width=True, key=f"au_dl_liste_{_surv_nom_fichier(promo_dl)}")
+        else:
+            st.info("Les listes nominatives apparaîtront après la génération.")
+
+        # ── 9. Archive complète ─────────────────────────────────────────────
+        st.subheader("9. 🗜️ Archive complète (tous les plannings et toutes les listes)")
+        st.caption("Planning général, EDT de chaque promotion et de chaque enseignant (Excel, PDF, HTML) et listes "
+                   "d'étudiants par promotion et par local, réunis dans une seule archive ZIP.")
+        if st.button("🗜️ Préparer l'archive complète", key="au_prep_archive", use_container_width=True):
+            barre = st.progress(0.0, text="Préparation de l'archive…")
+            try:
+                st.session_state["au_archive"] = _au_archive_complete(
+                    df_planning, df_etu_src, exam_dept_label, personnel, compteurs, quota_par_nom, exclus,
+                    df_erreurs if isinstance(df_erreurs, pd.DataFrame) else None,
+                    progression=lambda x, t: barre.progress(x, text=t))
+                barre.progress(1.0, text="Archive prête.")
+            except Exception as exc:
+                st.error(f"La préparation de l'archive a échoué : {exc}")
+        if st.session_state.get("au_archive"):
+            st.download_button("📥 Télécharger l'archive complète (ZIP)", st.session_state["au_archive"],
+                               f"Surveillances_Examens_Complet_{datetime.now().strftime('%d_%m_%Y')}.zip",
+                               "application/zip", use_container_width=True, key="au_dl_archive")
+        st.caption("ℹ️ La publication aux enseignants et aux étudiants se fait manuellement depuis « Surveillances Examens ».")
+
+    if isinstance(df_erreurs, pd.DataFrame) and not df_erreurs.empty:
+        st.error("Certaines affectations sont impossibles sans violer les règles "
+                 "(capacité, quota, exclusion ou disponibilité).")
+        st.dataframe(df_erreurs, use_container_width=True, hide_index=True)
 
 
 # =============================================================================
@@ -37348,6 +38887,21 @@ if df is not None:
             st.warning("Aucun département n'est renseigné : tous les enseignants du fichier du personnel sont utilisés.")
         dept_tag = exam_dept or ""
         _promos_ok_g = _pe_ui_promotions_departement(df, exam_dept, exam_dept_label)
+
+        # ------------------------------------------------------------------
+        # MODE DE GÉNÉRATION : manuel (existant, inchangé) ou automatique complet (un seul clic)
+        # ------------------------------------------------------------------
+        _mode_generation_surv = st.radio(
+            "🧭 Mode de génération des surveillances",
+            ["🖐️ Mode manuel (par promotion)", "⚡ Mode automatique complet (un seul clic)"],
+            index=1, horizontal=True, key="exam_mode_generation",
+            help="Le mode manuel reste disponible à l'identique. Le mode automatique configure les locaux et les "
+                 "effectifs de chaque promotion, puis génère toutes les surveillances en un seul clic. "
+                 "Les deux modes partagent le même historique et la même publication manuelle."
+        )
+        if _mode_generation_surv.startswith("⚡"):
+            run_generation_automatique_surveillances(df, exam_dept, exam_dept_label, _promos_ok_g, _idx_dept_g)
+            st.stop()
 
         # ------------------------------------------------------------------
         # OUTILS LOCAUX DU GÉNÉRATEUR
