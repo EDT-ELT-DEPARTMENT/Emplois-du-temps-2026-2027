@@ -34168,6 +34168,10 @@ def _au_conflits_changement_lieu(historique, lignes_deplacees, cible):
     # deux lignes déplacées qui se recouperaient dans le même local cible
     for i, l1 in enumerate(lignes_deplacees):
         for l2 in lignes_deplacees[i + 1:]:
+            if (_pe_norm(l1.get("Lieu", "")) == _pe_norm(l2.get("Lieu", ""))
+                    and _au_creneaux_se_chevauchent((_pe_norm(l1.get("Date", "")), "", _au_plage(l1.get("Heure", ""))),
+                                                    (_pe_norm(l2.get("Date", "")), "", _au_plage(l2.get("Heure", ""))))):
+                continue          # promotions jumelées dans le même local : elles se déplacent ensemble
             if _au_creneaux_se_chevauchent((_pe_norm(l1.get("Date", "")), "", _au_plage(l1.get("Heure", ""))),
                                            (_pe_norm(l2.get("Date", "")), "", _au_plage(l2.get("Heure", "")))):
                 conflits.append({"Examen déplacé": f"{l1.get('Promotion', '')} — {l1.get('Matière', '')}",
@@ -35930,7 +35934,7 @@ def _au_ui_jumelage(dept_tag, promos_ok, lieux_possibles, personnel, quota_par_n
         st.info("Aucune affectation disponible pour le jumelage.")
         return
     onglets = st.tabs(["➕ Réunir des promotions", "✂️ Séparer des promotions jumelées",
-                       "🎓 Promotions 100 % communes"])
+                       "🎓 Promotions 100 % communes", "🔁 Changer le lieu commun"])
 
     with onglets[0]:
         creneaux = sorted({(_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", ""))) for r in lignes},
@@ -35984,6 +35988,7 @@ def _au_ui_jumelage(dept_tag, promos_ok, lieux_possibles, personnel, quota_par_n
                     st.rerun()
 
     _au_ui_jumelage_total(onglets[2], historique, dept_tag, promos_ok)
+    _au_ui_changer_lieu_commun(onglets[3], historique, dept_tag, promos_ok, lieux_possibles)
     with onglets[1]:
         jumelees = [r for r in lignes if _pe_txt(r.get("Lieu commun avec", ""))]
         if not jumelees:
@@ -36097,6 +36102,71 @@ def _au_ui_jumelage_total(onglet, historique, dept_tag, promos_ok):
                 st.session_state.pop(k, None)
             _au_flash(f"Jumelage total effectué : {' + '.join(choisies)} dans les locaux de {ref} ({n} ligne(s) de local "
                       "créée(s)). Listes et PV restent séparés par promotion.")
+            st.rerun()
+
+
+
+def _au_ui_changer_lieu_commun(onglet, historique, dept_tag, promos_ok, lieux_possibles):
+    """Onglet : changer le lieu commun d'un groupe de promotions jumelées (toutes ensemble, sans chevauchement)."""
+    with onglet:
+        jumelees = [r for r in historique if r.get("Département", "") == dept_tag and len(_au_promos_ligne(r)) == 1
+                    and _pe_txt(r.get("Lieu commun avec", ""))
+                    and (promos_ok is None or _pe_norm(_au_promos_ligne(r)[0]) in promos_ok)]
+        if not jumelees:
+            st.info("Aucun lieu commun à modifier : jumelez d'abord des promotions.")
+            return
+        st.caption("Changez le lieu commun d'un groupe de promotions jumelées : toutes les promotions réunies, leurs étudiants "
+                   "et leur équipe de surveillance passent ensemble dans le nouveau local, sans aucun chevauchement. "
+                   "Les listes et les PV restent séparés par promotion.")
+        anciens = sorted({_pe_txt(r.get("Lieu", "")) for r in jumelees}, key=_pe_cle_nat)
+        ancien = st.selectbox("📍 Lieu commun actuel", anciens, key="au_lc_ancien")
+        du_lieu = [r for r in jumelees if _pe_norm(r.get("Lieu", "")) == _pe_norm(ancien)]
+        creneaux = sorted({(_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", ""))) for r in du_lieu},
+                          key=lambda x: (_surv_info_date(x[0])[0], x[1]))
+
+        def _lib(i):
+            d, h = creneaux[i]
+            promos = sorted({_au_promos_ligne(r)[0] for r in du_lieu if (_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", ""))) == (d, h)},
+                            key=_pe_cle_nat)
+            mats = sorted({_pe_txt(r.get("Matière", "")) for r in du_lieu if (_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", ""))) == (d, h)})
+            return f"{d} {h} — {' + '.join(promos)} — {' / '.join(mats)}"
+
+        portee = st.radio("Examens concernés", ["Tous les examens de ce lieu commun", "Certains examens seulement"],
+                          horizontal=True, key=_surv_cle("au_lc_portee", [ancien]))
+        if portee.startswith("Tous"):
+            idx = list(range(len(creneaux)))
+        else:
+            idx = st.multiselect("Examens à déplacer", list(range(len(creneaux))), format_func=_lib,
+                                 key=_surv_cle("au_lc_exams", [ancien, len(creneaux)]))
+        cibles = [l for l in lieux_possibles if _pe_norm(l) != _pe_norm(ancien)]
+        nouveau = st.selectbox("➡️ Nouveau lieu commun", cibles, key=_surv_cle("au_lc_nouveau", [ancien] + cibles)) \
+            if cibles else None
+        slots = {creneaux[i] for i in idx}
+        a_deplacer = [r for r in historique if r.get("Département", "") == dept_tag
+                      and _pe_norm(r.get("Lieu", "")) == _pe_norm(ancien)
+                      and (_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", ""))) in slots]
+        if not nouveau or not a_deplacer:
+            st.caption("Choisissez un nouveau lieu et au moins un examen.")
+            return
+        conflits = _au_conflits_changement_lieu(historique, a_deplacer, nouveau)
+        if conflits:
+            st.error(f"❌ Changement impossible vers {nouveau} : {len(conflits)} chevauchement(s).")
+            st.dataframe(pd.DataFrame(conflits), hide_index=True, use_container_width=True)
+            return
+        total_max = max(sum(_au_nb_etudiants_ligne(r) for r in a_deplacer
+                            if (_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", ""))) == s_) for s_ in slots)
+        cap = int(st.session_state.get("au_cap_amphi", 120)) if _au_local_est_amphi(nouveau) \
+            else int(st.session_state.get("au_cap_salle", 30))
+        st.success(f"✅ {nouveau} est libre sur les {len(slots)} créneau(x) concerné(s) : aucun chevauchement.")
+        if total_max > cap:
+            st.warning(f"⚠️ Jusqu'à {total_max} étudiants dans {nouveau} (capacité indicative {cap}).")
+        if st.button(f"🔁 Déplacer le lieu commun : {ancien} → {nouveau}", key="au_lc_go", type="primary"):
+            n = _au_appliquer_changement_lieu(historique, {_au_cle_ligne(r) for r in a_deplacer}, ancien, nouveau)
+            _au_rafraichir_jumelages(historique)
+            _hist_surv_sauver(historique)
+            for k in ("au_archive", "au_pv_pdf", "au_pv_zip"):
+                st.session_state.pop(k, None)
+            _au_flash(f"Lieu commun changé : {ancien} → {nouveau} ({n} ligne(s), toutes les promotions jumelées ensemble).")
             st.rerun()
 
 
