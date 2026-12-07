@@ -31204,7 +31204,7 @@ def _surv_grille(df_ref, df_vue, mode, cible, titre, sous_titre):
                     ) or "Non renseigné"
                     lignes += [
                         ("Chargé de matière", charge_matiere),
-                        ("Lieu", _pe_txt(r.get("Lieu"))),
+                        ("Lieu", _pe_txt(r.get("Lieu")) + (" (lieu commun avec " + _pe_txt(r.get("Lieu commun avec")) + ")" if _pe_txt(r.get("Lieu commun avec")) else "")),
                         ("Responsable", _pe_txt(r.get("Permanent responsable du lieu"))),
                         ("Co-surveillant", _pe_txt(r.get("Vacataire co-surveillant"))),
                     ]
@@ -31230,7 +31230,7 @@ def _surv_grille(df_ref, df_vue, mode, cible, titre, sous_titre):
             cells.setdefault(cle, []).append({
                 "titre": _pe_txt(r.get("Matière")),
                 "lignes": [("Chargé de matière", charge_matiere),
-                           ("Promotion", _pe_txt(r.get("Promotion"))), ("Lieu", _pe_txt(r.get("Lieu"))),
+                           ("Promotion", _pe_txt(r.get("Promotion"))), ("Lieu", _pe_txt(r.get("Lieu")) + (" (lieu commun avec " + _pe_txt(r.get("Lieu commun avec")) + ")" if _pe_txt(r.get("Lieu commun avec")) else "")),
                            ("Rôle", role), ("Binôme", autre)],
             })
         for cle in cells:
@@ -33615,11 +33615,16 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
     occupation_prof, occupation_lieu, occupation_charge = defaultdict(list), defaultdict(list), defaultdict(list)
 
     # Anciennes affectations : elles occupent déjà enseignants et locaux et consomment les quotas.
+    deja_compte = set()
     for r in conserves:
         jour_r = _pe_norm(r.get("Date", ""))
         plage_r = _au_plage(r.get("Heure", ""))
         for nom_n in _au_noms_surveillants(r):
             cle_n = _pe_norm(nom_n)
+            cle_vue = (cle_n, jour_r, _pe_norm(r.get("Heure", "")), _pe_norm(r.get("Lieu", "")))
+            if cle_vue in deja_compte:
+                continue          # même équipe dans un local jumelé : une seule surveillance
+            deja_compte.add(cle_vue)
             if cle_n in personnel:
                 compteur[cle_n] = compteur.get(cle_n, 0) + 1
                 occupation_prof[cle_n].append({"jour": jour_r, "plage": plage_r,
@@ -34111,6 +34116,9 @@ def _au_conflits_enseignant(nom, ligne, historique, tous_unites=None, responsabl
             continue
         if cle_nom not in {_pe_norm(n) for n in _au_noms_surveillants(r)}:
             continue
+        if (_pe_norm(r.get("Lieu", "")) == _pe_norm(ligne.get("Lieu", ""))
+                and _au_creneaux_se_chevauchent((jk, "", plage), (_pe_norm(r.get("Date", "")), "", _au_plage(r.get("Heure", ""))))):
+            continue       # local jumelé : la même équipe surveille les promotions réunies
         if _au_creneaux_se_chevauchent((jk, "", plage), (_pe_norm(r.get("Date", "")), "", _au_plage(r.get("Heure", "")))):
             raisons.append(f"déjà surveillant le {r.get('Date', '')} ({r.get('Heure', '')}) à {r.get('Lieu', '')} "
                            f"pour « {r.get('Matière', '')} »")
@@ -34193,6 +34201,110 @@ def _au_maj_config_promotion(dept_tag, promo, ancien, nouveau):
         c["affectation"] = {m: (nouveau if l == ancien else l) for m, l in c["affectation"].items()}
     _au_cfg_sauver()
     return True
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 🤝 JUMELAGE : plusieurs promotions dans un même local (listes et PV restent séparés par promotion)
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_lignes_jumelles(historique, ligne):
+    """Autres lignes (autres promotions) qui occupent le même local au même moment que `ligne`."""
+    cle = _au_cle_ligne(ligne)
+    a = (_pe_norm(ligne.get("Date", "")), "", _au_plage(ligne.get("Heure", "")))
+    res = []
+    for r in historique:
+        if _au_cle_ligne(r) == cle or _pe_norm(r.get("Lieu", "")) != _pe_norm(ligne.get("Lieu", "")):
+            continue
+        if _pe_norm(r.get("Promotion", "")) == _pe_norm(ligne.get("Promotion", "")):
+            continue
+        if _au_creneaux_se_chevauchent(a, (_pe_norm(r.get("Date", "")), "", _au_plage(r.get("Heure", "")))):
+            res.append(r)
+    return res
+
+
+def _au_nb_etudiants_ligne(ligne):
+    return len([m for m in _pe_txt(ligne.get("Matricules", "")).split(";") if m])
+
+
+def _au_rafraichir_jumelages(historique):
+    """Met à jour « Lieu commun avec » et l'effectif total du local pour toutes les lignes mono-promotion.
+    Les étudiants et les listes restent par promotion : seul le lieu est mentionné comme commun."""
+    for r in historique:
+        if len(_au_promos_ligne(r)) != 1 or not _au_nb_etudiants_ligne(r):
+            continue
+        freres = [x for x in _au_lignes_jumelles(historique, r) if len(_au_promos_ligne(x)) == 1]
+        autres = sorted({_au_promos_ligne(x)[0] for x in freres}, key=_pe_cle_nat)
+        r["Lieu commun avec"] = ", ".join(autres)
+        total = _au_nb_etudiants_ligne(r) + sum(_au_nb_etudiants_ligne(x) for x in
+                                                  {_au_cle_ligne(x): x for x in freres}.values())
+        r["Effectif du lieu"] = total
+    return historique
+
+
+def _au_conflits_jumelage(historique, groupe, cible):
+    """Conflits pour réunir les lignes `groupe` (une par promotion, même créneau) dans le local `cible`."""
+    cles = {_au_cle_ligne(r) for r in groupe}
+    conflits = []
+    for ligne in groupe:
+        a = (_pe_norm(ligne.get("Date", "")), "", _au_plage(ligne.get("Heure", "")))
+        for r in historique:
+            if _pe_norm(r.get("Lieu", "")) != _pe_norm(cible) or _au_cle_ligne(r) in cles:
+                continue
+            if _au_creneaux_se_chevauchent(a, (_pe_norm(r.get("Date", "")), "", _au_plage(r.get("Heure", "")))):
+                conflits.append({"Promotion réunie": ligne.get("Promotion", ""), "Date": ligne.get("Date", ""),
+                                 "Heure": ligne.get("Heure", ""),
+                                 "Local déjà pris par": f"{r.get('Promotion', '')} — {r.get('Matière', '')} "
+                                                        f"({r.get('Date', '')} {r.get('Heure', '')})"})
+    for i, l1 in enumerate(groupe):
+        for l2 in groupe[i + 1:]:
+            if not _au_creneaux_se_chevauchent((_pe_norm(l1.get("Date", "")), "", _au_plage(l1.get("Heure", ""))),
+                                               (_pe_norm(l2.get("Date", "")), "", _au_plage(l2.get("Heure", "")))):
+                conflits.append({"Promotion réunie": l2.get("Promotion", ""), "Date": l2.get("Date", ""),
+                                 "Heure": l2.get("Heure", ""),
+                                 "Local déjà pris par": "créneau différent de celui de " + _pe_txt(l1.get("Promotion", ""))})
+    return conflits
+
+
+def _au_appliquer_jumelage(historique, groupe, cible, ligne_equipe):
+    """Réunit les lignes dans `cible` ; l'équipe de `ligne_equipe` surveille le local pour toutes les promotions."""
+    equipe = _au_equipe_ligne(ligne_equipe)
+    cles = {_au_cle_ligne(r) for r in groupe}
+    n = 0
+    for r in historique:
+        if _au_cle_ligne(r) in cles:
+            r["Lieu"] = cible
+            r["Type de lieu"] = _au_type_local(cible)
+            _au_appliquer_equipe(r, [dict(m) for m in equipe])
+            n += 1
+    _au_rafraichir_jumelages(historique)
+    return n
+
+
+def _au_equipe_automatique(ligne, historique, personnel, quota_par_nom, exclus, unites, responsables):
+    """Nouvelle équipe (1 Permanent responsable + 1 Vacataire) sans conflit, la moins chargée d'abord."""
+    charge = defaultdict(int)
+    vus = set()
+    for r in historique:
+        for n in _au_noms_surveillants(r):
+            k = (_pe_norm(n), _pe_norm(r.get("Date", "")), _pe_norm(r.get("Heure", "")), _pe_norm(r.get("Lieu", "")))
+            if k not in vus:
+                vus.add(k)
+                charge[_pe_norm(n)] += 1
+    choisis = []
+    for statut, fonction in (("Permanent", "Responsable du lieu"), ("Vacataire", "Co-surveillant")):
+        cands = []
+        for cle, p in personnel.items():
+            if p["statut"] != statut or cle in exclus or charge[cle] >= quota_par_nom.get(cle, 0):
+                continue
+            if cle in {_pe_norm(m["nom"]) for m in choisis}:
+                continue
+            if _au_conflits_enseignant(p["nom"], ligne, historique, unites, responsables):
+                continue
+            cands.append((charge[cle], p["nom"], cle))
+        if not cands:
+            return None
+        cands.sort()
+        choisis.append({"nom": cands[0][1], "statut": statut, "fonction": fonction})
+    return choisis
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -34336,7 +34448,9 @@ def _au_feuilles_listes(df_planning, df_etu_src, dept_label=""):
             if not mats:
                 continue
             lieu = _pe_txt(lg.get("Lieu", ""))
-            g = groupes.setdefault((lieu, tuple(sorted(mats))), {"mats": mats, "examens": [], "equipes": []})
+            g = groupes.setdefault((lieu, tuple(sorted(mats))), {"mats": mats, "examens": [], "equipes": [], "communs": []})
+            if _pe_txt(lg.get("Lieu commun avec", "")) and _pe_txt(lg.get("Lieu commun avec", "")) not in g["communs"]:
+                g["communs"].append(_pe_txt(lg.get("Lieu commun avec", "")))
             en_tete = _au_entete_presence(lg)
             cle_ex = (_surv_info_date(lg.get("Date", ""))[0], (_au_plage(lg.get("Heure", "")) or (9999, 9999))[0],
                       _pe_txt(lg.get("Matière", "")))
@@ -34377,6 +34491,8 @@ def _au_feuilles_listes(df_planning, df_etu_src, dept_label=""):
             infos = [f"Liste des étudiants — {promo}",
                      f"Département : {dept_label}" if dept_label else "Département : —",
                      f"Local : {lieu}   |   Effectif attribué : {len(d)}   |   Type : {_au_type_local(lieu)}"]
+            if g["communs"]:
+                infos.append(f"Lieu commun avec : {', '.join(g['communs'])} (listes séparées par promotion)")
             infos.extend(dict.fromkeys(g["equipes"]))
             feuilles.append((f"{lieu}_{promo}", infos, d))
         resultat[promo] = feuilles
@@ -34669,7 +34785,9 @@ def _au_pv_pdf_bytes(lignes, df_etu_src=None, dept_label="", universite="Univers
             info = [
                 _champ("Matière", ligne.get("Matière", "")) + _champ("Promotion", promo),
                 _champ("Date", f"{jour} {ligne.get('Date', '')}".strip()) + _champ("Horaire", heure),
-                _champ("Lieu", f"{ligne.get('Lieu', '')} ({_pe_txt(ligne.get('Type de lieu', '')) or 'local'})")
+                _champ("Lieu", f"{ligne.get('Lieu', '')} ({_pe_txt(ligne.get('Type de lieu', '')) or 'local'})"
+                       + (f"<br/><b>Lieu commun avec : {_pe_txt(ligne.get('Lieu commun avec', ''))}</b>"
+                          if _pe_txt(ligne.get("Lieu commun avec", "")) else ""))
                 + _champ("Effectif attendu", len(etus) or ligne.get("Effectif du lieu", "")),
                 _champ("Chargé de matière", ligne.get("Chargé de matière", "")
                        or ligne.get("Responsable du cours (prioritaire)", ""))
@@ -35266,10 +35384,13 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
         df_planning = _au_ui_selection_lieux(df_planning, dtag)
     compteurs = {}
     if not df_complet.empty:
+        vus_cpt = set()
         for _, lg in df_complet.iterrows():
             for n in _au_noms_surveillants(lg):
                 k = _pe_norm(n)
-                if k:
+                cle_v = (k, _pe_norm(lg.get("Date", "")), _pe_norm(lg.get("Heure", "")), _pe_norm(lg.get("Lieu", "")))
+                if k and cle_v not in vus_cpt:       # une équipe commune à un local jumelé compte une fois
+                    vus_cpt.add(cle_v)
                     compteurs[k] = compteurs.get(k, 0) + 1
     r1, r2, r3 = st.columns(3)
     r1.metric("Lieux / binômes affectés", len(df_planning))
@@ -35298,6 +35419,8 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
         responsables_ed, _rpm = _au_responsables(df_edt_exam, exam_dept, exam_dept_label)
         _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
         _au_ui_changer_lieu_promotion(dept_tag, promos_ok, list(amphis) + list(salles))
+        _au_ui_jumelage(dept_tag, promos_ok, list(amphis) + list(salles), personnel, quota_par_nom, exclus, unites,
+                        responsables_ed)
         # Mêmes sections que le mode manuel : EDT par promotion, EDT individuel, listes par lieu.
         _surv_afficher_grilles(df_planning, exam_dept_label)
         _surv_afficher_listes_etudiants(df_planning, df_etu_src, exam_dept_label)
@@ -35440,9 +35563,10 @@ def _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus
     def _enregistrer(nouvelle_equipe, message):
         cle = _au_cle_ligne(ligne)
         modifie = False
+        cles_cibles = {cle} | {_au_cle_ligne(x) for x in _au_lignes_jumelles(historique, ligne)}
         for r in historique:
-            if _au_cle_ligne(r) == cle:
-                _au_appliquer_equipe(r, nouvelle_equipe)
+            if _au_cle_ligne(r) in cles_cibles:
+                _au_appliquer_equipe(r, [dict(m) for m in nouvelle_equipe])
                 modifie = True
         if modifie:
             _hist_surv_sauver(historique)       # n'altère ni les autres lignes, ni l'état de publication
@@ -35687,6 +35811,10 @@ def _au_ui_changer_lieu_promotion(dept_tag, promos_ok, lieux_possibles):
     if not nouveau or not a_deplacer:
         st.caption("Choisissez un nouveau local et au moins un examen.")
         return
+    if any(_au_lignes_jumelles(historique, r) for r in a_deplacer):
+        st.warning("Ce local est jumelé avec une autre promotion sur au moins un de ces examens : utilisez "
+                   "« 🤝 Jumeler des promotions » (onglet « Séparer ») pour la déplacer avec une équipe sans conflit.")
+        return
     conflits = _au_conflits_changement_lieu(historique, a_deplacer, nouveau)
     if conflits:
         st.error(f"❌ Changement impossible vers {nouveau} : {len(conflits)} chevauchement(s) détecté(s).")
@@ -35697,6 +35825,7 @@ def _au_ui_changer_lieu_promotion(dept_tag, promos_ok, lieux_possibles):
                           value=portee.startswith("Tous"), key=_surv_cle("au_cl_cfg", [promo, ancien, nouveau]))
     if st.button(f"🔄 Déplacer {promo} : {ancien} → {nouveau}", key="au_cl_go", type="primary"):
         n = _au_appliquer_changement_lieu(historique, {_au_cle_ligne(r) for r in a_deplacer}, ancien, nouveau)
+        _au_rafraichir_jumelages(historique)
         _hist_surv_sauver(historique)           # publication et autres promotions inchangées
         cfg_ok = _au_maj_config_promotion(dept_tag, promo, ancien, nouveau) if (maj_cfg and portee.startswith("Tous")) else False
         for k in ("au_archive", "au_pv_pdf", "au_pv_zip"):
@@ -35704,6 +35833,131 @@ def _au_ui_changer_lieu_promotion(dept_tag, promos_ok, lieux_possibles):
         _au_flash(f"{promo} : {n} examen(s) déplacé(s) de {ancien} vers {nouveau}"
                   + (" ; configuration mise à jour." if cfg_ok else "."))
         st.rerun()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 🤝 JUMELER PLUSIEURS PROMOTIONS DANS UN MÊME LOCAL
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_ui_jumelage(dept_tag, promos_ok, lieux_possibles, personnel, quota_par_nom, exclus, unites, responsables):
+    st.subheader("🤝 Jumeler des promotions dans un même local")
+    st.caption("Réunissez deux, trois promotions ou plus dans le même local sur le même créneau. Les étudiants, les listes "
+               "Excel, les PV et les EDT restent SÉPARÉS par promotion, avec exactement la même forme et le même contenu : "
+               "seul le lieu est mentionné comme « lieu commun ». Le local réunit une seule équipe de surveillance. "
+               "Le jumelage est refusé s'il crée un chevauchement.")
+    historique = _hist_surv_charger()
+    lignes = [r for r in historique if r.get("Département", "") == dept_tag and len(_au_promos_ligne(r)) == 1
+              and (promos_ok is None or _pe_norm(_au_promos_ligne(r)[0]) in promos_ok)]
+    if not lignes:
+        st.info("Aucune affectation disponible pour le jumelage.")
+        return
+    onglets = st.tabs(["➕ Réunir des promotions", "✂️ Séparer des promotions jumelées"])
+
+    with onglets[0]:
+        creneaux = sorted({(_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", ""))) for r in lignes},
+                          key=lambda x: (_surv_info_date(x[0])[0], x[1]))
+        i_cr = st.selectbox("📅 Créneau d'examen", list(range(len(creneaux))),
+                            format_func=lambda i: f"{creneaux[i][0]} — {creneaux[i][1]}", key="au_jm_creneau")
+        date_c, heure_c = creneaux[i_cr]
+        du_creneau = [r for r in lignes if _pe_txt(r.get("Date", "")) == date_c and _pe_txt(r.get("Heure", "")) == heure_c]
+        promos_c = sorted({_au_promos_ligne(r)[0] for r in du_creneau}, key=_pe_cle_nat)
+        choisies = st.multiselect("🎓 Promotions à réunir (2 ou plus)", promos_c,
+                                  key=_surv_cle("au_jm_promos", [date_c, heure_c] + promos_c))
+        if len(choisies) < 2:
+            st.caption("Choisissez au moins deux promotions passant leur examen sur ce créneau.")
+        else:
+            groupe = []
+            for p in choisies:
+                rows_p = [r for r in du_creneau if _pe_norm(_au_promos_ligne(r)[0]) == _pe_norm(p)]
+                if len(rows_p) == 1:
+                    groupe.append(rows_p[0])
+                    continue
+                i_l = st.selectbox(f"📍 {p} : quel local déplacer dans le local commun ?", list(range(len(rows_p))),
+                                   format_func=lambda i, rp=rows_p: f"{rp[i].get('Lieu', '')} — {rp[i].get('Matière', '')} "
+                                                                   f"({_au_nb_etudiants_ligne(rp[i])} étudiants)",
+                                   key=_surv_cle(f"au_jm_src_{p}", [date_c, heure_c, len(rows_p)]))
+                groupe.append(rows_p[i_l])
+            lieux_opt = sorted(set(lieux_possibles) | {_pe_txt(r.get("Lieu", "")) for r in groupe}, key=_pe_cle_nat)
+            if any(_pe_norm(r.get("Lieu", "")) in {_pe_norm(x.get("Lieu", "")) for x in groupe if x is not r}
+                   for r in groupe):
+                st.info("Certaines promotions sont déjà dans le même local.")
+            cible = st.selectbox("🏛️ Local commun", lieux_opt,
+                                 index=lieux_opt.index(_pe_txt(groupe[0].get("Lieu", ""))) if _pe_txt(groupe[0].get("Lieu", "")) in lieux_opt else 0,
+                                 key=_surv_cle("au_jm_cible", [date_c, heure_c] + choisies))
+            i_eq = st.selectbox("👥 Équipe de surveillance du local commun (reprise de l'équipe de…)", list(range(len(groupe))),
+                                format_func=lambda i: f"{_au_promos_ligne(groupe[i])[0]} — {_pe_txt(groupe[i].get('Binôme', ''))}",
+                                key=_surv_cle("au_jm_equipe", [date_c, heure_c] + choisies))
+            total = sum(_au_nb_etudiants_ligne(r) for r in groupe)
+            st.metric("Étudiants dans le local commun", total)
+            conflits = _au_conflits_jumelage(historique, groupe, cible)
+            if conflits:
+                st.error(f"❌ Jumelage impossible dans {cible} : {len(conflits)} chevauchement(s).")
+                st.dataframe(pd.DataFrame(conflits), hide_index=True, use_container_width=True)
+            else:
+                st.success(f"✅ {cible} est libre : aucun chevauchement. Les listes et PV restent séparés par promotion.")
+                if st.button(f"🤝 Réunir {', '.join(choisies)} dans {cible}", key="au_jm_go", type="primary"):
+                    n = _au_appliquer_jumelage(historique, groupe, cible, groupe[i_eq])
+                    _hist_surv_sauver(historique)
+                    for k in ("au_archive", "au_pv_pdf", "au_pv_zip"):
+                        st.session_state.pop(k, None)
+                    _au_flash(f"{n} promotion(s) réunie(s) dans {cible} ({total} étudiants) ; l'équipe de "
+                              f"{_au_promos_ligne(groupe[i_eq])[0]} surveille le local.")
+                    st.rerun()
+
+    with onglets[1]:
+        jumelees = [r for r in lignes if _pe_txt(r.get("Lieu commun avec", ""))]
+        if not jumelees:
+            st.info("Aucun local jumelé pour le moment.")
+        else:
+            groupes = {}
+            for r in jumelees:
+                groupes.setdefault((_pe_txt(r.get("Lieu", "")), _pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", ""))),
+                                   []).append(r)
+            cles_g = sorted(groupes, key=lambda k: (_surv_info_date(k[1])[0], k[2], _pe_cle_nat(k[0])))
+            i_g = st.selectbox("🤝 Local jumelé", list(range(len(cles_g))),
+                               format_func=lambda i: f"{cles_g[i][0]} — {cles_g[i][1]} {cles_g[i][2]} — "
+                                                     + " + ".join(_au_promos_ligne(r)[0] for r in groupes[cles_g[i]]),
+                               key=_surv_cle("au_sp_groupe", cles_g))
+            membres = groupes[cles_g[i_g]]
+            partantes = st.multiselect("Promotions à sortir du local commun (au moins une reste)",
+                                       [_au_promos_ligne(r)[0] for r in membres], key=_surv_cle("au_sp_promos", cles_g[i_g]))
+            if partantes and len(partantes) >= len(membres):
+                st.warning("Au moins une promotion doit rester dans le local.")
+            elif partantes:
+                nouveaux, ok = {}, True
+                for p in partantes:
+                    r = next(x for x in membres if _au_promos_ligne(x)[0] == p)
+                    libres = [l for l in lieux_possibles if _pe_norm(l) != _pe_norm(r.get("Lieu", ""))
+                              and not _au_conflits_changement_lieu(historique, [r], l)]
+                    if not libres:
+                        st.error(f"Aucun local libre pour {p} sur ce créneau.")
+                        ok = False
+                        continue
+                    nouveaux[p] = st.selectbox(f"📍 Nouveau local de {p} (locaux libres uniquement)", libres,
+                                               key=_surv_cle(f"au_sp_new_{p}", libres + [cles_g[i_g]]))
+                if ok and len(set(_pe_norm(v) for v in nouveaux.values())) < len(nouveaux):
+                    st.error("Deux promotions ne peuvent pas partir dans le même nouveau local (utilisez le jumelage).")
+                    ok = False
+                if ok and st.button("✂️ Séparer et affecter une nouvelle équipe", key="au_sp_go", type="primary"):
+                    echec = None
+                    for p, nv in nouveaux.items():
+                        r = next(x for x in historique if _au_cle_ligne(x) == _au_cle_ligne(
+                            next(y for y in membres if _au_promos_ligne(y)[0] == p)))
+                        r["Lieu"], r["Type de lieu"] = nv, _au_type_local(nv)
+                        eq = _au_equipe_automatique(r, historique, personnel, quota_par_nom, exclus, unites, responsables)
+                        if eq is None:
+                            echec = p
+                            break
+                        _au_appliquer_equipe(r, eq)
+                    if echec:
+                        st.error(f"Aucune équipe disponible (quota, exclusion ou chevauchement) pour {echec} : "
+                                 "aucune modification enregistrée.")
+                    else:
+                        _au_rafraichir_jumelages(historique)
+                        _hist_surv_sauver(historique)
+                        for k in ("au_archive", "au_pv_pdf", "au_pv_zip"):
+                            st.session_state.pop(k, None)
+                        _au_flash("Promotions séparées : nouveaux locaux et nouvelles équipes sans chevauchement.")
+                        st.rerun()
 
 
 # =============================================================================
