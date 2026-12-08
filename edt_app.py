@@ -30832,6 +30832,10 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
         unites.append(m)
     effectifs = {p: n for p, n in (effectifs or {}).items() if n}
     eff_max = max(effectifs.values()) if effectifs else 0
+    _gid_j = _pe_groupes_jumeles(params)
+
+    def _ent_j(p):
+        return ("G", _gid_j[p]) if p in _gid_j else ("P", p)
 
     def _poids_unite(m):
         """Poids (0..1) d'une épreuve : effectif de sa plus grande promotion / plus grand effectif."""
@@ -30903,16 +30907,28 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
                 if _pe_verifier(store, params, m, d, s, dispos_set, slots_unite):
                     continue
                 cout = di * 0.01 + si * 0.001
+                if _gid_j:
+                    _unite_p = {ep[k]["promo"] for k in m}
+                    _parts = {p for q in _unite_p if q in _gid_j
+                              for p in params["jumelages_creneaux"][_gid_j[q]]} - _unite_p
+                    if _parts:
+                        if any(e["promo"] in _parts and e["date"] == d and _pe_chevauche(e["creneau"], s)
+                               for _kk, e in actives):
+                            cout -= 60      # même jour et même créneau qu'une promotion jumelée
+                        elif any(e["promo"] in _parts and e["date"] == d for _kk, e in actives):
+                            cout -= 5
                 if eff_max and regles_creneaux and regles_creneaux.get("mode") in ("propre", "propre_ou_petite"):
                     _bloc = {ep[k]["promo"] for k in m}
                     _autres_s = {e["promo"] for _kk, e in actives
                                  if e["date"] == d and _pe_chevauche(e["creneau"], s)} - _bloc
                     cout += 400 * _pe_violation_creneau(regles_creneaux["mode"], regles_creneaux["grande"],
-                                                        regles_creneaux["petite"], effectifs, _bloc, _autres_s)
+                                                        regles_creneaux["petite"], effectifs, _bloc, _autres_s, _gid_j)
                 if eff_max:
                     promos_unite = {ep[k]["promo"] for k in m}
                     promos_du_jour = {e["promo"] for _kk, e in actives if e["date"] == d} - promos_unite
-                    cout += 8 * _poids_unite(m) * len(promos_du_jour)
+                    _ents_unite = {_ent_j(q) for q in promos_unite}
+                    promos_du_jour = {p for p in promos_du_jour if _ent_j(p) not in _ents_unite}
+                    cout += 8 * _poids_unite(m) * len({_ent_j(p) for p in promos_du_jour})
                     cout += 0.02 * sum(effectifs.get(p, 0) for p in promos_du_jour) / eff_max
                 for k in m:
                     promo = ep[k]["promo"]
@@ -32890,6 +32906,33 @@ def run_programmation_examens():
     _seuil_aff = _pe_seuils(_effectifs_pe, params)
     if _effectifs_pe and _mode_cren != "libre":
         st.caption(f"Grande promotion : au moins {_seuil_aff[0]} étudiants — petite promotion : au plus {_seuil_aff[1]} étudiants.")
+    st.markdown("**🤝 Jumeler une promotion avec une ou plusieurs autres**")
+    st.caption("Les promotions jumelées sont programmées sur les mêmes jours et créneaux (une promotion peut même "
+               "partager son créneau avec plusieurs partenaires, quelle que soit leur taille). Elles comptent pour une "
+               "seule entité dans les règles des grandes promotions et peuvent ensuite être réunies dans les mêmes locaux "
+               "pour la surveillance.")
+    _jum = params.setdefault("jumelages_creneaux", [])
+    _jc1, _jc2 = st.columns(2)
+    _jp = _jc1.selectbox("Promotion principale", promos, key=_surv_cle(f"pe_jum_main_{ver}", promos))
+    _jautres = _jc2.multiselect("Jumeler avec (une ou plusieurs)", [p for p in promos if p != _jp],
+                                key=_surv_cle(f"pe_jum_avec_{ver}", [_jp]))
+    if st.button("➕ Ajouter ce jumelage", key=f"pe_jum_add_{ver}", disabled=not _jautres):
+        _nouv = {_jp, *_jautres}
+        _fusion = set(_nouv)
+        _reste = []
+        for _g in _jum:
+            (_fusion.update(_g) if set(_g) & _nouv else _reste.append(_g))
+        params["jumelages_creneaux"] = _reste + [sorted(_fusion, key=_pe_cle_nat)]
+        _pe_sauver(store)
+        _pe_flash("success", "Jumelage enregistré : " + " + ".join(sorted(_fusion, key=_pe_cle_nat)))
+        st.rerun()
+    if _jum:
+        st.dataframe(pd.DataFrame([{"Jumelage": " + ".join(g)} for g in _jum]), hide_index=True, use_container_width=True)
+        _jdel = st.multiselect("Supprimer des jumelages", [" + ".join(g) for g in _jum], key=f"pe_jum_del_{ver}_{len(_jum)}")
+        if st.button("🗑️ Supprimer la sélection", key=f"pe_jum_rm_{ver}", disabled=not _jdel):
+            params["jumelages_creneaux"] = [g for g in _jum if " + ".join(g) not in _jdel]
+            _pe_sauver(store)
+            st.rerun()
     _regles_cren = ({"mode": _mode_cren, "grande": _seuil_aff[0], "petite": _seuil_aff[1]}
                     if _effectifs_pe and _mode_cren != "libre" else None)
     b1, b2, b3 = st.columns(3)
@@ -34529,12 +34572,27 @@ def _pe_seuils(effectifs, params):
     return grande, petite
 
 
-def _pe_violation_creneau(mode, grande, petite, effectifs, bloc, autres):
+def _pe_groupes_jumeles(params):
+    """{promotion: indice de groupe} pour les promotions jumelées (créneaux partagés volontairement)."""
+    return {p: i for i, g in enumerate(params.get("jumelages_creneaux") or []) for p in g}
+
+
+def _pe_violation_creneau(mode, grande, petite, effectifs, bloc, autres, gid=None):
     """1 si placer le bloc de promotions `bloc` avec les promotions `autres` dans un même créneau
-    enfreint la règle des grandes promotions, sinon 0."""
+    enfreint la règle des grandes promotions, sinon 0. Les promotions jumelées (`gid`) forment une seule entité."""
     if mode not in ("propre", "propre_ou_petite") or not grande:
         return 0
-    entites = [("B", set(bloc))] + [("O", {p}) for p in sorted(autres)]
+    gid = gid or {}
+    gids_bloc = {gid[p] for p in bloc if p in gid}
+    bloc_ens, par_groupe, isoles = set(bloc), {}, []
+    for p in sorted(autres):
+        if p in gid and gid[p] in gids_bloc:
+            bloc_ens.add(p)
+        elif p in gid:
+            par_groupe.setdefault(gid[p], set()).add(p)
+        else:
+            isoles.append({p})
+    entites = [("B", bloc_ens)] + [("G", e) for e in par_groupe.values()] + [("O", e) for e in isoles]
     gros = [any(effectifs.get(p, 0) >= grande for p in ens) for _, ens in entites]
     if not any(gros):
         return 0
@@ -34562,11 +34620,16 @@ def _pe_occupation_creneaux(store, effectifs, params):
         gros = [p for p in promos if effectifs.get(p, 0) >= grande] if grande else []
         statut = "✅"
         if gros and mode != "libre":
-            if len(promos) > 1:
-                autres = promos - set(gros[:1])
-                ok = (mode == "propre_ou_petite" and len(promos) == 2 and len(gros) == 1
-                      and all(effectifs.get(p, 0) <= petite for p in autres))
-                statut = "✅" if ok else "⚠️ créneau partagé"
+            gid = _pe_groupes_jumeles(params)
+            premier = sorted(gros, key=_pe_cle_nat)[0]
+            bloc = {p for p in promos if p == premier or (p in gid and premier in gid and gid[p] == gid[premier])}
+            reste = promos - bloc
+            if reste:
+                statut = "✅ jumelées" if not reste else statut
+                v = _pe_violation_creneau(mode, grande, petite, effectifs, bloc, reste, gid)
+                statut = "✅" if not v else "⚠️ créneau partagé"
+            elif len(bloc) > 1:
+                statut = "✅ jumelées"
         lignes.append({"d": d, "Créneau": c, "Promotions": ", ".join(sorted(promos, key=_pe_cle_nat)),
                        "Étudiants": sum(effectifs.get(p, 0) for p in promos),
                        "Grande(s) promotion(s)": ", ".join(sorted(gros, key=_pe_cle_nat)), "Contrôle": statut})
