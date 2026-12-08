@@ -30805,7 +30805,7 @@ def _pe_definir_communes(store, params, k_src, promos_cibles):
 # ─────────────────────────────────────────────────────────────────────────────
 # RÉPARTITION AUTOMATIQUE
 # ─────────────────────────────────────────────────────────────────────────────
-def _pe_repartir(store, params, promos, conserver=True):
+def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_creneaux=None):
     """Répartit automatiquement les examens des promotions données sur les jours disponibles.
 
     Règles strictes : jours/créneaux autorisés, maximum N examens par jour et par
@@ -30830,7 +30830,19 @@ def _pe_repartir(store, params, promos, conserver=True):
         m = _pe_membres(store, k)
         vues.update(m)
         unites.append(m)
-    unites.sort(key=lambda m: (-len(m), _pe_cle_nat(ep[m[0]]["promo"]), _pe_norm(ep[m[0]]["matiere"])))
+    effectifs = {p: n for p, n in (effectifs or {}).items() if n}
+    eff_max = max(effectifs.values()) if effectifs else 0
+
+    def _poids_unite(m):
+        """Poids (0..1) d'une épreuve : effectif de sa plus grande promotion / plus grand effectif."""
+        return (max(effectifs.get(ep[k]["promo"], 0) for k in m) / eff_max) if eff_max else 0.0
+
+    if eff_max:
+        # Les promotions à grand effectif sont placées en premier : elles trouvent les jours les moins chargés.
+        unites.sort(key=lambda m: (-_poids_unite(m), -len(m), _pe_cle_nat(ep[m[0]]["promo"]),
+                                   _pe_norm(ep[m[0]]["matiere"])))
+    else:
+        unites.sort(key=lambda m: (-len(m), _pe_cle_nat(ep[m[0]]["promo"]), _pe_norm(ep[m[0]]["matiere"])))
 
     def _decrire(m):
         return ep[m[0]]["promo"], ep[m[0]]["matiere"]
@@ -30891,6 +30903,17 @@ def _pe_repartir(store, params, promos, conserver=True):
                 if _pe_verifier(store, params, m, d, s, dispos_set, slots_unite):
                     continue
                 cout = di * 0.01 + si * 0.001
+                if eff_max and regles_creneaux and regles_creneaux.get("mode") in ("propre", "propre_ou_petite"):
+                    _bloc = {ep[k]["promo"] for k in m}
+                    _autres_s = {e["promo"] for _kk, e in actives
+                                 if e["date"] == d and _pe_chevauche(e["creneau"], s)} - _bloc
+                    cout += 400 * _pe_violation_creneau(regles_creneaux["mode"], regles_creneaux["grande"],
+                                                        regles_creneaux["petite"], effectifs, _bloc, _autres_s)
+                if eff_max:
+                    promos_unite = {ep[k]["promo"] for k in m}
+                    promos_du_jour = {e["promo"] for _kk, e in actives if e["date"] == d} - promos_unite
+                    cout += 8 * _poids_unite(m) * len(promos_du_jour)
+                    cout += 0.02 * sum(effectifs.get(p, 0) for p in promos_du_jour) / eff_max
                 for k in m:
                     promo = ep[k]["promo"]
                     memes = [e for _kk, e in actives if e["promo"] == promo]
@@ -30911,6 +30934,10 @@ def _pe_repartir(store, params, promos, conserver=True):
         if meilleur:
             _pe_poser(store, m, meilleur[1], meilleur[2])
             resultat["places"] += 1
+            if meilleur[0] >= 400:
+                resultat.setdefault("partages", []).append(
+                    {"Promotion": promo_txt, "Matière": mat_txt,
+                     "Raison": "aucun créneau propre disponible : créneau partagé avec une autre promotion"})
         else:
             promos_m = ", ".join(sorted({ep[k]["promo"] for k in m}, key=_pe_cle_nat))
             if not slots_unite:
@@ -32828,6 +32855,43 @@ def run_programmation_examens():
     )
     conserver = st.checkbox("Conserver les examens déjà programmés (ne programmer que ceux qui manquent)",
                             value=True, key="pe_conserver")
+    _prio_eff = st.checkbox(
+        "🏋️ Proposer les grandes promotions sur les journées qui comptent le moins de promotions en examen",
+        value=bool(params.get("priorite_effectifs", True)), key=f"pe_prio_eff_{ver}",
+        help="Les promotions à grand effectif sont programmées en premier, sur les jours où le moins de promotions ont "
+             "un examen. Toutes les règles (jours, créneaux, maximum par jour, chevauchements, matières communes) restent "
+             "appliquées. Chaque programmation reste modifiable.")
+    if bool(params.get("priorite_effectifs", True)) != bool(_prio_eff):
+        params["priorite_effectifs"] = bool(_prio_eff)
+        _pe_sauver(store)
+    _modes_cren = list(_PE_MODES_CRENEAUX)
+    _mode_cren = st.selectbox(
+        "🕒 Créneaux horaires des grandes promotions", _modes_cren,
+        index=_modes_cren.index(params.get("mode_creneaux", "propre_ou_petite"))
+        if params.get("mode_creneaux", "propre_ou_petite") in _modes_cren else 1,
+        format_func=lambda c: _PE_MODES_CRENEAUX[c], key=f"pe_mode_cren_{ver}",
+        help="Les grandes promotions sont programmées sur des créneaux horaires qui leur sont propres, ou partagés avec "
+             "une seule petite promotion. Si aucun créneau ne convient, l'examen est placé quand même et signalé.")
+    _effectifs_pe = _pe_effectifs_promos(promos) if (_prio_eff or _mode_cren != "libre") else {}
+    if (_prio_eff or _mode_cren != "libre") and not _effectifs_pe:
+        st.info("Effectifs indisponibles (liste des étudiants introuvable ou vide) : répartition classique appliquée.")
+    _auto_g, _auto_p = _pe_seuils(_effectifs_pe, {})
+    _sg1, _sg2 = st.columns(2)
+    _seuil_g = _sg1.number_input("Seuil « grande promotion » (étudiants, 0 = automatique : "
+                                 f"{_auto_g})", min_value=0, max_value=5000, step=10,
+                                 value=int(params.get("seuil_grande", 0) or 0), key=f"pe_seuil_g_{ver}")
+    _seuil_p = _sg2.number_input("Seuil « petite promotion » (étudiants, 0 = automatique : "
+                                 f"{_auto_p})", min_value=0, max_value=5000, step=10,
+                                 value=int(params.get("seuil_petite", 0) or 0), key=f"pe_seuil_p_{ver}")
+    if (params.get("mode_creneaux", "propre_ou_petite") != _mode_cren or int(params.get("seuil_grande", 0) or 0) != int(_seuil_g)
+            or int(params.get("seuil_petite", 0) or 0) != int(_seuil_p)):
+        params.update({"mode_creneaux": _mode_cren, "seuil_grande": int(_seuil_g), "seuil_petite": int(_seuil_p)})
+        _pe_sauver(store)
+    _seuil_aff = _pe_seuils(_effectifs_pe, params)
+    if _effectifs_pe and _mode_cren != "libre":
+        st.caption(f"Grande promotion : au moins {_seuil_aff[0]} étudiants — petite promotion : au plus {_seuil_aff[1]} étudiants.")
+    _regles_cren = ({"mode": _mode_cren, "grande": _seuil_aff[0], "petite": _seuil_aff[1]}
+                    if _effectifs_pe and _mode_cren != "libre" else None)
     b1, b2, b3 = st.columns(3)
     portee = None
     if b1.button(f"🪄 Répartir {promo}", use_container_width=True, key=f"pe_auto_one_{promo}_{ver}"):
@@ -32843,18 +32907,47 @@ def run_programmation_examens():
         st.session_state["pe_ver"] = ver + 1
         st.rerun()
     if portee is not None:
-        res = _pe_repartir(store, params, portee, conserver)
+        res = _pe_repartir(store, params, portee, conserver, _effectifs_pe, _regles_cren)
         if res.get("erreur"):
             _pe_flash("error", res["erreur"])
         else:
             _pe_sauver(store)
             _pe_flash("success", f"{res['places']} matière(s) programmée(s) automatiquement"
                                  f" ({res['conserves']} déjà programmée(s) conservée(s)).")
+            if res.get("partages"):
+                _pe_flash("info", f"{len(res['partages'])} examen(s) placés sur un créneau partagé faute de créneau propre :\n"
+                          + "\n".join(f"- **{x['Promotion']}** — {x['Matière']}" for x in res["partages"][:15]))
             if res["non_resolues"]:
                 lignes_nr = "\n".join(f"- **{x['Promotion']}** — {x['Matière']} : {x['Raison']}" for x in res["non_resolues"][:15])
                 _pe_flash("warning", f"{len(res['non_resolues'])} matière(s) n'ont pas pu être placées :\n{lignes_nr}")
         st.session_state["pe_ver"] = ver + 1
         st.rerun()
+
+    with st.expander("📊 Charge par jour : promotions et étudiants en examen", expanded=False):
+        _eff_aff = _effectifs_pe or _pe_effectifs_promos(promos)
+        _charge = _pe_charge_par_jour(store, _eff_aff)
+        if _charge:
+            _promos_par_jour = {}
+            for _kc, _ec in _pe_actives(store):
+                if _pe_est_programme(_ec):
+                    _promos_par_jour.setdefault(_ec["date"], set()).add(_ec["promo"])
+            st.dataframe(pd.DataFrame([{
+                "Jour": _pe_label_date(d), "Promotions en examen": n, "Étudiants concernés": ne,
+                "Promotions": ", ".join(sorted(_promos_par_jour.get(d, []), key=_pe_cle_nat))}
+                for d, n, ne in _charge]), hide_index=True, use_container_width=True)
+        else:
+            st.caption("Aucun examen programmé pour le moment.")
+        if _eff_aff:
+            st.caption("Effectifs : " + " · ".join(f"{p} {n}" for p, n in
+                                                    sorted(_eff_aff.items(), key=lambda kv: -kv[1])[:12]))
+
+    with st.expander("🕒 Occupation des créneaux horaires (contrôle des grandes promotions)", expanded=False):
+        _occ = _pe_occupation_creneaux(store, _effectifs_pe or _pe_effectifs_promos(promos), params)
+        if _occ:
+            st.dataframe(pd.DataFrame([{"Jour": _pe_label_date(o["d"]), **{k: v for k, v in o.items() if k != "d"}}
+                                       for o in _occ]), hide_index=True, use_container_width=True)
+        else:
+            st.caption("Aucun examen programmé pour le moment.")
 
     with st.expander("🧹 Déprogrammer un ou plusieurs plannings", expanded=False):
         st.caption(
@@ -34388,6 +34481,96 @@ def _au_jumeler_promotions_totalement(historique, dept_tag, promos, ref):
     historique[:] = [r for r in historique if id(r) not in supprimer] + nouvelles
     _au_rafraichir_jumelages(historique)
     return len(nouvelles)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 🗓️ PROGRAMMATION : effectifs par promotion (grandes promotions → jours les moins chargés)
+# ─────────────────────────────────────────────────────────────────────────────
+def _pe_effectifs_promos(promos):
+    """{promotion: nombre d'étudiants à inscription validée} depuis la liste des étudiants (vide si indisponible)."""
+    try:
+        src = _au_lire_excel(FILE_ETUDIANTS)
+        if src is None or src.empty:
+            return {}
+        std = _etu_standard(src)
+        return {p: int(len(_etu_promo(std, p))) for p in promos}
+    except Exception:
+        return {}
+
+
+def _pe_charge_par_jour(store, effectifs=None):
+    """[(date, nb de promotions ayant un examen, nb d'étudiants concernés)] pour les épreuves programmées."""
+    jours = {}
+    for _k, e in _pe_actives(store):
+        if not _pe_est_programme(e):
+            continue
+        jours.setdefault(e["date"], set()).add(e["promo"])
+    lignes = []
+    for d, promos in sorted(jours.items()):
+        lignes.append((d, len(promos), sum((effectifs or {}).get(p, 0) for p in promos)))
+    return lignes
+
+
+_PE_MODES_CRENEAUX = {
+    "libre": "Aucune contrainte sur les créneaux",
+    "propre_ou_petite": "Créneau propre, ou partagé avec une seule petite promotion (recommandé)",
+    "propre": "Créneau propre : une grande promotion est seule dans son créneau",
+}
+
+
+def _pe_seuils(effectifs, params):
+    """(seuil « grande promotion », seuil « petite promotion ») : valeurs saisies, sinon automatiques."""
+    vals = sorted(n for n in (effectifs or {}).values() if n)
+    if not vals:
+        return 0, 0
+    auto_grande = vals[min(len(vals) - 1, int(0.75 * len(vals)))]
+    grande = int(params.get("seuil_grande") or 0) or auto_grande
+    petite = int(params.get("seuil_petite") or 0) or max(1, grande // 2)
+    return grande, petite
+
+
+def _pe_violation_creneau(mode, grande, petite, effectifs, bloc, autres):
+    """1 si placer le bloc de promotions `bloc` avec les promotions `autres` dans un même créneau
+    enfreint la règle des grandes promotions, sinon 0."""
+    if mode not in ("propre", "propre_ou_petite") or not grande:
+        return 0
+    entites = [("B", set(bloc))] + [("O", {p}) for p in sorted(autres)]
+    gros = [any(effectifs.get(p, 0) >= grande for p in ens) for _, ens in entites]
+    if not any(gros):
+        return 0
+    if len(entites) == 1:
+        return 0
+    if mode == "propre":
+        return 1
+    if len(entites) == 2 and sum(gros) == 1:
+        petit = entites[gros.index(False)][1]
+        if all(effectifs.get(p, 0) <= petite for p in petit):
+            return 0
+    return 1
+
+
+def _pe_occupation_creneaux(store, effectifs, params):
+    """Lignes d'occupation par (jour, créneau) avec contrôle de la règle des grandes promotions."""
+    mode = params.get("mode_creneaux", "propre_ou_petite")
+    grande, petite = _pe_seuils(effectifs, params)
+    occ = {}
+    for _k, e in _pe_actives(store):
+        if _pe_est_programme(e):
+            occ.setdefault((e["date"], e["creneau"]), set()).add(e["promo"])
+    lignes = []
+    for (d, c), promos in sorted(occ.items()):
+        gros = [p for p in promos if effectifs.get(p, 0) >= grande] if grande else []
+        statut = "✅"
+        if gros and mode != "libre":
+            if len(promos) > 1:
+                autres = promos - set(gros[:1])
+                ok = (mode == "propre_ou_petite" and len(promos) == 2 and len(gros) == 1
+                      and all(effectifs.get(p, 0) <= petite for p in autres))
+                statut = "✅" if ok else "⚠️ créneau partagé"
+        lignes.append({"d": d, "Créneau": c, "Promotions": ", ".join(sorted(promos, key=_pe_cle_nat)),
+                       "Étudiants": sum(effectifs.get(p, 0) for p in promos),
+                       "Grande(s) promotion(s)": ", ".join(sorted(gros, key=_pe_cle_nat)), "Contrôle": statut})
+    return lignes
 
 
 # ─────────────────────────────────────────────────────────────────────────────
