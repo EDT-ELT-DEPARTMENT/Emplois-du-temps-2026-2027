@@ -33693,12 +33693,14 @@ def _au_plan_promotion(cfg_p, df_etu_promo):
     return plan
 
 
-def _au_locaux_pris_par_autres(cfg_dept, slots_par_promo, promo_key):
-    """{local: [promotions]} : locaux déjà affectés à une AUTRE promotion dont un créneau recoupe les siens."""
+def _au_locaux_pris_par_autres(cfg_dept, slots_par_promo, promo_key, gid=None):
+    """{local: [promotions]} : locaux déjà affectés à une AUTRE promotion dont un créneau recoupe les siens.
+    Les promotions jumelées (`gid`) partagent volontairement leurs locaux : elles ne comptent pas."""
     pris = {}
     mes = slots_par_promo.get(promo_key, [])
+    gid = gid or {}
     for pk, c in cfg_dept.items():
-        if pk == promo_key:
+        if pk == promo_key or (promo_key in gid and gid.get(pk) == gid[promo_key]):
             continue
         autres = slots_par_promo.get(pk, [])
         if not any(_au_creneaux_se_chevauchent(a, b) for a in mes for b in autres):
@@ -33731,7 +33733,7 @@ def _au_portee_conserves(historique, dept_tag, unites_cible, promos_gen_keys):
 # MOTEUR D'AFFECTATION DES BINÔMES (mêmes règles que le mode manuel)
 # ─────────────────────────────────────────────────────────────────────────────
 def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota_par_nom, exclus,
-                          responsables, resp_par_matiere, conserves, dept_tag, regles=None):
+                          responsables, resp_par_matiere, conserves, dept_tag, regles=None, jumelages=None):
     """Génère, en une passe, tous les binômes de toutes les promotions et matières.
 
     unites_a_generer : unités à produire (matières communes = plusieurs promotions)
@@ -33746,6 +33748,9 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
     à partir de la 3e ; 1 Permanent responsable + 1 Vacataire co-surveillant par local.
     """
     regles = _au_regles_completes(regles)
+    gid_jum = _au_gid(jumelages)
+    groupes_jum = [g for g in (jumelages or [])]
+    equipes_partagees = {}       # (local, jour, heure) -> (groupe, équipe) : une seule équipe par local jumelé
     planning, erreurs = [], []
     compteur = {cle: 0 for cle in personnel}
     occupation_prof, occupation_lieu, occupation_charge = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -33883,6 +33888,15 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
                                     + ("les amphis" if regles["types_locaux"] == "amphis" else "les salles") + ")",
                     })
                     continue
+                gid_p = gid_jum.get(pk)
+                cle_part = (_pe_norm(local), jk, _pe_norm(heure))
+                partage = equipes_partagees.get(cle_part) if gid_p is not None else None
+                if partage and partage[0] == gid_p:
+                    # Local jumelé déjà équipé pour une promotion du même jumelage : même équipe, liste séparée.
+                    equipe = [dict(m) for m in partage[1]]
+                    planning.append(_au_ligne_planning(u, promo, local, mats, equipe, plan, responsable_cours, matiere,
+                                                       effectif_total, autres_promos, nb_locaux_total, dept_tag))
+                    continue
                 if not _est_libre(occupation_lieu[_pe_norm(local)], jour, plage):
                     erreurs.append({
                         "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": local,
@@ -33920,8 +33934,12 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
                 n_extra = (regles["extra_amphi"] if _au_local_est_amphi(local) else regles["extra_salle"])
                 if regles["seuil_effectif"] > 0 and len(mats) >= regles["seuil_effectif"]:
                     n_extra += regles["extra_seuil"]
+                statut_x = regles["statut_extra"]
+                if gid_p is not None:        # jumelage : le nombre de surveillants du local est fixé par le jumelage
+                    n_extra = int(groupes_jum[gid_p].get("nb_extra", 0))
+                    statut_x = groupes_jum[gid_p].get("statut_extra", "Au choix")
                 for _i_x in range(int(n_extra)):
-                    extra = _choisir_extra(regles["statut_extra"], jour, plage, choisis, id_exam)
+                    extra = _choisir_extra(statut_x, jour, plage, choisis, id_exam)
                     if extra is None:
                         erreurs.append({
                             "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": local,
@@ -33933,40 +33951,54 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
                     occupation_prof[extra[3]].append({"jour": jk, "plage": plage, "matiere": matiere, "lieu": local})
                     equipe.append({"nom": personnel[extra[3]]["nom"], "statut": personnel[extra[3]]["statut"],
                                    "fonction": "Surveillant supplémentaire"})
-                planning.append({
-                    "Matière": matiere,
-                    "Chargé de matière": responsable_cours or "Non identifié dans l'EDT",
-                    "Responsable du cours (prioritaire)": responsable_cours or "Non identifié dans l'EDT",
-                    "Promotion": promo,
-                    "Effectif": effectif_total if u["commune"] else plan["effectif"],
-                    "Date": jour,
-                    "Jour": u["jour"],
-                    "Heure": heure,
-                    "Lieu": local,
-                    "Type de lieu": _au_type_local(local),
-                    "Capacité": len(mats),
-                    "Effectif du lieu": len(mats),
-                    "Permanent responsable du lieu": nom_perm,
-                    "Vacataire co-surveillant": " / ".join(m["nom"] for m in equipe[1:]),
-                    "Binôme": " / ".join(m["nom"] for m in equipe),
-                    "Nombre de surveillants": len(equipe),
-                    "Équipe de surveillance JSON": json.dumps(equipe, ensure_ascii=False),
-                    "Département": dept_tag,
-                    "Matricules": ";".join(mats),
-                    "Effectifs par promotion": f"{promo}: {len(mats)}",
-                    "Listes de matricules par promotion": f"{promo} ({len(mats)}) : " + ";".join(mats),
-                    "Matricules par promotion JSON": json.dumps({promo: list(mats)}, ensure_ascii=False),
-                    "Matière commune avec": ", ".join(autres_promos) if u["commune"] else "",
-                    "Locaux de l'examen commun": nb_locaux_total if u["commune"] else "",
-                    "Mode de génération": "Automatique",
-                })
+                if gid_p is not None:
+                    equipes_partagees[cle_part] = (gid_p, [dict(m) for m in equipe])
+                planning.append(_au_ligne_planning(u, promo, local, mats, equipe, plan, responsable_cours, matiere,
+                                                   effectif_total, autres_promos, nb_locaux_total, dept_tag))
+    _au_rafraichir_jumelages(planning)      # « Lieu commun avec » et effectif total des locaux jumelés
     return planning, erreurs, compteur
 
 
+
+def _au_ligne_planning(u, promo, local, mats, equipe, plan, responsable_cours, matiere, effectif_total,
+                       autres_promos, nb_locaux_total, dept_tag):
+    """Ligne d'historique d'un local pour une promotion (même schéma que le mode manuel + colonnes du mode auto)."""
+    jour, heure = u["date"], u["heure"]
+    nom_perm = next((m["nom"] for m in equipe if m["fonction"] == "Responsable du lieu"), "")
+    return {
+        "Matière": matiere,
+        "Chargé de matière": responsable_cours or "Non identifié dans l'EDT",
+        "Responsable du cours (prioritaire)": responsable_cours or "Non identifié dans l'EDT",
+        "Promotion": promo,
+        "Effectif": effectif_total if u["commune"] else plan["effectif"],
+        "Date": jour,
+        "Jour": u["jour"],
+        "Heure": heure,
+        "Lieu": local,
+        "Type de lieu": _au_type_local(local),
+        "Capacité": len(mats),
+        "Effectif du lieu": len(mats),
+        "Permanent responsable du lieu": nom_perm,
+        "Vacataire co-surveillant": " / ".join(m["nom"] for m in equipe[1:]),
+        "Binôme": " / ".join(m["nom"] for m in equipe),
+        "Nombre de surveillants": len(equipe),
+        "Équipe de surveillance JSON": json.dumps(equipe, ensure_ascii=False),
+        "Département": dept_tag,
+        "Matricules": ";".join(mats),
+        "Effectifs par promotion": f"{promo}: {len(mats)}",
+        "Listes de matricules par promotion": f"{promo} ({len(mats)}) : " + ";".join(mats),
+        "Matricules par promotion JSON": json.dumps({promo: list(mats)}, ensure_ascii=False),
+        "Matière commune avec": ", ".join(autres_promos) if u["commune"] else "",
+        "Locaux de l'examen commun": nb_locaux_total if u["commune"] else "",
+        "Mode de génération": "Automatique",
+    }
+
+
 def _au_precontrole(unites_cible, plans, cfg_dept, slots_par_promo, conserves, personnel,
-                    quota_par_nom, exclus, regles=None):
+                    quota_par_nom, exclus, regles=None, jumelages=None):
     """Contrôles AVANT génération. Retourne une liste d'anomalies {Niveau, Promotion, Détail}."""
     issues = []
+    gid = _au_gid(jumelages)
     regles = _au_regles_completes(regles)
     # 0) type de locaux autorisé par les règles
     for pk, c in cfg_dept.items():
@@ -33991,6 +34023,8 @@ def _au_precontrole(unites_cible, plans, cfg_dept, slots_par_promo, conserves, p
     for i in range(len(promos_cfg)):
         for j in range(i + 1, len(promos_cfg)):
             (k1, c1), (k2, c2) = promos_cfg[i], promos_cfg[j]
+            if k1 in gid and gid.get(k2) == gid[k1]:
+                continue          # promotions jumelées : mêmes locaux voulus
             if not any(_au_creneaux_se_chevauchent(a, b)
                        for a in slots_par_promo.get(k1, []) for b in slots_par_promo.get(k2, [])):
                 continue
@@ -34078,7 +34112,7 @@ def _au_repartir_selon_capacites(effectif, lieux, cap_amphi, cap_salle):
 
 
 def _au_proposer_configuration(promos, etu_par_promo, cfg_dept, slots_par_promo, amphis, salles,
-                               cap_amphi, cap_salle, ecraser=False):
+                               cap_amphi, cap_salle, ecraser=False, jumelages=None):
     """Propose des locaux et des effectifs pour les promotions données.
 
     Règles : aucun local partagé entre deux promotions dont les créneaux se recoupent (les promotions d'une
@@ -34089,8 +34123,12 @@ def _au_proposer_configuration(promos, etu_par_promo, cfg_dept, slots_par_promo,
     msgs, nouvelles = [], {}
     travail = {k: dict(v) for k, v in cfg_dept.items()}
     cibles = []
+    gid = _au_gid(jumelages)
     for p in promos:
         pk = _pe_norm(p)
+        if pk in gid:
+            msgs.append(f"{p} : promotion jumelée, ses locaux se règlent dans son jumelage.")
+            continue
         if pk in travail and not ecraser and (travail[pk] or {}).get("lieux"):
             continue
         if ecraser:
@@ -34102,7 +34140,7 @@ def _au_proposer_configuration(promos, etu_par_promo, cfg_dept, slots_par_promo,
         cibles.append((p, pk, eff))
     cibles.sort(key=lambda t: (-t[2], _pe_cle_nat(t[0])))
     for p, pk, eff in cibles:
-        pris = _au_locaux_pris_par_autres(travail, slots_par_promo, pk)
+        pris = _au_locaux_pris_par_autres(travail, slots_par_promo, pk, gid)
         libres_a = [a for a in amphis if a not in pris]
         libres_s = [s for s in salles if s not in pris]
         na, ns = _etu_combo(eff, cap_amphi, cap_salle)
@@ -34634,6 +34672,33 @@ def _pe_occupation_creneaux(store, effectifs, params):
                        "Étudiants": sum(effectifs.get(p, 0) for p in promos),
                        "Grande(s) promotion(s)": ", ".join(sorted(gros, key=_pe_cle_nat)), "Contrôle": statut})
     return lignes
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 🤝 JUMELAGES AVANT GÉNÉRATION : promotions dans les mêmes locaux avec une seule équipe
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_jumelages_lire(dept_tag):
+    """[{promos: [libellés], nb_extra: int, statut_extra: str}] enregistrés pour le département."""
+    groupes = (_au_cfg_store().get("_jumelages") or {}).get(_pe_norm(dept_tag) or "TOUS", [])
+    res = []
+    for g in groupes:
+        promos = [p for p in (g.get("promos") or []) if _pe_txt(p)]
+        if len(promos) > 1:
+            res.append({"promos": promos, "nb_extra": max(0, int(g.get("nb_extra", 0) or 0)),
+                        "statut_extra": g.get("statut_extra", "Au choix")
+                        if g.get("statut_extra") in ("Au choix", "Permanent", "Vacataire") else "Au choix"})
+    return res
+
+
+def _au_jumelages_sauver(dept_tag, groupes):
+    store = _au_cfg_store()
+    store.setdefault("_jumelages", {})[_pe_norm(dept_tag) or "TOUS"] = groupes
+    return _au_cfg_sauver(store)
+
+
+def _au_gid(jumelages):
+    """{promotion normalisée: indice de groupe}."""
+    return {_pe_norm(p): i for i, g in enumerate(jumelages or []) for p in g.get("promos", [])}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -35551,6 +35616,8 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
         st.error("Aucun local du type choisi (règle « types de locaux ») n'est disponible dans le fichier DATA.")
         return
     cfg_dept = _au_cfg_dept(dept_tag)
+    jumelages = _au_jumelages_lire(dept_tag)
+    gid_j = _au_gid(jumelages)
 
     # ── 1. Épreuves et créneaux ───────────────────────────────────────────
     st.subheader("1. 🕒 Épreuves et créneaux horaires")
@@ -35583,7 +35650,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
     def _lib_promo(p):
         plan = plans.get(_pe_norm(p), {})
         etat = (f"✅ {len(plan.get('locaux', []))} local(aux)" if plan.get("ok") else "⏳ à configurer")
-        return f"{p} — {plan.get('effectif', 0)} étudiant(s) — {etat}"
+        return f"{p} — {plan.get('effectif', 0)} étudiant(s) — {etat}" + (" — 🤝 jumelée" if _pe_norm(p) in gid_j else "")
 
     with st.expander("📋 Vue d'ensemble de toutes les promotions", expanded=False):
         st.dataframe(pd.DataFrame([{
@@ -35592,6 +35659,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
             "Étudiants par local": " | ".join(f"{l}: {len(plans[_pe_norm(p)]['par_local'].get(l, []))}"
                                               for l in plans[_pe_norm(p)]["locaux"]) or "—",
             "Affectation": "individuelle" if plans[_pe_norm(p)]["individuel"] else "par effectifs",
+            "Jumelage": " + ".join(jumelages[gid_j[_pe_norm(p)]]["promos"]) if _pe_norm(p) in gid_j else "—",
             "État": "✅ Prête" if plans[_pe_norm(p)]["ok"] else "⏳ " + (plans[_pe_norm(p)]["erreur"] or "À configurer"),
         } for p in promos_unites]), hide_index=True, use_container_width=True)
     with st.expander("🪄 Proposer automatiquement les locaux et les effectifs (promotions non configurées)", expanded=False):
@@ -35612,7 +35680,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
         if st.button("🪄 Proposer et enregistrer les locaux pour ces promotions", key="au_prop_go",
                      use_container_width=True, disabled=not promos_prop):
             nouvelles, msgs_prop = _au_proposer_configuration(
-                promos_prop, etu_par_promo, cfg_dept, slots_par_promo, amphis, salles, cap_a, cap_s, ecraser)
+                promos_prop, etu_par_promo, cfg_dept, slots_par_promo, amphis, salles, cap_a, cap_s, ecraser, jumelages)
             for pk_n, c_n in nouvelles.items():
                 cfg_dept[pk_n] = c_n
             if nouvelles:
@@ -35623,8 +35691,14 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
             st.rerun()
     promo_sel = st.selectbox("🎓 Promotion à configurer", promos_unites, format_func=_lib_promo,
                              key=_surv_cle(f"au_promo_sel_{dtag}", promos_unites))
-    _au_ui_config_promotion(promo_sel, etu_par_promo.get(_pe_norm(promo_sel)), unites, slots_par_promo,
-                            cfg_dept, amphis, salles, dept_tag)
+    _au_ui_jumelage_config(promo_sel, promos_unites, etu_par_promo, slots_par_promo, cfg_dept, amphis, salles,
+                           dept_tag, jumelages)
+    if _pe_norm(promo_sel) in gid_j:
+        st.info("🤝 Cette promotion est jumelée : ses locaux et ses effectifs se règlent dans le jumelage ci-dessus. "
+                "Pour la configurer seule, dissociez d'abord le jumelage.")
+    else:
+        _au_ui_config_promotion(promo_sel, etu_par_promo.get(_pe_norm(promo_sel)), unites, slots_par_promo,
+                                cfg_dept, amphis, salles, dept_tag)
     # Les plans sont recalculés après d'éventuelles modifications de la promotion affichée.
     plans = {_pe_norm(p): _au_plan_promotion(cfg_dept.get(_pe_norm(p)), etu_par_promo.get(_pe_norm(p)))
              for p in promos_unites}
@@ -35667,7 +35741,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
     g3.metric("Affectations remplacées", nb_remplace,
               delta=f"{len(conserves)} conservée(s)", delta_color="off")
     issues = _au_precontrole(unites_cible, plans, cfg_dept, slots_par_promo, conserves, personnel,
-                             quota_par_nom, exclus, regles) if promos_gen else []
+                             quota_par_nom, exclus, regles, jumelages) if promos_gen else []
     bloquants = [i for i in issues if i["Niveau"].startswith("❌")]
     if issues:
         with st.expander(f"🔎 Contrôle avant génération : {len(bloquants)} point(s) bloquant(s), "
@@ -35684,7 +35758,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
             responsables, resp_par_matiere = _au_responsables(df_edt_exam, exam_dept, exam_dept_label)
             planning, erreurs, _cpt = _au_moteur_generation(
                 unites_cible, unites, plans, personnel, quota_par_nom, exclus,
-                responsables, resp_par_matiere, conserves, dept_tag, regles)
+                responsables, resp_par_matiere, conserves, dept_tag, regles, jumelages)
             _hist_surv_sauver(conserves + planning)
             # Une nouvelle génération n'est jamais visible automatiquement : la publication reste manuelle.
             _hist_surv_publication_sauver(False)
@@ -36413,6 +36487,119 @@ def _au_ui_changer_lieu_commun(onglet, historique, dept_tag, promos_ok, lieux_po
             for k in ("au_archive", "au_pv_pdf", "au_pv_zip"):
                 st.session_state.pop(k, None)
             _au_flash(f"Lieu commun changé : {ancien} → {nouveau} ({n} ligne(s), toutes les promotions jumelées ensemble).")
+            st.rerun()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 🤝 JUMELAGE AVANT GÉNÉRATION : même(s) local(aux), même équipe, listes séparées
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_ui_jumelage_config(promo_sel, promos_unites, etu_par_promo, slots_par_promo, cfg_dept, amphis, salles,
+                           dept_tag, jumelages):
+    ver = st.session_state.get("au_ver", 0)
+    dtag = re.sub(r"\W+", "", dept_tag or "all")[:16]
+    pk = _pe_norm(promo_sel)
+    gid = _au_gid(jumelages)
+    actuel = jumelages[gid[pk]] if pk in gid else None
+    with st.expander("🤝 Jumeler cette promotion avec une ou plusieurs autres (mêmes locaux, même équipe de surveillance)",
+                     expanded=bool(actuel)):
+        st.caption("Sélectionnez une ou plusieurs promotions à placer dans les MÊMES locaux. Chaque promotion garde ses "
+                   "propres étudiants : les listes Excel, les PV et les EDT restent séparés par promotion, avec le même "
+                   "contenu qu'avant (seul le lieu commun est mentionné). Une seule équipe surveille chaque local jumelé : "
+                   "1 Permanent responsable + 1 Vacataire, avec la possibilité d'ajouter un surveillant Permanent ou "
+                   "Vacataire (3 surveillants).")
+        defaut = actuel["promos"] if actuel else [promo_sel]
+        membres = st.multiselect("🎓 Promotions jumelées", promos_unites, default=[p for p in defaut if p in promos_unites],
+                                 key=_surv_cle(f"au_jm_membres_{dtag}_{pk}_{ver}", promos_unites + defaut))
+        if promo_sel not in membres:
+            st.info(f"{promo_sel} n'est pas dans la sélection : le jumelage ne la concerne pas.")
+        if len(membres) < 2:
+            st.caption("Sélectionnez au moins deux promotions.")
+            if actuel and st.button("🧹 Dissocier ce jumelage", key=f"au_jm_diss_{dtag}_{pk}_{ver}"):
+                _au_jumelages_sauver(dept_tag, [g for g in jumelages if g is not actuel])
+                st.session_state["au_ver"] = ver + 1
+                _au_flash("Jumelage dissocié : reconfigurez les locaux de chaque promotion (ils sont encore identiques).")
+                st.rerun()
+            return
+        gid_t = {_pe_norm(p): 0 for p in membres}
+        pris = {}
+        for p in membres:
+            for l, ps in _au_locaux_pris_par_autres(cfg_dept, slots_par_promo, _pe_norm(p), gid_t).items():
+                pris.setdefault(l, [])
+                pris[l] += [x for x in ps if x not in pris[l]]
+        cfgs = [cfg_dept.get(_pe_norm(p), {}) for p in membres]
+        saved = list(cfgs[0].get("lieux", [])) if cfgs and all(set(c.get("lieux", [])) == set(cfgs[0].get("lieux", []))
+                                                                 for c in cfgs) else []
+        opt_a = sorted(set(a for a in amphis if a not in pris) | {x for x in saved if x in amphis}, key=_pe_cle_nat)
+        opt_s = sorted(set(s_ for s_ in salles if s_ not in pris) | {x for x in saved if x in salles}, key=_pe_cle_nat)
+        if pris:
+            with st.expander("🚫 Locaux déjà réservés par d'autres promotions sur des créneaux qui se recoupent"):
+                for l, ps in sorted(pris.items(), key=lambda kv: _pe_cle_nat(kv[0])):
+                    st.warning(f"{l} : {', '.join(ps)}")
+        cle = f"{dtag}_{'-'.join(_pe_norm(p) for p in membres)}_{ver}"
+        ca, cs = st.columns(2)
+        sel_a = ca.multiselect(f"🏛️ Amphis communs ({len(opt_a)} disponible(s))", opt_a,
+                               default=[x for x in saved if x in opt_a], key=f"au_jm_amphis_{cle}")
+        sel_s = cs.multiselect(f"🏫 Salles communes ({len(opt_s)} disponible(s))", opt_s,
+                               default=[x for x in saved if x in opt_s], key=f"au_jm_salles_{cle}")
+        lieux = sel_a + sel_s
+        if not lieux:
+            st.info("Sélectionnez au moins un amphi ou une salle communs.")
+            return
+        effs = {p: len(_au_matricules(etu_par_promo.get(_pe_norm(p)))) for p in membres}
+        if min(effs.values()) == 0:
+            st.warning("Une promotion sélectionnée n'a aucun étudiant à inscription validée.")
+            return
+        colonnes = {}
+        for p in membres:
+            sv = cfg_dept.get(_pe_norm(p), {}).get("effectifs") or {}
+            if set(sv) == set(lieux) and sum(int(v) for v in sv.values()) == effs[p]:
+                colonnes[p] = [int(sv[l]) for l in lieux]
+            else:
+                eq = _au_repartir_equilibre(effs[p], lieux)
+                colonnes[p] = [eq[l] for l in lieux]
+        st.markdown("**✏️ Nombre d'étudiants de chaque promotion dans chaque local commun**")
+        base = pd.DataFrame({"Local": lieux, "Type": [_au_type_local(l) for l in lieux], **colonnes})
+        ed = st.data_editor(
+            base, hide_index=True, use_container_width=True, disabled=["Local", "Type"],
+            column_config={p: st.column_config.NumberColumn(p, min_value=0, max_value=int(effs[p]), step=1, required=True)
+                           for p in membres},
+            key=f"au_jm_eff_{cle}_{'|'.join(lieux)}")
+        ok = True
+        for p in membres:
+            tot = int(ed[p].sum())
+            if tot != effs[p]:
+                ok = False
+                st.error(f"{p} : {tot} étudiant(s) répartis pour un effectif de {effs[p]}.")
+        st.caption("Total par local : " + " · ".join(f"{r['Local']} {int(sum(r[p] for p in membres))}"
+                                                     for _, r in ed.iterrows()))
+        e1, e2 = st.columns(2)
+        nb_extra = int(e1.number_input("Surveillants supplémentaires par local (1 = 3 surveillants)", 0, 5,
+                                       int(actuel["nb_extra"]) if actuel else 0, key=f"au_jm_extra_{cle}"))
+        opts_st = ["Au choix", "Permanent", "Vacataire"]
+        statut_x = e2.selectbox("Statut du surveillant supplémentaire", opts_st,
+                                index=opts_st.index(actuel["statut_extra"]) if actuel else 0, key=f"au_jm_stat_{cle}")
+        st.info(f"Chaque local commun sera surveillé par {2 + nb_extra} enseignant(s) : 1 Permanent responsable, "
+                f"1 Vacataire" + (f" et {nb_extra} supplémentaire(s) ({statut_x})." if nb_extra else "."))
+        if st.button("💾 Enregistrer le jumelage", key=f"au_jm_save_{cle}", type="primary", disabled=not ok):
+            horodatage = datetime.now().isoformat(timespec="seconds")
+            for p in membres:
+                cfg_dept[_pe_norm(p)] = {
+                    "promo": p, "lieux": list(lieux),
+                    "effectifs": {l: int(ed.loc[ed["Local"] == l, p].iloc[0]) for l in lieux},
+                    "affectation": None, "maj": horodatage, "jumele": True}
+            cles_m = {_pe_norm(p) for p in membres}
+            restants = [g for g in jumelages if not ({_pe_norm(p) for p in g["promos"]} & cles_m)]
+            restants.append({"promos": list(membres), "nb_extra": nb_extra, "statut_extra": statut_x})
+            _au_cfg_sauver()
+            _au_jumelages_sauver(dept_tag, restants)
+            st.session_state["au_ver"] = ver + 1
+            _au_flash(f"Jumelage enregistré : {' + '.join(membres)} dans {', '.join(lieux)} "
+                      f"({2 + nb_extra} surveillants par local, listes séparées).")
+            st.rerun()
+        if actuel and st.button("🧹 Dissocier ce jumelage", key=f"au_jm_diss2_{cle}"):
+            _au_jumelages_sauver(dept_tag, [g for g in jumelages if g is not actuel])
+            st.session_state["au_ver"] = ver + 1
+            _au_flash("Jumelage dissocié : reconfigurez les locaux de chaque promotion (ils sont encore identiques).")
             st.rerun()
 
 
