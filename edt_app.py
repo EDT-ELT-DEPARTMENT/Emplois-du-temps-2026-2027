@@ -29693,9 +29693,6 @@ def _pe_params_defaut():
         # Créneaux autorisés par défaut pour chaque promotion lors de la répartition auto.
         # Une promotion absente de ce dictionnaire conserve tous les créneaux généraux.
         "creneaux_par_promo": {},
-        # Demi-journée autorisée par promotion : MATIN ou APRES_MIDI.
-        # Une promotion non renseignée conserve tous les créneaux généraux.
-        "demi_journee_par_promo": {},
         # Créneau préféré pour la programmation automatique des matières communes.
         # Les matières communes restent obligatoirement l'après-midi.
         "creneau_commun_defaut": "13h30 - 15h30",
@@ -29751,14 +29748,6 @@ def _pe_normaliser_store(data):
     store["params"]["creneaux_par_promo"] = {
         _pe_txt(p): [_pe_txt(c) for c in (liste or []) if _pe_txt(c)]
         for p, liste in mapping_creneaux.items() if _pe_txt(p) and isinstance(liste, (list, tuple, set))
-    }
-    mapping_demi = store["params"].get("demi_journee_par_promo", {})
-    if not isinstance(mapping_demi, dict):
-        mapping_demi = {}
-    store["params"]["demi_journee_par_promo"] = {
-        _pe_txt(p): _pe_txt(v).upper()
-        for p, v in mapping_demi.items()
-        if _pe_txt(p) and _pe_txt(v).upper() in {"MATIN", "APRES_MIDI"}
     }
     return store
 
@@ -29818,60 +29807,6 @@ def _pe_creneaux(params):
             res.append(c)
     res.sort(key=lambda c: (_pe_plage(c) or (9999, 9999)))
     return res
-
-
-def _pe_slots_demi_journee(slots, demi_journee):
-    """Retourne les créneaux du matin ou de l'après-midi sans modifier l'ordre général."""
-    slots = list(slots or [])
-    matin, apres_midi = [], []
-    for c in slots:
-        plage = _pe_plage(c)
-        if plage and plage[0] >= 12 * 60:
-            apres_midi.append(c)
-        else:
-            matin.append(c)
-    # Si une configuration personnalisée ne permet pas de distinguer les deux
-    # périodes par l'heure (ex. deux créneaux atypiques), séparation chronologique.
-    if slots and (not matin or not apres_midi) and len(slots) >= 2:
-        milieu = (len(slots) + 1) // 2
-        matin, apres_midi = slots[:milieu], slots[milieu:]
-    return matin if _pe_txt(demi_journee).upper() == "MATIN" else apres_midi
-
-
-def _pe_groupes_promotions_communes(store, promos):
-    """Regroupe les promotions liées par au moins une matière commune synchronisée."""
-    promos = list(promos or [])
-    parent = {_pe_norm(p): _pe_norm(p) for p in promos}
-    libelles = {_pe_norm(p): p for p in promos}
-
-    def trouver(x):
-        while parent.get(x, x) != x:
-            parent[x] = parent.get(parent[x], parent[x])
-            x = parent[x]
-        return x
-
-    def unir(a, b):
-        a, b = trouver(a), trouver(b)
-        if a != b:
-            parent[b] = a
-
-    groupes = {}
-    for _k, e in _pe_actives(store):
-        g = _pe_txt(e.get("groupe", ""))
-        p = _pe_norm(e.get("promo", ""))
-        if g and p in parent:
-            groupes.setdefault(g, set()).add(p)
-    for membres in groupes.values():
-        membres = list(membres)
-        for p in membres[1:]:
-            unir(membres[0], p)
-    blocs = {}
-    for pk in parent:
-        blocs.setdefault(trouver(pk), []).append(libelles[pk])
-    return sorted(
-        [sorted(v, key=_pe_cle_nat) for v in blocs.values()],
-        key=lambda g: (_pe_cle_nat(g[0]), len(g))
-    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -30739,18 +30674,6 @@ def _pe_verifier(store, params, membres, date_iso, creneau, dispos=None, slots=N
         erreurs.append(f"Le créneau « {creneau} » ne fait pas partie des créneaux définis.")
     if erreurs:
         return erreurs
-    demi_par_promo = params.get("demi_journee_par_promo", {}) or {}
-    for k in membres:
-        promo_demi = ep[k]["promo"]
-        demi = demi_par_promo.get(promo_demi)
-        if demi and creneau not in _pe_slots_demi_journee(_pe_creneaux(params), demi):
-            libelle_demi = "matin" if demi == "MATIN" else "après-midi"
-            erreurs.append(
-                f"{promo_demi} est affectée à la demi-journée « {libelle_demi} » : "
-                f"le créneau « {creneau} » n'est pas autorisé."
-            )
-    if erreurs:
-        return erreurs
     mset = set(membres)
     actives = list(_pe_actives(store))
     for k in membres:
@@ -30932,43 +30855,21 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
 
     for m in unites:
         promo_txt, mat_txt = _decrire(m)
-        # Les matières ordinaires respectent les créneaux personnalisés et,
-        # lorsqu'elle est définie, la demi-journée de leur promotion.
-        # Une matière commune doit conserver un créneau compatible pour TOUTES
-        # les promotions liées : les demi-journées incompatibles sont donc exclues.
+        # Pour les matières ordinaires, les créneaux personnalisés par promotion
+        # continuent de s'appliquer. Pour une matière commune, le créneau préféré
+        # choisi par l'administrateur est essayé en premier, matin ou après-midi,
+        # puis les autres créneaux généraux sont utilisés en secours.
         est_commune = len(m) > 1
-        demi_par_promo = params.get("demi_journee_par_promo", {}) or {}
         if est_commune:
-            promos_unite = [ep[k]["promo"] for k in m]
-            contraintes_demi = []
-            for k in m:
-                promo_m = ep[k]["promo"]
-                autorise = set(slots)
-                choix_promo = creneaux_par_promo.get(promo_m)
-                if choix_promo:
-                    autorise &= set(choix_promo)
-                if demi_par_promo.get(promo_m):
-                    autorise &= set(_pe_slots_demi_journee(slots, demi_par_promo[promo_m]))
-                contraintes_demi.append(autorise)
-            if any(demi_par_promo.get(p) for p in promos_unite):
-                autorisations_communes = set.intersection(*contraintes_demi) if contraintes_demi else set(slots)
-                slots_unite = [slot for slot in slots if slot in autorisations_communes]
-                slot_commun_defaut = _pe_txt(params.get("creneau_commun_defaut", ""))
-                slots_unite.sort(key=lambda slot: (slot != slot_commun_defaut, slots.index(slot)))
-            else:
-                slot_commun_defaut = _pe_txt(params.get("creneau_commun_defaut", ""))
-                slots_unite = ([slot_commun_defaut] if slot_commun_defaut in slots else [])
-                slots_unite.extend(slot for slot in slots if slot not in slots_unite)
+            slot_commun_defaut = _pe_txt(params.get("creneau_commun_defaut", ""))
+            slots_unite = ([slot_commun_defaut] if slot_commun_defaut in slots else [])
+            slots_unite.extend(slot for slot in slots if slot not in slots_unite)
         else:
             autorisations = []
             for k in m:
                 promo_m = ep[k]["promo"]
                 choix = creneaux_par_promo.get(promo_m)
-                autorise = set(choix) if choix else set(slots)
-                demi = demi_par_promo.get(promo_m)
-                if demi:
-                    autorise &= set(_pe_slots_demi_journee(slots, demi))
-                autorisations.append(autorise)
+                autorisations.append(set(choix) if choix else set(slots))
             slots_unite = [slot for slot in slots if all(slot in choix for choix in autorisations)]
 
         programmes = [k for k in m if _pe_est_programme(ep[k])]
@@ -30979,15 +30880,13 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
                 _pe_est_programme(ep[k]) and (ep[k]["date"], ep[k]["creneau"]) == sched
                 for k in m
             )
-            # Une programmation existante est conservée uniquement si elle
-            # respecte aussi la demi-journée désormais attribuée à la promotion.
-            # Si elle est hors de la demi-journée autorisée, elle est reprogrammée
-            # automatiquement dans les créneaux admissibles ci-dessous.
-            if tous_identiques and sched[1] in slots_unite:
+            # Une matière commune déjà programmée est conservée, qu'elle soit
+            # placée le matin ou l'après-midi, dès lors que ses entrées sont synchronisées.
+            if tous_identiques:
                 resultat["conserves"] += 1
                 continue
-            elif not tous_identiques and sched[1] in slots_unite:
-                erreurs = _pe_verifier(store, params, m, sched[0], sched[1], dispos_set, slots_unite)
+            else:
+                erreurs = _pe_verifier(store, params, m, sched[0], sched[1], dispos_set, slots)
                 if erreurs:
                     resultat["non_resolues"].append(
                         {"Promotion": promo_txt, "Matière": mat_txt, "Raison": " ".join(erreurs)})
@@ -30995,8 +30894,6 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
                     _pe_poser(store, m, sched[0], sched[1])
                     resultat["places"] += 1
                 continue
-            # Sinon, on efface l'ancienne programmation et on cherche un
-            # nouveau couple date/créneau compatible avec la demi-journée.
 
         for k in m:
             ep[k]["date"] = ""
@@ -31130,14 +31027,6 @@ def _pe_controle(store, params):
             if e["creneau"] not in slots:
                 issues.append({"Promotion": promo, "Problème": "Créneau non défini",
                                "Détail": f"« {e['matiere']} » : {e['creneau']}."})
-            demi = (params.get("demi_journee_par_promo", {}) or {}).get(promo)
-            if demi and e["creneau"] not in _pe_slots_demi_journee(slots, demi):
-                libelle_demi = "matin" if demi == "MATIN" else "après-midi"
-                issues.append({
-                    "Promotion": promo, "Problème": "Demi-journée non respectée",
-                    "Détail": f"« {e['matiere']} » est programmée à {e['creneau']} alors que "
-                              f"{promo} est affectée à la demi-journée {libelle_demi}."
-                })
             par_date.setdefault(e["date"], []).append(e)
         for d, items in par_date.items():
             if len(items) > mx:
@@ -32590,116 +32479,6 @@ def run_programmation_examens():
                 })
             st.dataframe(pd.DataFrame(_lignes_mapping_cren), hide_index=True, use_container_width=True)
 
-        # Affectation des promotions à une demi-journée complète.
-        # Les créneaux précis du matin et de l'après-midi sont déduits de leurs heures.
-        st.markdown("**🌅 Affectation des promotions : matin ou après-midi**")
-        st.caption(
-            "Une promotion peut être limitée aux créneaux du matin ou à ceux de l'après-midi. "
-            "Avec les quatre créneaux standards, le matin correspond aux deux premiers créneaux "
-            "(08h30–10h30 et 11h00–13h00) et l'après-midi aux deux derniers "
-            "(13h30–15h30 et 16h00–18h00). Cette contrainte est appliquée à la programmation "
-            "manuelle et à la répartition automatique. Une matière commune doit respecter la même "
-            "demi-journée pour toutes les promotions liées."
-        )
-        _mapping_demi = params.setdefault("demi_journee_par_promo", {})
-        _slots_matin_ui = _pe_slots_demi_journee(_cren_opts_ui, "MATIN")
-        _slots_apm_ui = _pe_slots_demi_journee(_cren_opts_ui, "APRES_MIDI")
-        _eff_demi_ui = _pe_effectifs_promos(_promos_cren) if _promos_cren else {}
-        with st.expander("⚙️ Configurer ou répartir automatiquement les demi-journées", expanded=False):
-            st.dataframe(
-                pd.DataFrame([
-                    {
-                        "Promotion": _p_demi,
-                        "Effectif inscrit validé": int(_eff_demi_ui.get(_p_demi, 0)),
-                        "Demi-journée attribuée": _mapping_demi.get(_p_demi, "Tous les créneaux"),
-                    }
-                    for _p_demi in _promos_cren
-                ]),
-                hide_index=True, use_container_width=True
-            )
-            _d1, _d2 = st.columns(2)
-            _promos_demi_sel = _d1.multiselect(
-                "🎓 Promotions à affecter", _promos_cren,
-                key=f"pe_p_demi_promos_{pver}_{len(_mapping_demi)}"
-            )
-            _demi_choisie = _d2.selectbox(
-                "🕒 Demi-journée", ["MATIN", "APRES_MIDI"],
-                format_func=lambda v: "☀️ Matin" if v == "MATIN" else "🌇 Après-midi",
-                key=f"pe_p_demi_val_{pver}"
-            )
-            _da, _db = st.columns(2)
-            if _da.button(
-                "✅ Appliquer la demi-journée aux promotions sélectionnées",
-                key=f"pe_p_demi_apply_{pver}",
-                disabled=not _promos_demi_sel or not (_slots_matin_ui if _demi_choisie == "MATIN" else _slots_apm_ui),
-                use_container_width=True,
-            ):
-                for _p_demi in _promos_demi_sel:
-                    _mapping_demi[_p_demi] = _demi_choisie
-                _pe_sauver(store)
-                st.session_state["pe_params_ver"] = pver + 1
-                st.session_state["pe_ver"] = ver + 1
-                _pe_flash("success", f"Demi-journée enregistrée pour : {', '.join(_promos_demi_sel)}.")
-                st.rerun()
-
-            if _db.button(
-                "🪄 Répartir automatiquement : petites promotions le matin",
-                key=f"pe_p_demi_auto_{pver}",
-                disabled=not _promos_cren or not _slots_matin_ui or not _slots_apm_ui,
-                use_container_width=True,
-                help="Les promotions liées par une matière commune restent dans la même demi-journée. "
-                     "Les groupes ayant les plus petits effectifs sont affectés au matin ; les autres à l'après-midi."
-            ):
-                _groupes_demi = _pe_groupes_promotions_communes(store, _promos_cren)
-                _groupes_demi = [
-                    g for g in _groupes_demi if g
-                ]
-                _groupes_demi.sort(
-                    key=lambda g: (
-                        sum(int(_eff_demi_ui.get(p, 0)) for p in g),
-                        max([int(_eff_demi_ui.get(p, 0)) for p in g] or [0]),
-                        _pe_cle_nat(g[0])
-                    )
-                )
-                _nb_matin_demi = (len(_groupes_demi) + 1) // 2
-                _mapping_demi.clear()
-                for _i_demi, _g_demi in enumerate(_groupes_demi):
-                    _val_demi = "MATIN" if _i_demi < _nb_matin_demi else "APRES_MIDI"
-                    for _p_demi in _g_demi:
-                        _mapping_demi[_p_demi] = _val_demi
-                _pe_sauver(store)
-                st.session_state["pe_params_ver"] = pver + 1
-                st.session_state["pe_ver"] = ver + 1
-                _pe_flash(
-                    "success",
-                    "Répartition automatique terminée : "
-                    + ", ".join(
-                        f"{p} ({_eff_demi_ui.get(p, 0)} étudiants : "
-                        f"{'matin' if v == 'MATIN' else 'après-midi'})"
-                        for p, v in sorted(_mapping_demi.items(), key=lambda kv: _pe_cle_nat(kv[0]))
-                    )
-                )
-                st.rerun()
-
-            _promos_demi_reset = _db.multiselect(
-                "↩️ Promotions à libérer (tous les créneaux)",
-                sorted(_mapping_demi, key=_pe_cle_nat),
-                key=f"pe_p_demi_reset_sel_{pver}_{len(_mapping_demi)}"
-            )
-            if st.button(
-                "↩️ Rétablir tous les créneaux pour ces promotions",
-                key=f"pe_p_demi_reset_{pver}",
-                disabled=not _promos_demi_reset,
-                use_container_width=True,
-            ):
-                for _p_demi in _promos_demi_reset:
-                    _mapping_demi.pop(_p_demi, None)
-                _pe_sauver(store)
-                st.session_state["pe_params_ver"] = pver + 1
-                st.session_state["pe_ver"] = ver + 1
-                _pe_flash("success", "Demi-journée supprimée pour : " + ", ".join(_promos_demi_reset))
-                st.rerun()
-
         c3, c4 = st.columns(2)
         nmax = c3.number_input("🔢 Maximum d'examens par jour et par promotion (valeur par défaut)", min_value=1, max_value=6,
                                value=int(params.get("max_par_jour", 2)), step=1, key=f"pe_p_max_{pver}")
@@ -32993,16 +32772,10 @@ def run_programmation_examens():
         map_date[_pe_label_date(d) + " ⚠ hors période"] = d
     inv_date = {v: lab for lab, v in map_date.items()}
     map_cren = {_PE_AUCUN: ""}
-    demi_promo_selectionnee = (params.get("demi_journee_par_promo", {}) or {}).get(promo)
-    slots_promo_autorises = (
-        _pe_slots_demi_journee(slots, demi_promo_selectionnee)
-        if demi_promo_selectionnee else slots
-    )
-    for c in slots_promo_autorises:
+    for c in slots:
         map_cren[c] = c
     for c in sorted(used_cren):
-        if c not in map_cren.values():
-            map_cren[c + " ⚠ hors demi-journée"] = c
+        map_cren[c + " ⚠"] = c
     inv_cren = {v: lab for lab, v in map_cren.items()}
 
     lignes = []
@@ -33030,14 +32803,7 @@ def run_programmation_examens():
 
     st.markdown(f"### 📋 Matières de {promo} — {sp['prog']} / {sp['total']} programmées")
     st.caption("Modifiez la date et/ou le créneau d'une matière directement dans le tableau, puis cliquez sur "
-               "« Enregistrer ». Les règles (jours exclus, créneaux définis, demi-journée attribuée, maximum par jour, "
-               "chevauchements et synchronisation des matières communes) sont vérifiées.")
-    if demi_promo_selectionnee:
-        st.info(
-            f"🕒 {promo} est affectée à la demi-journée "
-            f"{'☀️ MATIN' if demi_promo_selectionnee == 'MATIN' else '🌇 APRÈS-MIDI'} : "
-            "seuls les créneaux correspondants sont proposés."
-        )
+               "« Enregistrer ». Les règles (jours exclus, créneaux définis, maximum par jour, chevauchements) sont vérifiées.")
     edite = st.data_editor(
         df_tab, hide_index=True, use_container_width=True, key=f"pe_editor_{dtag}_{promo}_{ver}",
         disabled=["Matière", "Chargé de matière", "Promotion", "Matière commune", "Statut"],
@@ -35168,7 +34934,7 @@ def _au_archive_complete(df_planning, df_etu_src, dept_label, personnel, compteu
     horodatage = datetime.now().strftime("%d_%m_%Y")
     promos = _surv_promos_individuelles(df_planning)
     noms = sorted({n for _, r in df_planning.iterrows() for n in _au_noms_surveillants(r)}, key=str.casefold)
-    total = max(1, len(promos) + len(noms) + 4 + len(promos))
+    total = max(1, len(promos) + len(noms) + 4)
     fait = 0
 
     def _avancer(texte):
@@ -35232,25 +34998,9 @@ def _au_archive_complete(df_planning, df_etu_src, dept_label, personnel, compteu
             pdf_pv = _au_pv_pdf_bytes(lignes_pv, df_etu_src, dept_label=dept_label, personnel=personnel)
             if pdf_pv:
                 z.writestr("05_PV_surveillance/PV_surveillance_TOUS.pdf", pdf_pv)
-            pdf_pv_promo = _au_pv_promotions_pdf_bytes(
-                lignes_pv, df_etu_src, dept_label=dept_label, personnel=personnel
-            )
-            if pdf_pv_promo:
-                z.writestr("05_PV_surveillance/PV_recapitulatif_TOUTES_LES_PROMOTIONS.pdf", pdf_pv_promo)
-            promos_pv = _surv_promos_individuelles(df_planning)
-            for promo_pv in promos_pv:
-                lignes_pv_promo = [
-                    dict(r) for r in lignes_pv
-                    if _pe_norm(promo_pv) in {_pe_norm(p) for p in _surv_parts_promotion(r.get("Promotion", ""))}
-                ]
-                pdf_pv_promo_ind = _au_pv_promotions_pdf_bytes(
-                    lignes_pv_promo, df_etu_src, dept_label=dept_label, personnel=personnel
-                )
-                if pdf_pv_promo_ind:
-                    z.writestr(
-                        f"05_PV_surveillance/par_promotion/PV_recap_{_surv_nom_fichier(promo_pv)}.pdf",
-                        pdf_pv_promo_ind
-                    )
+            pdf_rec = _au_pv_recap_pdf_bytes(lignes_pv, df_etu_src, dept_label=dept_label, personnel=personnel)
+            if pdf_rec:
+                z.writestr("05_PV_surveillance/PV_recapitulatifs_par_promotion.pdf", pdf_rec)
         except Exception:
             pass
         _avancer("PV de surveillance")
@@ -35560,283 +35310,274 @@ def _au_pv_archive_zip(lignes, df_etu_src=None, **kw):
     return tampon.getvalue()
 
 
-def _au_pv_promotions_pdf_bytes(lignes, df_etu_src=None, dept_label="",
-                                universite="Université Djillali Liabès de Sidi Bel Abbès",
-                                faculte="Faculté de Génie Électrique", annee_univ="2026-2027",
-                                session="Session normale", personnel=None):
-    """PV récapitulatif : un document par promotion, toutes matières/localisations,
-    toutes les équipes de surveillance et une seule liste nominative commune pour l'émargement."""
+# ─────────────────────────────────────────────────────────────────────────────
+# 📋 PV RÉCAPITULATIF PAR PROMOTION (toutes les matières, tous les surveillants, émargement commun)
+# ─────────────────────────────────────────────────────────────────────────────
+def _au_pv_recap_pdf_bytes(lignes, df_etu_src=None, dept_label="",
+                           universite="Université Djillali Liabès de Sidi Bel Abbès",
+                           faculte="Faculté de Génie Électrique", annee_univ="2026-2027", session="Session normale",
+                           remplacements=None, personnel=None):
+    """PDF paysage : un PV récapitulatif par promotion.
+
+    Contenu : identification de la promotion, tableau de TOUTES les matières (date, horaire, locaux) avec tous les
+    surveillants de chaque local et le champ « Remplacé par », puis UNE liste commune des étudiants de la promotion
+    avec une colonne d'émargement par matière (le local de l'étudiant est rappelé dans chaque case), incidents et
+    signatures."""
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.units import mm
     from reportlab.lib.styles import ParagraphStyle
-    from reportlab.lib.enums import TA_CENTER
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, Image
-    from reportlab.graphics.barcode import qr
-    from reportlab.graphics.shapes import Drawing
-
-    if not lignes:
-        return b""
+    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+    from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, Paragraph, Spacer, Table, TableStyle,
+                                    PageBreak, Image, KeepTogether, Flowable)
+    from reportlab.pdfgen import canvas as _canvas
 
     police, gras = _surv_police_pdf()
-    bleu = colors.HexColor("#1e3a8a")
-    clair = colors.HexColor("#eef2ff")
-    gris = colors.HexColor("#475569")
-    bord = colors.HexColor("#94a3b8")
-    largeur = A4[0] - 30 * mm
+    bleu, gris, clair = colors.HexColor("#1e3a8a"), colors.HexColor("#475569"), colors.HexColor("#eef2ff")
+    remplacements = remplacements or {}
     logo = _au_pv_logo_chemin()
+    L = 267 * mm            # largeur utile en paysage
 
-    def _style(nom, **kw):
-        base = dict(fontName=police, fontSize=7.2, leading=9, textColor=colors.HexColor("#0f172a"))
+    def sty(nom, **kw):
+        base = dict(fontName=police, fontSize=8.5, leading=11, textColor=colors.HexColor("#0f172a"))
         base.update(kw)
         return ParagraphStyle(nom, **base)
 
-    s_cell = _style("pvpromo_cell")
-    s_small = _style("pvpromo_small", fontSize=6.3, leading=7.6, textColor=gris)
-    s_head = _style("pvpromo_head", fontName=gras, fontSize=7, leading=8.2,
-                    textColor=colors.white, alignment=TA_CENTER)
-    s_title = _style("pvpromo_title", fontName=gras, fontSize=14, leading=17,
-                     alignment=TA_CENTER, textColor=bleu)
-    s_center = _style("pvpromo_center", alignment=TA_CENTER)
+    s_norm, s_petit = sty("n"), sty("p", fontSize=7.5, leading=9.5, textColor=gris)
+    s_titre = sty("t", fontName=gras, fontSize=15, leading=18, alignment=TA_CENTER, textColor=bleu)
+    s_sous = sty("s", fontSize=9, alignment=TA_CENTER, textColor=gris)
+    s_h = sty("h", fontName=gras, fontSize=9.5, leading=12, textColor=colors.white)
+    s_cg = sty("cg", fontName=gras)
+    s_c = sty("c", alignment=TA_CENTER)
+    s_univ = sty("u", fontName=gras, fontSize=10, leading=12, alignment=TA_CENTER, textColor=bleu)
 
-    def _p(v, style=s_cell):
-        return Paragraph(_xml_escape_grp(_pe_txt(v) or "—").replace("\n", "<br/>"), style)
+    class _Ref(Flowable):
+        def __init__(self, ref):
+            super().__init__()
+            self.ref = ref
+            self.width = self.height = 0
 
-    def _bandeau(txt):
-        t = Table([[Paragraph(_xml_escape_grp(txt), _style("pvpromo_band", fontName=gras,
-                                                           fontSize=8, leading=10, textColor=colors.white))]],
-                  colWidths=[largeur])
-        t.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), bleu),
-            ("LEFTPADDING", (0, 0), (-1, -1), 5),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ]))
-        return t
+        def draw(self):
+            self.canv._pv_ref = self.ref
 
-    std = _etu_standard(df_etu_src) if df_etu_src is not None and not getattr(df_etu_src, "empty", True) else pd.DataFrame()
-    if not std.empty and "Matricule" in std.columns:
-        index = std[std["Matricule"].map(_pe_txt).ne("")].drop_duplicates("Matricule").set_index("Matricule")
-    else:
-        index = pd.DataFrame(columns=["Nom", "Prénom", "Groupe"]).rename_axis("Matricule")
+    class _Numerote(_canvas.Canvas):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self._pages = []
 
-    par_promo = defaultdict(list)
-    for ligne in lignes:
-        for promo in _surv_parts_promotion(ligne.get("Promotion", "")):
-            copie = dict(ligne)
-            copie["Promotion"] = promo
-            par_promo[promo].append(copie)
+        def showPage(self):
+            self._pages.append(dict(self.__dict__))
+            self._startPage()
 
-    tampon = io.BytesIO()
-    doc = SimpleDocTemplate(
-        tampon, pagesize=A4, rightMargin=15 * mm, leftMargin=15 * mm,
-        topMargin=12 * mm, bottomMargin=14 * mm,
-        title="PV récapitulatifs de surveillance par promotion",
-        author=universite
-    )
-    histoire = []
+        def save(self):
+            total = len(self._pages)
+            for etat in self._pages:
+                self.__dict__.update(etat)
+                self.setFont(police, 7)
+                self.setFillColor(gris)
+                self.drawString(15 * mm, 9 * mm, f"{getattr(self, '_pv_ref', '')} · Document généré le "
+                                                 f"{datetime.now().strftime('%d/%m/%Y %H:%M')}")
+                self.drawRightString(282 * mm, 9 * mm, f"Page {self._pageNumber} / {total}")
+                self.setStrokeColor(colors.HexColor("#cbd5e1"))
+                self.line(15 * mm, 12 * mm, 282 * mm, 12 * mm)
+                super().showPage()
+            super().save()
 
-    for numero, (promo, rows) in enumerate(sorted(par_promo.items(), key=lambda kv: _pe_cle_nat(kv[0])), 1):
-        rows.sort(key=lambda r: (_surv_info_date(r.get("Date", ""))[0],
-                                 _pe_plage(r.get("Heure", "")) or (9999, 9999),
-                                 _pe_norm(r.get("Matière", "")), _pe_cle_nat(r.get("Lieu", ""))))
-        date_min = _surv_info_date(rows[0].get("Date", ""))[2] if rows else ""
-        ref = f"PV-PROMO-{_surv_nom_fichier(promo).upper()}-{numero:03d}"
-
-        centre = [
-            Paragraph("RÉPUBLIQUE ALGÉRIENNE DÉMOCRATIQUE ET POPULAIRE",
-                      _style("pvpromo_rep", fontName=gras, fontSize=7, alignment=TA_CENTER)),
-            Paragraph("Ministère de l'Enseignement Supérieur et de la Recherche Scientifique",
-                      _style("pvpromo_min", fontSize=7, alignment=TA_CENTER)),
-            Paragraph(_xml_escape_grp(universite), _style("pvpromo_univ", fontName=gras,
-                      fontSize=9, alignment=TA_CENTER, textColor=bleu)),
-            Paragraph(_xml_escape_grp(faculte + (f" — Département : {dept_label}" if dept_label else "")),
-                      _style("pvpromo_fac", fontSize=7, alignment=TA_CENTER, textColor=gris)),
-        ]
-        droite = [
-            Paragraph(f"<b>Année universitaire</b><br/>{_xml_escape_grp(annee_univ)}",
-                      _style("pvpromo_year", fontSize=7, alignment=TA_CENTER)),
-            Paragraph(_xml_escape_grp(session), _style("pvpromo_session", fontSize=7,
-                      alignment=TA_CENTER, textColor=gris)),
-        ]
-        logo_cell = ""
+    def _entete():
+        cel_logo = ""
         if logo:
             try:
-                logo_cell = Image(logo, width=20 * mm, height=20 * mm, kind="proportional")
+                cel_logo = Image(logo, width=20 * mm, height=20 * mm, kind="proportional")
             except Exception:
-                logo_cell = ""
-        entete = Table([[logo_cell, centre, droite]], colWidths=[24 * mm, 119 * mm, 37 * mm])
-        entete.setStyle(TableStyle([
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("LINEBELOW", (0, 0), (-1, -1), 1, bleu),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-        ]))
-        histoire.extend([entete, Spacer(1, 5 * mm),
-                         Paragraph("PROCÈS-VERBAL RÉCAPITULATIF DE SURVEILLANCE", s_title),
-                         Paragraph(f"Référence : <b>{_xml_escape_grp(ref)}</b> — Promotion : "
-                                   f"<b>{_xml_escape_grp(promo)}</b>", _style("pvpromo_sub", alignment=TA_CENTER)),
-                         Spacer(1, 3 * mm)])
+                cel_logo = ""
+        centre = [Paragraph("RÉPUBLIQUE ALGÉRIENNE DÉMOCRATIQUE ET POPULAIRE", sty("r", fontName=gras, fontSize=7.5, alignment=TA_CENTER)),
+                  Paragraph("Ministère de l'Enseignement Supérieur et de la Recherche Scientifique", sty("m", fontSize=7.5, alignment=TA_CENTER)),
+                  Paragraph(universite, s_univ),
+                  Paragraph(" — ".join(x for x in [faculte, dept_label and f"Département : {dept_label}"] if x),
+                            sty("f", fontSize=8, alignment=TA_CENTER, textColor=gris))]
+        droite = [Paragraph(f"<b>Année universitaire</b><br/>{annee_univ}", sty("a", alignment=TA_RIGHT)),
+                  Spacer(1, 2), Paragraph(session, sty("se", alignment=TA_RIGHT, textColor=gris))]
+        t = Table([[cel_logo, centre, droite]], colWidths=[26 * mm, 205 * mm, 36 * mm])
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LINEBELOW", (0, 0), (-1, 0), 1.2, bleu),
+                               ("BOTTOMPADDING", (0, 0), (-1, 0), 6)]))
+        return t
 
-        # Liste des matières et des équipes : une ligne par matière, date, horaire et local.
-        schedule = [[_p(x, s_head) for x in
-                     ("Date", "Horaire", "Matière", "Chargé de matière", "Local", "Tous les surveillants")]]
-        surveillants_uniques = {}
+    def _bandeau(texte):
+        t = Table([[Paragraph(texte, s_h)]], colWidths=[L])
+        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), bleu), ("TOPPADDING", (0, 0), (-1, -1), 3),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+        return t
+
+    index = None
+    if df_etu_src is not None and not getattr(df_etu_src, "empty", True):
+        std = _etu_standard(df_etu_src)
+        index = std[std["Matricule"].ne("")].drop_duplicates("Matricule").set_index("Matricule")
+    else:
+        index = pd.DataFrame(columns=["Nom", "Prénom", "Groupe", "Promotion"]).rename_axis("Matricule")
+
+    par_promo = {}
+    for lg in lignes:
+        for p in [_pe_txt(x) for x in re.split(r"\s*/\s*", _pe_txt(lg.get("Promotion", ""))) if _pe_txt(x)]:
+            par_promo.setdefault(p, []).append(lg)
+
+    cases = "☐" if police != "Helvetica" else "[  ]"
+    histoire = []
+    for promo in sorted(par_promo, key=_pe_cle_nat):
+        rows = par_promo[promo]
+        ref = f"PVR-{re.sub(r'[^A-Za-z0-9]+', '', promo).upper()}"
+        examens = {}
         for r in rows:
-            equipe = _au_equipe_ligne(r, personnel)
-            noms_equipe = []
-            for membre in equipe:
-                nom = _pe_txt(membre.get("nom"))
-                if not nom:
-                    continue
-                statut = _pe_txt(membre.get("statut")) or "—"
-                fonction = _pe_txt(membre.get("fonction")) or "Surveillant"
-                noms_equipe.append(f"{nom} ({statut} — {fonction})")
-                surveillants_uniques.setdefault(_pe_norm(nom), {
-                    "nom": nom, "statut": statut, "fonction": fonction
-                })
-            schedule.append([
-                _p(r.get("Date", "")), _p(r.get("Heure", "")),
-                _p(r.get("Matière", "")),
-                _p(r.get("Chargé de matière", "") or r.get("Responsable du cours (prioritaire)", "")),
-                _p(r.get("Lieu", "")),
-                _p("\n".join(noms_equipe) if noms_equipe else "Aucun surveillant renseigné", s_small),
-            ])
-        ts = Table(schedule, colWidths=[17 * mm, 20 * mm, 38 * mm, 28 * mm, 22 * mm, largeur - 125 * mm],
-                   repeatRows=1, splitByRow=1)
-        ts.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), bleu),
-            ("GRID", (0, 0), (-1, -1), 0.35, bord),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-            ("LEFTPADDING", (0, 0), (-1, -1), 3),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 3),
-            ("TOPPADDING", (0, 0), (-1, -1), 3),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-        ]))
-        histoire.extend([_bandeau(f"1. Récapitulatif de toutes les matières et équipes de surveillance ({len(rows)} affectation(s))"),
-                         ts, Spacer(1, 4 * mm)])
+            examens.setdefault(_au_cle_examen_ligne(r), []).append(r)
+        cles_ex = sorted(examens, key=lambda k: (_surv_info_date(examens[k][0].get("Date", ""))[0],
+                                                 _pe_txt(examens[k][0].get("Heure", "")), k[0]))
+        num = {k: i for i, k in enumerate(cles_ex, 1)}
+        # étudiants de la promotion : liste commune + local de chaque étudiant pour chaque examen
+        local_de = {}
+        for k in cles_ex:
+            for r in examens[k]:
+                for m in _au_matricules_ligne(r, promo, index):
+                    local_de[(m, k)] = _pe_txt(r.get("Lieu", ""))
+        tous = []
+        if df_etu_src is not None and not getattr(df_etu_src, "empty", True):
+            try:
+                tous = _au_matricules(_etu_promo(_etu_standard(df_etu_src), promo))
+            except Exception:
+                tous = []
+        mats_vus = {m for (m, _k) in local_de}
+        tous = list(dict.fromkeys(list(tous) + sorted(mats_vus - set(tous))))
+        etus = []
+        for m in tous:
+            if m in index.index:
+                r_ = index.loc[m]
+                etus.append((m, _pe_txt(r_.get("Nom", "")), _pe_txt(r_.get("Prénom", "")), _pe_txt(r_.get("Groupe", ""))))
+            else:
+                etus.append((m, "", "", ""))
+        etus.sort(key=lambda x: (x[1].casefold(), x[2].casefold(), x[0]))
+        dates = sorted({_pe_txt(examens[k][0].get("Date", "")) for k in cles_ex}, key=lambda d: _surv_info_date(d)[0])
 
-        # Synthèse nominative des surveillants mobilisés pour la promotion.
-        eq_rows = [[_p(x, s_head) for x in ("N°", "Surveillant", "Statut", "Fonction")]]
-        for i, membre in enumerate(sorted(surveillants_uniques.values(), key=lambda x: _pe_cle_nat(x["nom"])), 1):
-            eq_rows.append([_p(i, s_center), _p(membre["nom"]), _p(membre["statut"]),
-                            _p(membre["fonction"])])
-        if len(eq_rows) == 1:
-            eq_rows.append([_p("—"), _p("Aucun surveillant"), _p("—"), _p("—")])
-        teq = Table(eq_rows, colWidths=[12 * mm, 65 * mm, 35 * mm, largeur - 112 * mm], repeatRows=1)
-        teq.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), bleu),
-            ("GRID", (0, 0), (-1, -1), 0.35, bord),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-            ("LEFTPADDING", (0, 0), (-1, -1), 4),
-            ("TOPPADDING", (0, 0), (-1, -1), 3),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-        ]))
-        histoire.extend([_bandeau(f"2. Liste récapitulative des surveillants ({len(surveillants_uniques)} enseignant(s))"),
-                         teq, Spacer(1, 4 * mm)])
+        histoire.append(_Ref(ref))
+        histoire.append(_entete())
+        histoire.append(Spacer(1, 6))
+        histoire.append(Paragraph("PROCÈS-VERBAL RÉCAPITULATIF DE SURVEILLANCE — SESSION D'EXAMENS", s_titre))
+        histoire.append(Paragraph(f"Promotion <b>{promo}</b> — Référence : <b>{ref}</b>", s_sous))
+        histoire.append(Spacer(1, 6))
+        info = Table([[Paragraph("Promotion", s_cg), Paragraph(promo, s_norm), Paragraph("Effectif", s_cg),
+                       Paragraph(str(len(etus)), s_norm), Paragraph("Nombre de matières", s_cg),
+                       Paragraph(str(len(cles_ex)), s_norm), Paragraph("Période", s_cg),
+                       Paragraph(f"{dates[0]} → {dates[-1]}" if dates else "—", s_norm)]],
+                     colWidths=[24 * mm, 36 * mm, 22 * mm, 24 * mm, 36 * mm, 24 * mm, 20 * mm, 81 * mm])
+        info.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+                                  ("BACKGROUND", (0, 0), (0, 0), clair), ("BACKGROUND", (2, 0), (2, 0), clair),
+                                  ("BACKGROUND", (4, 0), (4, 0), clair), ("BACKGROUND", (6, 0), (6, 0), clair),
+                                  ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
+        histoire.append(info)
+        histoire.append(Spacer(1, 6))
 
-        # Une liste commune et exhaustive : tous les étudiants validés de la promotion,
-        # hors congé académique, sans doublon. En secours, on reconstitue la liste
-        # depuis l'union des matricules réellement affectés aux locaux des examens.
-        roster = {}
-        try:
-            etu_promo_pv = _etu_promo(std, promo) if not std.empty else pd.DataFrame()
-        except Exception:
-            etu_promo_pv = pd.DataFrame()
-        if etu_promo_pv is not None and not etu_promo_pv.empty:
-            for _, etu_pv in etu_promo_pv.iterrows():
-                matricule_pv = _pe_txt(etu_pv.get("Matricule", ""))
-                nom_pv = _pe_txt(etu_pv.get("Nom", ""))
-                prenom_pv = _pe_txt(etu_pv.get("Prénom", ""))
-                groupe_pv = _pe_txt(etu_pv.get("Groupe", ""))
-                cle_pv = matricule_pv or ("SANS_MATRICULE|" + _pe_norm(nom_pv) + "|" + _pe_norm(prenom_pv))
-                roster.setdefault(cle_pv, (matricule_pv, nom_pv, prenom_pv, groupe_pv))
-        if not roster:
-            for r in rows:
-                for m, nom, prenom, groupe in _au_pv_lignes_etudiants(r, promo, index):
-                    roster.setdefault(_pe_txt(m), (_pe_txt(m), nom, prenom, groupe))
-        roster = list(roster.values())
-        roster.sort(key=lambda x: (x[1].casefold(), x[2].casefold(), x[0]))
+        # 1. Matières, locaux et surveillants
+        lignes_t = [[Paragraph(x, sty("th", fontName=gras, alignment=TA_CENTER, fontSize=7.5)) for x in
+                     ("N°", "Matière", "Date", "Horaire", "Local", "Étudiants", "Équipe de surveillance",
+                      "Absent ? Remplacé par", "Signatures")]]
+        for k in cles_ex:
+            for r in sorted(examens[k], key=lambda x: _pe_cle_nat(x.get("Lieu", ""))):
+                equipe = _au_equipe_ligne(r, personnel)
+                subst = remplacements.get(_au_cle_ligne(r), {})
+                court = {"Responsable du lieu": "Responsable", "Co-surveillant": "Co-surv.",
+                         "Surveillant supplémentaire": "Suppl."}
+                eq_txt = "<br/>".join(f"<b>{m['nom']}</b> <font color='#475569'>({m['statut'][:4]}. — "
+                                      f"{court.get(m['fonction'], m['fonction'])})</font>" for m in equipe)
+                rempl = "<br/>".join(_pe_txt(subst.get(m["nom"], "")) or "……………………………" for m in equipe)
+                lieu = _pe_txt(r.get("Lieu", ""))
+                if _pe_txt(r.get("Lieu commun avec", "")):
+                    lieu += f"<br/><font size='6.5' color='#475569'>commun avec {_pe_txt(r.get('Lieu commun avec', ''))}</font>"
+                lignes_t.append([Paragraph(str(num[k]), s_c),
+                                 Paragraph(f"<b>{_pe_txt(r.get('Matière', ''))}</b>", s_norm),
+                                 Paragraph(_pe_txt(r.get("Date", "")), s_c), Paragraph(_pe_txt(r.get("Heure", "")), s_c),
+                                 Paragraph(lieu, s_c), Paragraph(str(_au_nb_etudiants_ligne(r)), s_c),
+                                 Paragraph(eq_txt, s_norm), Paragraph(rempl, s_norm),
+                                 Paragraph("<br/>".join("&nbsp;" for _ in equipe), s_norm)])
+        t1 = Table(lignes_t, colWidths=[8 * mm, 44 * mm, 20 * mm, 25 * mm, 22 * mm, 18 * mm, 72 * mm, 40 * mm, 18 * mm],
+                   repeatRows=1)
+        t1.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#94a3b8")),
+                                ("BACKGROUND", (0, 0), (-1, 0), clair), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                                ("TOPPADDING", (0, 1), (-1, -1), 4), ("BOTTOMPADDING", (0, 1), (-1, -1), 4)]))
+        histoire.append(_bandeau("1. Matières, locaux et surveillants — en cas d'absence, inscrire l'enseignant « Remplacé par »"))
+        histoire.append(t1)
+        histoire.append(Spacer(1, 6))
+
+        # 2. Incidents
+        inc = Table([[Paragraph("Incidents / fraudes / observations générales de la session :", s_norm)], [""], [""]],
+                    colWidths=[L], rowHeights=[7 * mm, 9 * mm, 9 * mm])
+        inc.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#94a3b8")),
+                                 ("LINEBELOW", (0, 0), (-1, 1), 0.3, colors.HexColor("#cbd5e1"))]))
+        sig = Table([[Paragraph("<b>Chargé(s) de matière</b><br/>(visa)", s_c), Paragraph("<b>Responsable de promotion</b><br/>(visa)", s_c),
+                      Paragraph("<b>Chef de département</b><br/>(visa et cachet)", s_c)]],
+                    colWidths=[89 * mm] * 3, rowHeights=[22 * mm])
+        sig.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#94a3b8")),
+                                 ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+                                 ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        histoire.append(KeepTogether([_bandeau("2. Incidents et observations"), inc, Spacer(1, 6),
+                                      _bandeau("3. Signatures"), sig]))
+
+        # 4. Liste commune d'émargement
         histoire.append(PageBreak())
-        histoire.extend([
-            entete, Spacer(1, 4 * mm),
-            Paragraph("LISTE COMMUNE DES ÉTUDIANTS — ÉMARGEMENT", s_title),
-            Paragraph(f"Promotion : <b>{_xml_escape_grp(promo)}</b> — Effectif de la liste : "
-                      f"<b>{len(roster)}</b> étudiant(s) — Référence : {_xml_escape_grp(ref)}",
-                      _style("pvpromo_roster_sub", alignment=TA_CENTER)),
-            Spacer(1, 3 * mm),
-            _bandeau("3. Liste nominative unique de la promotion — cocher Présent / Absent et recueillir la signature"),
-        ])
-        roster_rows = [[_p(x, s_head) for x in
-                        ("N°", "Matricule", "Nom", "Prénom", "Groupe", "Présent", "Absent", "Signature")]]
-        for i, (m, nom, prenom, groupe) in enumerate(roster, 1):
-            roster_rows.append([
-                _p(i, s_center), _p(m), _p(nom), _p(prenom), _p(groupe, s_center),
-                _p("[  ]", s_center), _p("[  ]", s_center), _p(""),
-            ])
-        if len(roster_rows) == 1:
-            roster_rows.append([_p("—"), _p("Aucun étudiant affecté"), "", "", "", "", "", ""])
-        tr = Table(roster_rows,
-                   colWidths=[8 * mm, 25 * mm, 34 * mm, 34 * mm, 15 * mm, 14 * mm, 14 * mm, largeur - 144 * mm],
-                   repeatRows=1, splitByRow=1)
-        tr.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), bleu),
-            ("GRID", (0, 0), (-1, -1), 0.35, bord),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-            ("LEFTPADDING", (0, 0), (-1, -1), 3),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 3),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ]))
-        histoire.extend([tr, Spacer(1, 5 * mm)])
+        histoire.append(_entete())
+        histoire.append(Spacer(1, 4))
+        histoire.append(_bandeau(f"4. Liste commune d'émargement — {promo} — {len(etus)} étudiant(s) — "
+                                 f"une colonne par matière (N° du tableau 1), local rappelé dans chaque case"))
+        n_ex = max(1, len(cles_ex))
+        l_fixe = [8 * mm, 24 * mm, 34 * mm, 34 * mm, 16 * mm]
+        l_ex = max(11 * mm, min(30 * mm, (L - sum(l_fixe)) / n_ex))
+        tete = [Paragraph(x, sty("th2", fontName=gras, alignment=TA_CENTER, fontSize=7)) for x in
+                ("N°", "Matricule", "Nom", "Prénom", "Groupe")]
+        for k in cles_ex:
+            d_ = _pe_txt(examens[k][0].get("Date", ""))
+            tete.append(Paragraph(f"<b>N°{num[k]}</b><br/>{d_[:5]}<br/>{_pe_txt(examens[k][0].get('Heure', ''))[:5]}",
+                                  sty("th3", fontName=gras, alignment=TA_CENTER, fontSize=6.5, leading=8)))
+        corps = [tete]
+        s_loc = sty("loc", fontSize=6, leading=7, textColor=gris)
+        for i, (m, nom, pre, grp) in enumerate(etus, 1):
+            corps.append([Paragraph(str(i), s_c), Paragraph(m, s_norm), Paragraph(nom, s_norm), Paragraph(pre, s_norm),
+                          Paragraph(grp, s_c)]
+                         + [Paragraph(local_de.get((m, k), "—"), s_loc) for k in cles_ex])
+        if len(corps) == 1:
+            corps.append([Paragraph("Aucun étudiant.", s_norm)] + [""] * (4 + len(cles_ex)))
+        tl = Table(corps, colWidths=l_fixe + [l_ex] * n_ex, repeatRows=1,
+                   rowHeights=[11 * mm] + [7.4 * mm] * (len(corps) - 1))
+        tl.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#94a3b8")),
+                                ("BACKGROUND", (0, 0), (-1, 0), clair), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                                ("VALIGN", (5, 1), (-1, -1), "TOP"),
+                                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")])]))
+        histoire.append(tl)
+        histoire.append(PageBreak())
 
-        # Emplacements de validation et de visa.
-        signature = Table([[
-            _p("Surveillant responsable\nNom et signature", s_center),
-            _p("Représentant des surveillants\nNom et signature", s_center),
-            _p("Chargé de matière\nVisa", s_center),
-            _p("Chef de département\nVisa et cachet", s_center),
-        ]], colWidths=[largeur / 4] * 4, rowHeights=[22 * mm])
-        signature.setStyle(TableStyle([
-            ("GRID", (0, 0), (-1, -1), 0.4, bord),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-        ]))
-        histoire.extend([_bandeau("4. Signatures et validation"), signature])
-        if numero < len(par_promo):
-            histoire.append(PageBreak())
-
-    def _pied(canvas, document):
-        canvas.saveState()
-        canvas.setFont(police, 6.5)
-        canvas.setFillColor(gris)
-        canvas.drawString(15 * mm, 7 * mm, f"PV récapitulatif par promotion · Généré le {datetime.now().strftime('%d/%m/%Y %H:%M')}")
-        canvas.drawRightString(A4[0] - 15 * mm, 7 * mm, f"Page {document.page}")
-        canvas.restoreState()
-
-    doc.build(histoire, onFirstPage=_pied, onLaterPages=_pied)
+    if histoire and isinstance(histoire[-1], PageBreak):
+        histoire.pop()
+    if not histoire:
+        return b""
+    tampon = io.BytesIO()
+    doc = BaseDocTemplate(tampon, pagesize=landscape(A4), leftMargin=15 * mm, rightMargin=15 * mm, topMargin=10 * mm,
+                          bottomMargin=16 * mm, title="PV récapitulatif de surveillance", author=universite)
+    doc.addPageTemplates([PageTemplate(id="recap", frames=[Frame(15 * mm, 16 * mm, 267 * mm, 184 * mm, id="f",
+                                                                 leftPadding=0, rightPadding=0, topPadding=0,
+                                                                 bottomPadding=0)])])
+    doc.build(histoire, canvasmaker=_Numerote)
     return tampon.getvalue()
 
 
-def _au_pv_promotions_archive_zip(lignes, df_etu_src=None, **kw):
-    """ZIP avec un PV récapitulatif par promotion et le PDF global de toutes les promotions."""
+def _au_pv_recap_archive_zip(lignes, df_etu_src=None, **kw):
+    """ZIP : un PV récapitulatif par promotion + un PDF fusionné de toutes les promotions."""
     tampon = io.BytesIO()
-    promos = _surv_promos_individuelles(pd.DataFrame(lignes))
+    promos = sorted({_pe_txt(p) for lg in lignes for p in re.split(r"\s*/\s*", _pe_txt(lg.get("Promotion", ""))) if _pe_txt(p)},
+                    key=_pe_cle_nat)
     with zipfile.ZipFile(tampon, "w", zipfile.ZIP_DEFLATED) as z:
-        pdf_tout = _au_pv_promotions_pdf_bytes(lignes, df_etu_src, **kw)
-        if pdf_tout:
-            z.writestr("PV_recapitulatif_TOUTES_LES_PROMOTIONS.pdf", pdf_tout)
-        for promo in promos:
-            lignes_p = [
-                dict(r) for r in lignes
-                if _pe_norm(promo) in {_pe_norm(p) for p in _surv_parts_promotion(r.get("Promotion", ""))}
-            ]
-            pdf = _au_pv_promotions_pdf_bytes(lignes_p, df_etu_src, **kw)
+        tout = _au_pv_recap_pdf_bytes(lignes, df_etu_src, **kw)
+        if tout:
+            z.writestr("PV_recapitulatif_TOUTES_PROMOTIONS.pdf", tout)
+        for p in promos:
+            lp = [lg for lg in lignes if _pe_norm(p) in {_pe_norm(x) for x in re.split(r"\s*/\s*", _pe_txt(lg.get("Promotion", "")))}]
+            pdf = _au_pv_recap_pdf_bytes(lp, df_etu_src, **kw)
             if pdf:
-                z.writestr(f"par_promotion/PV_recap_{_surv_nom_fichier(promo)}.pdf", pdf)
+                z.writestr(f"par_promotion/PV_recapitulatif_{_surv_nom_fichier(p)}.pdf", pdf)
     tampon.seek(0)
     return tampon.getvalue()
 
@@ -36653,6 +36394,27 @@ def _au_ui_pv(df_planning, df_etu_src, exam_dept_label, personnel):
                  disabled=not choisies):
         with st.spinner("Génération des PV…"):
             st.session_state["au_pv_zip"] = _au_pv_archive_zip(choisies, df_etu_src, **kw)
+    st.markdown("**📋 PV récapitulatif par promotion** (toutes les matières, tous les surveillants, liste commune d'émargement)")
+    st.caption("Un PV par promotion : tableau de toutes ses matières avec dates, locaux, équipes de surveillance et champ "
+               "« Remplacé par », puis une liste commune des étudiants avec une colonne d'émargement par matière. "
+               "Il suit la sélection des promotions, dates et locaux ci-dessus.")
+    r1, r2 = st.columns(2)
+    if r1.button("📋 Générer les PV récapitulatifs (PDF unique)", key="au_pvr_go_pdf", use_container_width=True,
+                 disabled=not choisies):
+        with st.spinner("Génération des PV récapitulatifs…"):
+            st.session_state["au_pvr_pdf"] = _au_pv_recap_pdf_bytes(choisies, df_etu_src, **kw)
+    if r2.button("🗜️ Générer les PV récapitulatifs (ZIP : un PDF par promotion)", key="au_pvr_go_zip",
+                 use_container_width=True, disabled=not choisies):
+        with st.spinner("Génération des PV récapitulatifs…"):
+            st.session_state["au_pvr_zip"] = _au_pv_recap_archive_zip(choisies, df_etu_src, **kw)
+    if st.session_state.get("au_pvr_pdf"):
+        st.download_button("📥 Télécharger les PV récapitulatifs (PDF)", st.session_state["au_pvr_pdf"],
+                           f"PV_Recapitulatifs_{datetime.now().strftime('%d_%m_%Y')}.pdf", "application/pdf",
+                           use_container_width=True, key="au_dl_pvr_pdf")
+    if st.session_state.get("au_pvr_zip"):
+        st.download_button("📥 Télécharger les PV récapitulatifs (ZIP)", st.session_state["au_pvr_zip"],
+                           f"PV_Recapitulatifs_Par_Promotion_{datetime.now().strftime('%d_%m_%Y')}.zip", "application/zip",
+                           use_container_width=True, key="au_dl_pvr_zip")
     if st.session_state.get("au_pv_pdf"):
         st.download_button("📥 Télécharger les PV (PDF)", st.session_state["au_pv_pdf"],
                            f"PV_Surveillance_{datetime.now().strftime('%d_%m_%Y')}.pdf", "application/pdf",
@@ -36661,52 +36423,6 @@ def _au_ui_pv(df_planning, df_etu_src, exam_dept_label, personnel):
         st.download_button("📥 Télécharger les PV (ZIP)", st.session_state["au_pv_zip"],
                            f"PV_Surveillance_Par_Local_{datetime.now().strftime('%d_%m_%Y')}.zip", "application/zip",
                            use_container_width=True, key="au_dl_pv_zip")
-
-    # Nouveau PV global par promotion : toutes les matières, toutes les équipes,
-    # puis une seule liste nominative commune pour l'émargement.
-    st.divider()
-    st.markdown("#### 🎓 PV récapitulatif par promotion")
-    st.caption(
-        "Un PV unique par promotion, regroupant toutes ses matières, les dates et horaires, "
-        "les chargés de matière, les locaux et tous les surveillants affectés. La liste des étudiants "
-        "est fusionnée sans doublons sur l'ensemble des matières et des locaux de la promotion, "
-        "pour disposer d'une seule liste commune d'émargement."
-    )
-    rp1, rp2 = st.columns(2)
-    if rp1.button(
-        "📘 Générer les PV récapitulatifs par promotion (PDF unique)",
-        key="au_pv_promo_go_pdf", use_container_width=True, disabled=not choisies
-    ):
-        with st.spinner("Création des PV récapitulatifs par promotion…"):
-            st.session_state["au_pv_promo_pdf"] = _au_pv_promotions_pdf_bytes(
-                choisies, df_etu_src, dept_label=exam_dept_label,
-                universite=universite, faculte=faculte, annee_univ=annee,
-                session=session, personnel=personnel
-            )
-    if rp2.button(
-        "🗜️ Générer les PV récapitulatifs (ZIP : un PDF par promotion)",
-        key="au_pv_promo_go_zip", use_container_width=True, disabled=not choisies
-    ):
-        with st.spinner("Création de l'archive des PV par promotion…"):
-            st.session_state["au_pv_promo_zip"] = _au_pv_promotions_archive_zip(
-                choisies, df_etu_src, dept_label=exam_dept_label,
-                universite=universite, faculte=faculte, annee_univ=annee,
-                session=session, personnel=personnel
-            )
-    if st.session_state.get("au_pv_promo_pdf"):
-        st.download_button(
-            "📥 Télécharger le PDF récapitulatif de toutes les promotions",
-            st.session_state["au_pv_promo_pdf"],
-            f"PV_Recapitulatif_Par_Promotion_{datetime.now().strftime('%d_%m_%Y')}.pdf",
-            "application/pdf", use_container_width=True, key="au_dl_pv_promo_pdf"
-        )
-    if st.session_state.get("au_pv_promo_zip"):
-        st.download_button(
-            "📥 Télécharger les PV récapitulatifs (un PDF par promotion)",
-            st.session_state["au_pv_promo_zip"],
-            f"PV_Recapitulatifs_Promotions_{datetime.now().strftime('%d_%m_%Y')}.zip",
-            "application/zip", use_container_width=True, key="au_dl_pv_promo_zip"
-        )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -36740,7 +36456,7 @@ def _au_ui_selection_lieux(df_planning, dtag):
     signature = "|".join(sorted(choisis))
     if st.session_state.get("au_lieux_signature") != signature:
         st.session_state["au_lieux_signature"] = signature
-        for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pv_promo_pdf", "au_pv_promo_zip"):
+        for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pvr_pdf", "au_pvr_zip"):
             st.session_state.pop(k, None)       # les documents déjà préparés sont à régénérer
     if not choisis:
         st.warning("Aucun lieu sélectionné : les plannings et les PV sont vides.")
@@ -36811,7 +36527,7 @@ def _au_ui_changer_lieu_promotion(dept_tag, promos_ok, lieux_possibles):
         _au_rafraichir_jumelages(historique)
         _hist_surv_sauver(historique)           # publication et autres promotions inchangées
         cfg_ok = _au_maj_config_promotion(dept_tag, promo, ancien, nouveau) if (maj_cfg and portee.startswith("Tous")) else False
-        for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pv_promo_pdf", "au_pv_promo_zip"):
+        for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pvr_pdf", "au_pvr_zip"):
             st.session_state.pop(k, None)
         _au_flash(f"{promo} : {n} examen(s) déplacé(s) de {ancien} vers {nouveau}"
                   + (" ; configuration mise à jour." if cfg_ok else "."))
@@ -36881,7 +36597,7 @@ def _au_ui_jumelage(dept_tag, promos_ok, lieux_possibles, personnel, quota_par_n
                 if st.button(f"🤝 Réunir {', '.join(choisies)} dans {cible}", key="au_jm_go", type="primary"):
                     n = _au_appliquer_jumelage(historique, groupe, cible, groupe[i_eq])
                     _hist_surv_sauver(historique)
-                    for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pv_promo_pdf", "au_pv_promo_zip"):
+                    for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pvr_pdf", "au_pvr_zip"):
                         st.session_state.pop(k, None)
                     _au_flash(f"{n} promotion(s) réunie(s) dans {cible} ({total} étudiants) ; l'équipe de "
                               f"{_au_promos_ligne(groupe[i_eq])[0]} surveille le local.")
@@ -36940,7 +36656,7 @@ def _au_ui_jumelage(dept_tag, promos_ok, lieux_possibles, personnel, quota_par_n
                     else:
                         _au_rafraichir_jumelages(historique)
                         _hist_surv_sauver(historique)
-                        for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pv_promo_pdf", "au_pv_promo_zip"):
+                        for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pvr_pdf", "au_pvr_zip"):
                             st.session_state.pop(k, None)
                         _au_flash("Promotions séparées : nouveaux locaux et nouvelles équipes sans chevauchement.")
                         st.rerun()
@@ -36998,7 +36714,7 @@ def _au_ui_jumelage_total(onglet, historique, dept_tag, promos_ok):
         if st.button(f"🎓 Jumeler {' + '.join(choisies)} pour toutes les matières", key="au_jt_go", type="primary"):
             n = _au_jumeler_promotions_totalement(historique, dept_tag, choisies, ref)
             _hist_surv_sauver(historique)
-            for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pv_promo_pdf", "au_pv_promo_zip"):
+            for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pvr_pdf", "au_pvr_zip"):
                 st.session_state.pop(k, None)
             _au_flash(f"Jumelage total effectué : {' + '.join(choisies)} dans les locaux de {ref} ({n} ligne(s) de local "
                       "créée(s)). Listes et PV restent séparés par promotion.")
@@ -37064,7 +36780,7 @@ def _au_ui_changer_lieu_commun(onglet, historique, dept_tag, promos_ok, lieux_po
             n = _au_appliquer_changement_lieu(historique, {_au_cle_ligne(r) for r in a_deplacer}, ancien, nouveau)
             _au_rafraichir_jumelages(historique)
             _hist_surv_sauver(historique)
-            for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pv_promo_pdf", "au_pv_promo_zip"):
+            for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pvr_pdf", "au_pvr_zip"):
                 st.session_state.pop(k, None)
             _au_flash(f"Lieu commun changé : {ancien} → {nouveau} ({n} ligne(s), toutes les promotions jumelées ensemble).")
             st.rerun()
