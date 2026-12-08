@@ -29698,6 +29698,11 @@ def _pe_params_defaut():
         "creneau_commun_defaut": "13h30 - 15h30",
         "max_par_jour": 2,
         "inclure_td_tp": False,
+        # Règle prioritaire : une promotion = une seule demi-journée.
+        "demi_journee_active": True,
+        "demi_journees": {},
+        "demi_journees_imposees": {},
+        "controle_locaux": True,
     }
 
 
@@ -30661,7 +30666,7 @@ def _pe_commune_avec(store, k):
 # ─────────────────────────────────────────────────────────────────────────────
 # RÈGLES : VÉRIFICATION, PROGRAMMATION, MATIÈRES COMMUNES
 # ─────────────────────────────────────────────────────────────────────────────
-def _pe_verifier(store, params, membres, date_iso, creneau, dispos=None, slots=None):
+def _pe_verifier(store, params, membres, date_iso, creneau, dispos=None, slots=None, ignorer_demi_journee=False):
     """Erreurs empêchant de programmer ces épreuves à (date, créneau). Liste vide = OK."""
     ep = store["epreuves"]
     dispos = set(dispos if dispos is not None else _pe_jours_disponibles(params))
@@ -30674,6 +30679,17 @@ def _pe_verifier(store, params, membres, date_iso, creneau, dispos=None, slots=N
         erreurs.append(f"Le créneau « {creneau} » ne fait pas partie des créneaux définis.")
     if erreurs:
         return erreurs
+    if not ignorer_demi_journee and _pe_dj_active(params):
+        for k in membres:
+            promo = ep[k]["promo"]
+            dj = _pe_dj_de(params, promo)
+            if dj and _pe_demi_journee(creneau) != dj:
+                erreurs.append(f"{promo} est affectée au {dj} : le créneau « {creneau} » n'est pas autorisé.")
+        if len({_pe_dj_de(params, ep[k]["promo"]) for k in membres} - {""}) > 1:
+            erreurs.append("Matière commune entre des promotions du matin et du soir : déprogrammez-la, "
+                           "créez la liaison, puis relancez la répartition matin / soir.")
+        if erreurs:
+            return erreurs
     mset = set(membres)
     actives = list(_pe_actives(store))
     for k in membres:
@@ -30700,10 +30716,10 @@ def _pe_poser(store, membres, date_iso, creneau):
         store["epreuves"][k]["creneau"] = creneau
 
 
-def _pe_appliquer_planning(store, params, k, date_iso, creneau):
+def _pe_appliquer_planning(store, params, k, date_iso, creneau, ignorer_demi_journee=False):
     """Programme k (et toutes les promotions liées) à (date, créneau) si les règles le permettent."""
     membres = _pe_membres(store, k)
-    erreurs = _pe_verifier(store, params, membres, date_iso, creneau)
+    erreurs = _pe_verifier(store, params, membres, date_iso, creneau, ignorer_demi_journee=ignorer_demi_journee)
     if erreurs:
         return False, erreurs
     _pe_poser(store, membres, date_iso, creneau)
@@ -30803,9 +30819,300 @@ def _pe_definir_communes(store, params, k_src, promos_cibles):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 🌓 DEMI-JOURNÉE PAR PROMOTION (règle prioritaire)
+# -----------------------------------------------------------------------------
+# Chaque promotion est affectée au MATIN (créneau débutant avant 12h00) ou au
+# SOIR (créneau débutant à 12h00 ou après) et y passe toutes ses matières.
+# Les promotions reliées par une matière commune (ou jumelées) forment un bloc
+# indivisible affecté à la même demi-journée.
+# ─────────────────────────────────────────────────────────────────────────────
+_PE_DJ_LIBELLES = {"matin": "🌅 Matin", "soir": "🌇 Soir"}
+FICHIER_HISTORIQUE_PROGRAMMATION = str(_BASE_DIR / "historique_programmation_examens.json")
+
+
+def _pe_demi_journee(creneau):
+    """« matin », « soir » ou '' si le créneau est illisible."""
+    if not _pe_plage(creneau):
+        return ""
+    return "soir" if _pe_est_apres_midi(creneau) else "matin"
+
+
+def _pe_dj_active(params):
+    return bool(params.get("demi_journee_active", True))
+
+
+def _pe_dj_de(params, promo):
+    """Demi-journée affectée à la promotion ('' si aucune ou si la règle est désactivée)."""
+    if not _pe_dj_active(params):
+        return ""
+    valeur = (params.get("demi_journees") or {}).get(promo, "")
+    return valeur if valeur in _PE_DJ_LIBELLES else ""
+
+
+def _pe_dj_blocs(store, params, promos):
+    """Blocs indivisibles de promotions : matières communes et jumelages (fermeture transitive)."""
+    parent = {}
+
+    def _racine(p):
+        parent.setdefault(p, p)
+        while parent[p] != p:
+            parent[p] = parent[parent[p]]
+            p = parent[p]
+        return p
+
+    def _unir(liste):
+        for autre in liste[1:]:
+            parent[_racine(autre)] = _racine(liste[0])
+
+    for p in promos:
+        _racine(p)
+    actives = list(_pe_actives(store))
+    # On répète pour atteindre aussi les liaisons indirectes passant par une promotion hors liste.
+    for k, _e in actives:
+        _unir([store["epreuves"][m]["promo"] for m in _pe_membres(store, k)])
+    for groupe in params.get("jumelages_creneaux") or []:
+        if any(p in parent for p in groupe):
+            _unir(list(groupe))
+    blocs = {}
+    for p in list(parent):
+        blocs.setdefault(_racine(p), set()).add(p)
+    cibles = set(promos)
+    res = [sorted(b, key=_pe_cle_nat) for b in blocs.values() if b & cibles]
+    return sorted(res, key=lambda b: _pe_cle_nat(b[0]))
+
+
+def _pe_creneaux_autorises(params, promo, slots):
+    """Créneaux autorisés pour la promotion (tous si aucune personnalisation)."""
+    choix = (params.get("creneaux_par_promo") or {}).get(promo)
+    return [s for s in slots if not choix or s in choix]
+
+
+def _pe_dj_possibles(store, params, bloc):
+    """Demi-journées compatibles avec les créneaux autorisés de toutes les épreuves du bloc."""
+    slots = _pe_creneaux(params)
+    unites, vues = [], set()
+    for k, e in _pe_actives(store):
+        if e.get("promo") in bloc and k not in vues:
+            membres = _pe_membres(store, k)
+            vues.update(membres)
+            unites.append({store["epreuves"][m]["promo"] for m in membres})
+    unites.extend({p} for p in bloc)
+    possibles = []
+    for dj in ("matin", "soir"):
+        slots_dj = [s for s in slots if _pe_demi_journee(s) == dj]
+        if slots_dj and all(
+            any(all(s in _pe_creneaux_autorises(params, p, slots) for p in u) for s in slots_dj)
+            for u in unites
+        ):
+            possibles.append(dj)
+    return possibles
+
+
+def _pe_dj_calculer(store, params, promos, effectifs=None, fixes=None):
+    """Affecte les promotions au matin ou au soir en équilibrant leur nombre ET les effectifs.
+
+    Recherche exacte (programmation dynamique) sur les blocs indivisibles. À équilibre égal,
+    on retient la solution qui déplace le moins d'examens déjà programmés.
+    fixes : {promotion: "matin"|"soir"} imposés par l'administrateur.
+    Retourne (affectation {promo: demi-journée}, erreurs [texte]).
+    """
+    effectifs = effectifs or {}
+    fixes = fixes or {}
+    cibles = set(promos)
+    affectation, erreurs, libres = {}, [], []
+    base_n = base_e = total_n = total_e = 0
+    programmees = {}
+    for _k, e in _pe_actives(store):
+        if _pe_est_programme(e):
+            programmees.setdefault(e["promo"], []).append(_pe_demi_journee(e["creneau"]))
+
+    for bloc in _pe_dj_blocs(store, params, promos):
+        nb = sum(1 for p in bloc if p in cibles)
+        eff = sum(int(effectifs.get(p, 0) or 0) for p in bloc if p in cibles)
+        possibles = _pe_dj_possibles(store, params, bloc)
+        imposees = {fixes[p] for p in bloc if fixes.get(p) in _PE_DJ_LIBELLES}
+        nom = " + ".join(bloc)
+        if len(imposees) > 1:
+            erreurs.append(f"{nom} : ces promotions sont liées (matière commune ou jumelage) mais sont imposées "
+                           "à des demi-journées différentes. Corrigez les choix imposés.")
+            continue
+        if imposees:
+            possibles = [dj for dj in possibles if dj in imposees]
+        if not possibles:
+            erreurs.append(f"{nom} : aucune demi-journée compatible avec les créneaux autorisés "
+                           "(et le choix imposé). Vérifiez les créneaux par promotion.")
+            continue
+        total_n += nb
+        total_e += eff
+        if len(possibles) == 1:
+            for p in bloc:
+                affectation[p] = possibles[0]
+            if possibles[0] == "matin":
+                base_n += nb
+                base_e += eff
+        else:
+            libres.append((bloc, nb, eff))
+
+    # états : (nb promotions le matin, effectif le matin) -> (examens à déplacer, blocs placés le matin)
+    etats = {(base_n, base_e): (0, 0)}
+    for i, (bloc, nb, eff) in enumerate(libres):
+        dep_matin = sum(1 for p in bloc for dj in programmees.get(p, []) if dj != "matin")
+        dep_soir = sum(1 for p in bloc for dj in programmees.get(p, []) if dj != "soir")
+        suivants = {}
+        for (n, ef), (dep, masque) in etats.items():
+            for cle, val in (((n + nb, ef + eff), (dep + dep_matin, masque | (1 << i))),
+                             ((n, ef), (dep + dep_soir, masque))):
+                if cle not in suivants or val < suivants[cle]:
+                    suivants[cle] = val
+        etats = suivants
+
+    def _score(item):
+        (n, ef), (dep, masque) = item
+        ecart_n = abs(2 * n - total_n)
+        ecart_e = abs(2 * ef - total_e)
+        return (ecart_n / max(1, total_n) + ecart_e / max(1, total_e), ecart_n, ecart_e, dep, -masque)
+
+    _etat, (_dep, masque) = min(etats.items(), key=_score)
+    for i, (bloc, _nb, _eff) in enumerate(libres):
+        for p in bloc:
+            affectation[p] = "matin" if masque & (1 << i) else "soir"
+    return affectation, erreurs
+
+
+def _pe_dj_assurer(store, params, promos, effectifs=None):
+    """Complète l'affectation avant une génération, sans modifier les blocs déjà cohérents.
+
+    Retourne la liste des erreurs. Les affectations des autres départements sont conservées.
+    """
+    actuelle = params.setdefault("demi_journees", {})
+    imposees = params.get("demi_journees_imposees") or {}
+    fixes = {}
+    for bloc in _pe_dj_blocs(store, params, promos):
+        valeurs = {actuelle[p] for p in bloc if actuelle.get(p) in _PE_DJ_LIBELLES}
+        if len(valeurs) == 1:
+            dj = next(iter(valeurs))
+            if dj in _pe_dj_possibles(store, params, bloc):
+                for p in bloc:
+                    fixes[p] = dj
+    fixes.update(imposees)
+    calcul, erreurs = _pe_dj_calculer(store, params, promos, effectifs, fixes)
+    for bloc in _pe_dj_blocs(store, params, promos):
+        for p in bloc:
+            if p in calcul:
+                actuelle[p] = calcul[p]
+            else:
+                actuelle.pop(p, None)
+    return erreurs
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 🏛️ DISPONIBILITÉ DES LOCAUX PENDANT LA PROGRAMMATION
+# ─────────────────────────────────────────────────────────────────────────────
+def _pe_contexte_locaux(df_edt, dept, dept_label, effectifs):
+    """Locaux, capacités, occupations externes et locaux déjà configurés. None si indisponible."""
+    try:
+        amphis, salles = _au_lieux_departement(df_edt, dept, dept_label)
+        caps = {l: _au_capacite_local(l) for l in amphis + salles}
+    except Exception:
+        return None
+    if not caps or not effectifs:
+        return None
+    occupes = []
+    try:
+        for r in _hist_surv_charger(force_refresh=False):
+            if r.get("Département", "") == (dept or ""):
+                continue
+            iso = _surv_info_date(r.get("Date", ""))[0]
+            occupes.append((str(iso), _pe_txt(r.get("Heure", "")), _au_code_local(r.get("Lieu", ""))))
+    except Exception:
+        pass
+    config = {}
+    try:
+        for pk, c in _au_cfg_dept(dept or "").items():
+            if (c or {}).get("lieux"):
+                config[pk] = {_au_code_local(l) for l in c["lieux"]}
+    except Exception:
+        pass
+    return {"caps": caps, "effectifs": dict(effectifs), "occupes": occupes, "config": config}
+
+
+def _pe_locaux_suffisants(params, locaux, date_iso, creneau, promos_creneau):
+    """(ok, message) : chaque promotion (ou jumelage) du créneau reçoit des locaux distincts."""
+    if not locaux:
+        return True, ""
+    pris = {code for iso, heure, code in locaux["occupes"]
+            if iso == date_iso and _pe_chevauche(heure, creneau)}
+    libres = sorted((cap for l, cap in locaux["caps"].items() if _au_code_local(l) not in pris), reverse=True)
+    gid = _pe_groupes_jumeles(params)
+    besoins = {}
+    for p in promos_creneau:
+        cle = ("G", gid[p]) if p in gid else ("P", p)
+        besoins[cle] = besoins.get(cle, 0) + int(locaux["effectifs"].get(p, 0) or 0)
+    total_places, total_besoin = sum(libres), sum(besoins.values())
+    i = 0
+    for besoin in sorted(besoins.values(), reverse=True):
+        places = 0
+        while places < besoin and i < len(libres):
+            places += libres[i]
+            i += 1
+        if places < besoin:
+            return False, (f"locaux insuffisants le {_pe_label_date(date_iso)} ({creneau}) : "
+                           f"{total_besoin} étudiants pour {total_places} places libres")
+    return True, ""
+
+
+def _pe_conflit_locaux_configures(params, locaux, promos_unite, promos_autres):
+    """Locaux configurés en double entre l'épreuve et les autres promotions du même créneau."""
+    if not locaux:
+        return set()
+    gid = _pe_groupes_jumeles(params)
+    communs = set()
+    for p in promos_unite:
+        for q in promos_autres:
+            if p == q or (p in gid and gid.get(q) == gid[p]):
+                continue
+            communs |= (locaux["config"].get(_pe_norm(p), set()) & locaux["config"].get(_pe_norm(q), set()))
+    return communs
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 🗂️ HISTORIQUE DES PROGRAMMATIONS (instantané avant chaque génération)
+# ─────────────────────────────────────────────────────────────────────────────
+def _pe_historique_charger():
+    """Liste des instantanés. Un fichier illisible n'est jamais écrasé (voir _pe_historique_ajouter)."""
+    try:
+        with open(FICHIER_HISTORIQUE_PROGRAMMATION, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _pe_historique_ajouter(store, motif):
+    """Archive l'état complet de la programmation. Retourne False si l'archivage a échoué."""
+    try:
+        historique = []
+        if os.path.exists(FICHIER_HISTORIQUE_PROGRAMMATION):
+            with open(FICHIER_HISTORIQUE_PROGRAMMATION, "r", encoding="utf-8") as f:
+                historique = json.load(f)
+            if not isinstance(historique, list):
+                return False
+        historique.append({"date": datetime.now().isoformat(timespec="seconds"), "motif": motif,
+                           "store": _pe_copy.deepcopy(store)})
+        tmp = FICHIER_HISTORIQUE_PROGRAMMATION + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(historique, f, ensure_ascii=False)
+        os.replace(tmp, FICHIER_HISTORIQUE_PROGRAMMATION)
+        return True
+    except Exception:
+        return False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # RÉPARTITION AUTOMATIQUE
 # ─────────────────────────────────────────────────────────────────────────────
-def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_creneaux=None):
+def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_creneaux=None,
+                 locaux=None, deplacer_non_conformes=True, promos_tous=None, effectifs_dj=None):
     """Répartit automatiquement les examens des promotions données sur les jours disponibles.
 
     Règles strictes : jours/créneaux autorisés, maximum N examens par jour et par
@@ -30823,6 +31130,10 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
         return resultat
 
     dispos_set = set(dispos)
+    dj_active = _pe_dj_active(params)
+    if dj_active:
+        resultat["erreurs_dj"] = _pe_dj_assurer(store, params, list(promos_tous or promos),
+                                                effectifs_dj or effectifs)
     vues, unites = set(), []
     for k, _e in list(_pe_actives(store)):
         if ep[k]["promo"] not in promos or k in vues:
@@ -30853,6 +31164,23 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
 
     creneaux_par_promo = params.get("creneaux_par_promo", {}) or {}
 
+    anciennes = {}
+    if dj_active:
+        # Les matières communes, plus contraintes, sont placées en premier.
+        unites.sort(key=lambda m: -len(m))
+
+        def _non_conforme(m):
+            return any(_pe_est_programme(ep[k]) and _pe_dj_de(params, ep[k]["promo"])
+                       and _pe_demi_journee(ep[k]["creneau"]) != _pe_dj_de(params, ep[k]["promo"]) for k in m)
+
+        # On libère d'abord tout ce qui doit être replacé, pour ne pas bloquer les autres épreuves.
+        for m in unites:
+            if not conserver or (deplacer_non_conformes and _non_conforme(m)):
+                for k in m:
+                    if _pe_est_programme(ep[k]):
+                        anciennes[k] = (ep[k]["date"], ep[k]["creneau"])
+                    ep[k]["date"], ep[k]["creneau"] = "", ""
+
     for m in unites:
         promo_txt, mat_txt = _decrire(m)
         # Pour les matières ordinaires, les créneaux personnalisés par promotion
@@ -30860,6 +31188,7 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
         # choisi par l'administrateur est essayé en premier, matin ou après-midi,
         # puis les autres créneaux généraux sont utilisés en secours.
         est_commune = len(m) > 1
+        dj_unite = {_pe_dj_de(params, ep[k]["promo"]) for k in m} if dj_active else {""}
         if est_commune:
             slot_commun_defaut = _pe_txt(params.get("creneau_commun_defaut", ""))
             slots_unite = ([slot_commun_defaut] if slot_commun_defaut in slots else [])
@@ -30871,6 +31200,16 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
                 choix = creneaux_par_promo.get(promo_m)
                 autorisations.append(set(choix) if choix else set(slots))
             slots_unite = [slot for slot in slots if all(slot in choix for choix in autorisations)]
+
+        if dj_active:
+            # Créneaux autorisés de CHAQUE promotion (communes comprises) et demi-journée affectée.
+            slots_unite = [s for s in slots_unite
+                           if all(s in _pe_creneaux_autorises(params, ep[k]["promo"], slots) for k in m)]
+            if "" in dj_unite or len(dj_unite) != 1:
+                slots_unite = []
+            else:
+                dj = next(iter(dj_unite))
+                slots_unite = [s for s in slots_unite if _pe_demi_journee(s) == dj]
 
         programmes = [k for k in m if _pe_est_programme(ep[k])]
         if conserver and programmes:
@@ -30902,11 +31241,23 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
         actives = [(kk, e) for kk, e in _pe_actives(store) if kk not in mset and _pe_est_programme(e)]
         noms_charge = {_pe_norm(n) for k in m for n in _pe_noms_enseignants(ep[k]["charge"])}
         meilleur = None
+        raison_locaux = ""
         for di, d in enumerate(dispos):
             for si, s in enumerate(slots_unite):
                 if _pe_verifier(store, params, m, d, s, dispos_set, slots_unite):
                     continue
                 cout = di * 0.01 + si * 0.001
+                partage = 0
+                if locaux:
+                    _promos_u = {ep[k]["promo"] for k in m}
+                    _promos_s = {e["promo"] for _kk, e in actives
+                                 if e["date"] == d and _pe_chevauche(e["creneau"], s)}
+                    ok_locaux, msg_locaux = _pe_locaux_suffisants(params, locaux, d, s, _promos_u | _promos_s)
+                    if not ok_locaux:
+                        raison_locaux = msg_locaux
+                        continue
+                    if _pe_conflit_locaux_configures(params, locaux, _promos_u, _promos_s):
+                        cout += 300
                 if _gid_j:
                     _unite_p = {ep[k]["promo"] for k in m}
                     _parts = {p for q in _unite_p if q in _gid_j
@@ -30921,8 +31272,9 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
                     _bloc = {ep[k]["promo"] for k in m}
                     _autres_s = {e["promo"] for _kk, e in actives
                                  if e["date"] == d and _pe_chevauche(e["creneau"], s)} - _bloc
-                    cout += 400 * _pe_violation_creneau(regles_creneaux["mode"], regles_creneaux["grande"],
-                                                        regles_creneaux["petite"], effectifs, _bloc, _autres_s, _gid_j)
+                    partage = _pe_violation_creneau(regles_creneaux["mode"], regles_creneaux["grande"],
+                                                    regles_creneaux["petite"], effectifs, _bloc, _autres_s, _gid_j)
+                    cout += 400 * partage
                 if eff_max:
                     promos_unite = {ep[k]["promo"] for k in m}
                     promos_du_jour = {e["promo"] for _kk, e in actives if e["date"] == d} - promos_unite
@@ -30946,11 +31298,11 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
                             if noms_charge & {_pe_norm(n) for n in _pe_noms_enseignants(e["charge"])}:
                                 cout += 50
                 if meilleur is None or cout < meilleur[0]:
-                    meilleur = (cout, d, s)
+                    meilleur = (cout, d, s, partage)
         if meilleur:
             _pe_poser(store, m, meilleur[1], meilleur[2])
             resultat["places"] += 1
-            if meilleur[0] >= 400:
+            if meilleur[3]:
                 resultat.setdefault("partages", []).append(
                     {"Promotion": promo_txt, "Matière": mat_txt,
                      "Raison": "aucun créneau propre disponible : créneau partagé avec une autre promotion"})
@@ -30960,8 +31312,18 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
                 raison = (f"Aucun créneau commun autorisé pour {promos_m}. "
                           "Vérifiez les créneaux par défaut sélectionnés pour chaque promotion liée.")
             else:
-                raison = (f"Aucun jour/créneau libre pour {promos_m} (maximum par jour atteint ou chevauchement). "
-                          f"Élargissez la période ou ajoutez des créneaux.")
+                raison = (f"Aucun jour/créneau libre pour {promos_m} (maximum par jour atteint ou chevauchement"
+                          + (f" ; {raison_locaux}" if raison_locaux else "")
+                          + "). Élargissez la période ou ajoutez des créneaux.")
+            if dj_active and not slots_unite:
+                raison = (f"Aucun créneau compatible avec la demi-journée et les créneaux autorisés de {promos_m}.")
+            # Aucune perte : un examen impossible à replacer retrouve son ancienne programmation si elle reste libre.
+            if all(k in anciennes for k in m) and len({anciennes[k] for k in m}) == 1:
+                ancienne = anciennes[m[0]]
+                if not _pe_verifier(store, params, m, ancienne[0], ancienne[1], dispos_set, slots,
+                                    ignorer_demi_journee=True):
+                    _pe_poser(store, m, ancienne[0], ancienne[1])
+                    raison += " Ancienne programmation conservée."
             resultat["non_resolues"].append({"Promotion": promo_txt, "Matière": mat_txt, "Raison": raison})
     return resultat
 
@@ -31007,7 +31369,7 @@ def _pe_stats(store):
     }
 
 
-def _pe_controle(store, params):
+def _pe_controle(store, params, locaux=None):
     """Liste des anomalies de la programmation (vide = tout est cohérent)."""
     dispos = set(_pe_jours_disponibles(params))
     slots = _pe_creneaux(params)
@@ -31065,6 +31427,45 @@ def _pe_controle(store, params):
                                "Problème": "Chargé de matière en double",
                                "Détail": f"« {e1['matiere']} » et « {e2['matiere']} » ont le même chargé "
                                          f"le {_pe_label_date(e1['date'])} ({e1['creneau']} / {e2['creneau']})."})
+    if _pe_dj_active(params):
+        for promo, lst in par_promo.items():
+            if len({_pe_demi_journee(e["creneau"]) for e in lst}) > 1:
+                issues.append({"Promotion": promo, "Problème": "Examens sur deux demi-journées",
+                               "Détail": "Des examens sont programmés le matin et d'autres le soir."})
+            dj = _pe_dj_de(params, promo)
+            for e in lst:
+                if dj and _pe_demi_journee(e["creneau"]) != dj:
+                    issues.append({"Promotion": promo, "Problème": "Hors de la demi-journée affectée",
+                                   "Détail": f"« {e['matiere']} » ({e['creneau']}) alors que la promotion "
+                                             f"passe le {dj}."})
+                if e["creneau"] in slots and e["creneau"] not in _pe_creneaux_autorises(params, promo, slots):
+                    issues.append({"Promotion": promo, "Problème": "Créneau non autorisé pour la promotion",
+                                   "Détail": f"« {e['matiere']} » : {e['creneau']}."})
+        for bloc in _pe_dj_blocs(store, params, sorted({e["promo"] for e in actives.values()}, key=_pe_cle_nat)):
+            if len({_pe_dj_de(params, p) for p in bloc} - {""}) > 1:
+                issues.append({"Promotion": " / ".join(bloc), "Problème": "Demi-journées incompatibles",
+                               "Détail": "Promotions liées affectées à des demi-journées différentes : "
+                                         "relancez la répartition matin / soir."})
+    if locaux:
+        occupation = {}
+        for e in actives.values():
+            if _pe_est_programme(e):
+                occupation.setdefault((e["date"], e["creneau"]), set()).add(e["promo"])
+        for (d, c) in sorted(occupation):
+            presentes = set()
+            for (d2, c2), promos_c in occupation.items():
+                if d2 == d and _pe_chevauche(c, c2):
+                    presentes |= promos_c
+            ok, message = _pe_locaux_suffisants(params, locaux, d, c, presentes)
+            if not ok:
+                issues.append({"Promotion": " / ".join(sorted(presentes, key=_pe_cle_nat)),
+                               "Problème": "Locaux insuffisants", "Détail": message[0].upper() + message[1:] + "."})
+            for p in sorted(presentes, key=_pe_cle_nat):
+                doubles = _pe_conflit_locaux_configures(params, locaux, {p}, {q for q in presentes if q > p})
+                if doubles:
+                    issues.append({"Promotion": p, "Problème": "Local configuré en double",
+                                   "Détail": f"{_pe_label_date(d)} ({c}) : {', '.join(sorted(doubles))}. "
+                                             "Ajustez les locaux dans le Générateur Automatique."})
     return issues
 
 
@@ -32312,6 +32713,150 @@ def _surv_afficher_listes_etudiants(df_planning, df_etu, dept_label=""):
 # ─────────────────────────────────────────────────────────────────────────────
 # INTERFACE STREAMLIT
 # ─────────────────────────────────────────────────────────────────────────────
+def _pe_ui_demi_journees(store, params, promos, df_edt, dept, dept_label, dtag, ver):
+    """Section « Demi-journée par promotion ». Retourne (contexte locaux, déplacer les non conformes)."""
+    st.markdown("### 🌓 Demi-journée par promotion (matin / soir)")
+    st.caption(
+        "Règle prioritaire : toutes les épreuves d'une promotion se déroulent dans la même demi-journée "
+        "(matin = début avant 12h00, soir = début à 12h00 ou après). Les promotions liées par une matière "
+        "commune ou un jumelage reçoivent obligatoirement la même demi-journée."
+    )
+    active = st.checkbox("Appliquer la règle de la demi-journée unique", value=_pe_dj_active(params),
+                         key=f"pe_dj_active_{ver}")
+    if active != _pe_dj_active(params):
+        params["demi_journee_active"] = bool(active)
+        _pe_sauver(store)
+        st.session_state["pe_ver"] = ver + 1
+        st.rerun()
+
+    effectifs = _pe_effectifs_promos(promos)
+    controle_locaux = st.checkbox("🏛️ Vérifier la disponibilité des locaux pendant la génération",
+                                  value=bool(params.get("controle_locaux", True)), key=f"pe_dj_locaux_{ver}")
+    if controle_locaux != bool(params.get("controle_locaux", True)):
+        params["controle_locaux"] = bool(controle_locaux)
+        _pe_sauver(store)
+    locaux = _pe_contexte_locaux(df_edt, dept, dept_label, effectifs) if controle_locaux else None
+    if controle_locaux and not locaux:
+        st.warning("⚠️ Contrôle des locaux impossible : liste des étudiants ou locaux (DATA) introuvables.")
+
+    if not active:
+        return locaux, False
+
+    slots = _pe_creneaux(params)
+    for dj in ("matin", "soir"):
+        if not any(_pe_demi_journee(s) == dj for s in slots):
+            st.error(f"❌ Aucun créneau « {_PE_DJ_LIBELLES[dj]} » n'est défini dans les paramètres.")
+    if not effectifs:
+        st.info("Effectifs indisponibles : l'équilibre porte uniquement sur le nombre de promotions.")
+
+    affectation = params.setdefault("demi_journees", {})
+    imposees = params.setdefault("demi_journees_imposees", {})
+
+    resume = st.columns(3)
+    for colonne, dj in zip(resume, ("matin", "soir")):
+        liste = [p for p in promos if affectation.get(p) == dj]
+        colonne.metric(f"{_PE_DJ_LIBELLES[dj]} — promotions", len(liste),
+                       delta=f"{sum(effectifs.get(p, 0) for p in liste)} étudiants", delta_color="off")
+    resume[2].metric("⏳ Non affectées", sum(1 for p in promos if affectation.get(p) not in _PE_DJ_LIBELLES),
+                     delta=f"{len(promos)} promotion(s) au total", delta_color="off")
+
+    blocs = _pe_dj_blocs(store, params, promos)
+    lies = {p: b for b in blocs for p in b}
+    options = {"Automatique": "", "Matin": "matin", "Soir": "soir"}
+    inverse = {v: k for k, v in options.items()}
+    tableau = pd.DataFrame([{
+        "Promotion": p,
+        "Étudiants": int(effectifs.get(p, 0)),
+        "Demi-journée": _PE_DJ_LIBELLES.get(affectation.get(p), "—"),
+        "Imposer": inverse.get(imposees.get(p, ""), "Automatique"),
+        "Liée à": ", ".join(x for x in lies.get(p, []) if x != p) or "—",
+    } for p in promos])
+    edite = st.data_editor(
+        tableau, hide_index=True, use_container_width=True, key=f"pe_dj_editor_{dtag}_{ver}",
+        disabled=["Promotion", "Étudiants", "Demi-journée", "Liée à"],
+        column_config={"Imposer": st.column_config.SelectboxColumn("📌 Imposer", options=list(options),
+                                                                   required=True)},
+    )
+    if st.button("🌓 Répartir automatiquement les promotions entre matin et soir", type="primary",
+                 key=f"pe_dj_calc_{dtag}_{ver}", use_container_width=True):
+        nouveaux = dict(imposees)
+        for i, p in enumerate(promos):
+            choix = options.get(edite.iloc[i]["Imposer"], "")
+            if choix:
+                nouveaux[p] = choix
+            else:
+                nouveaux.pop(p, None)
+        calcul, erreurs = _pe_dj_calculer(store, params, promos, effectifs, nouveaux)
+        if not _pe_historique_ajouter(store, "Avant répartition matin / soir"):
+            _pe_flash("error", "Archivage impossible : la répartition n'a pas été modifiée.")
+        else:
+            params["demi_journees_imposees"] = nouveaux
+            for bloc in blocs:
+                for p in bloc:
+                    if p in calcul:
+                        affectation[p] = calcul[p]
+                    else:
+                        affectation.pop(p, None)
+            _pe_sauver(store)
+            for message in erreurs:
+                _pe_flash("error", message)
+            nb_m = sum(1 for p in promos if calcul.get(p) == "matin")
+            nb_s = sum(1 for p in promos if calcul.get(p) == "soir")
+            _pe_flash("success", f"Répartition enregistrée : {nb_m} promotion(s) le matin, {nb_s} le soir. "
+                                 "Lancez ensuite « Répartir toutes les promotions » pour placer les examens.")
+        st.session_state["pe_ver"] = ver + 1
+        st.rerun()
+
+    grands = [b for b in blocs if len(b) > max(1, len(promos) // 2)]
+    for bloc in grands:
+        st.warning(f"⚠️ {len(bloc)} promotions sont liées entre elles et doivent partager la même demi-journée : "
+                   f"{', '.join(bloc)}. L'équilibre matin / soir est limité tant que ces liaisons existent.")
+    if affectation:
+        st.download_button(
+            "📥 Télécharger l'affectation matin / soir (CSV)",
+            tableau.drop(columns=["Imposer"]).to_csv(index=False, sep=";").encode("utf-8-sig"),
+            "Affectation_matin_soir.csv", "text/csv", key=f"pe_dj_csv_{dtag}_{ver}", use_container_width=True)
+    deplacer = st.checkbox(
+        "Replacer les examens déjà programmés qui ne respectent pas la demi-journée de leur promotion",
+        value=True, key="pe_dj_deplacer",
+        help="La programmation actuelle est archivée avant chaque génération. Un examen impossible à replacer "
+             "garde son ancienne date et est signalé.")
+    return locaux, deplacer
+
+
+def _pe_ui_historique(ver, pver):
+    """Consultation et restauration des programmations archivées."""
+    with st.expander("🗂️ Historique des programmations", expanded=False):
+        historique = _pe_historique_charger()
+        if not historique:
+            st.caption("Aucune version archivée pour le moment.")
+            return
+        indices = list(range(len(historique) - 1, -1, -1))
+
+        def _libelle(i):
+            h = historique[i]
+            nb = sum(1 for e in (h.get("store", {}).get("epreuves") or {}).values() if _pe_est_programme(e))
+            return f"{h.get('date', '').replace('T', ' ')} — {h.get('motif', '')} — {nb} examen(s) programmé(s)"
+
+        choix = st.selectbox("Version", indices, format_func=_libelle, key=f"pe_hist_sel_{ver}")
+        c1, c2 = st.columns(2)
+        c1.download_button(
+            "💾 Télécharger cette version (JSON)",
+            json.dumps(historique[choix]["store"], ensure_ascii=False, indent=2).encode("utf-8"),
+            "programmation_examens_archive.json", "application/json",
+            key=f"pe_hist_dl_{ver}", use_container_width=True)
+        if c2.button("♻️ Restaurer cette version", key=f"pe_hist_restore_{ver}", use_container_width=True):
+            if _pe_historique_ajouter(_pe_store(), "Avant restauration d'une version"):
+                st.session_state["pe_store"] = _pe_normaliser_store(historique[choix]["store"])
+                _pe_sauver(st.session_state["pe_store"])
+                st.session_state["pe_ver"] = ver + 1
+                st.session_state["pe_params_ver"] = pver + 1
+                _pe_flash("success", "Version restaurée.")
+                st.rerun()
+            else:
+                st.error("❌ Archivage de la version actuelle impossible : restauration annulée.")
+
+
 def _pe_flash(type_msg, message):
     st.session_state.setdefault("pe_flash", []).append((type_msg, message))
 
@@ -32403,7 +32948,8 @@ def run_programmation_examens():
         st.caption(
             "Vous choisissez librement l'horaire préféré des matières communes, le matin ou l'après-midi. "
             "La répartition automatique essaie d'abord ce créneau, puis les autres créneaux disponibles. "
-            "La programmation manuelle reste entièrement libre pour chaque matière commune."
+            "Lorsque la règle de la demi-journée unique est active, seuls les créneaux de la demi-journée "
+            "des promotions concernées sont acceptés."
         )
         _commun_defaut_actuel = _pe_txt(params.get("creneau_commun_defaut", ""))
         if _cren_opts_ui:
@@ -32839,7 +33385,7 @@ def run_programmation_examens():
                     _pe_flash("warning", f"« {nom} » : renseignez la date ET le créneau (modification ignorée).")
                     ancien = anciens.get(k, ("", ""))
                     if ancien[0] and ancien[1]:
-                        _pe_appliquer_planning(store, params, k, ancien[0], ancien[1])
+                        _pe_appliquer_planning(store, params, k, ancien[0], ancien[1], ignorer_demi_journee=True)
                     continue
                 ok, erreurs = _pe_appliquer_planning(store, params, k, nd, ns)
                 if ok:
@@ -32852,7 +33398,7 @@ def run_programmation_examens():
                     _pe_flash("error", f"« {nom} » : modification refusée — " + " ".join(erreurs))
                     ancien = anciens.get(k, ("", ""))
                     if ancien[0] and ancien[1]:
-                        ok2, _er = _pe_appliquer_planning(store, params, k, ancien[0], ancien[1])
+                        ok2, _er = _pe_appliquer_planning(store, params, k, ancien[0], ancien[1], ignorer_demi_journee=True)
                         if not ok2:
                             _pe_flash("warning", f"« {nom} » : l'ancienne programmation n'a pas pu être rétablie, "
                                                  f"la matière est à reprogrammer.")
@@ -32861,6 +33407,10 @@ def run_programmation_examens():
             _pe_sauver(store)
         st.session_state["pe_ver"] = ver + 1
         st.rerun()
+
+    # ── 4 bis. Demi-journée par promotion ─────────────────────────────────
+    _locaux_pe, _deplacer_dj = _pe_ui_demi_journees(
+        store, params, promos, df_edt, dept, labels_dept.get(dept, dept) if dept else "", dtag, ver)
 
     # ── 5. Répartition automatique ─────────────────────────────────────────
     st.markdown("### 🪄 Répartition automatique sur la semaine")
@@ -32950,7 +33500,15 @@ def run_programmation_examens():
         st.session_state["pe_ver"] = ver + 1
         st.rerun()
     if portee is not None:
-        res = _pe_repartir(store, params, portee, conserver, _effectifs_pe, _regles_cren)
+        if not _pe_historique_ajouter(store, "Avant répartition automatique (" +
+                                      (portee[0] if len(portee) == 1 else "toutes les promotions") + ")"):
+            res = {"erreur": "Archivage de la programmation actuelle impossible : génération annulée."}
+        else:
+            res = _pe_repartir(store, params, portee, conserver, _effectifs_pe, _regles_cren,
+                               locaux=_locaux_pe, deplacer_non_conformes=_deplacer_dj,
+                               promos_tous=promos, effectifs_dj=_pe_effectifs_promos(promos))
+        for _msg_dj in res.get("erreurs_dj", []):
+            _pe_flash("error", _msg_dj)
         if res.get("erreur"):
             _pe_flash("error", res["erreur"])
         else:
@@ -33167,7 +33725,7 @@ def run_programmation_examens():
 
     # ── 7. Contrôle de cohérence ───────────────────────────────────────────
     st.markdown("### 🛡️ Contrôle de cohérence")
-    anomalies = _pe_controle(store, params)
+    anomalies = _pe_controle(store, params, _locaux_pe)
     if anomalies:
         st.error(f"{len(anomalies)} anomalie(s) détectée(s) dans la programmation.")
         st.dataframe(pd.DataFrame(anomalies), hide_index=True, use_container_width=True)
@@ -33186,6 +33744,8 @@ def run_programmation_examens():
                       "À programmer": v["total"] - v["prog"],
                       "Matières communes": v["communes"], "Communes synchronisées": v["sync"], "État": etat})
     st.dataframe(pd.DataFrame(recap), hide_index=True, use_container_width=True)
+
+    _pe_ui_historique(ver, pver)
 
     with st.expander("📥 Exports et sauvegarde", expanded=False):
         df_export = _pe_dataframe(store)
