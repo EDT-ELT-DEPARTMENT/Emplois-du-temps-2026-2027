@@ -33403,6 +33403,45 @@ def _au_type_local(valeur):
     return "Amphi" if _au_local_est_amphi(valeur) else "Salle"
 
 
+# Capacités officielles communiquées pour les amphithéâtres de la FGE.
+_AU_CAPACITES_AMPHI = {
+    **{f"AMPHI {i:02d}": 70 for i in (4, 10)},
+    **{f"AMPHI {i:02d}": 55 for i in (8, 9, 11, 12)},
+    **{f"AMPHI {i:02d}": 30 for i in (1, 2, 3, 5, 6, 7)},
+}
+
+
+def _au_capacite_local(valeur, cap_salle=None):
+    """Capacité nominale d'un local : capacité fixe par amphi, valeur paramétrée pour les salles."""
+    if _au_local_est_amphi(valeur):
+        code = _au_code_local(valeur)
+        m = re.search(r"(?:AMPHI|A)0?(\d{1,2})$", code)
+        numero = int(m.group(1)) if m else 0
+        return int(_AU_CAPACITES_AMPHI.get(f"AMPHI {numero:02d}", 30))
+    return max(1, int(cap_salle if cap_salle is not None else st.session_state.get("au_cap_salle", 30)))
+
+
+def _au_libelle_local_capacite(valeur):
+    cap = _au_capacite_local(valeur)
+    return f"{valeur} — {cap} places" if _au_local_est_amphi(valeur) else str(valeur)
+
+
+def _au_suggestion_amphis(effectif, amphis_disponibles):
+    """Choisit automatiquement le plus petit nombre d'amphis dont la capacité couvre l'effectif."""
+    effectif = max(0, int(effectif or 0))
+    candidats = sorted(
+        list(amphis_disponibles or []),
+        key=lambda l: (-_au_capacite_local(l), _pe_cle_nat(l))
+    )
+    selection, capacite = [], 0
+    for local in candidats:
+        if capacite >= effectif:
+            break
+        selection.append(local)
+        capacite += _au_capacite_local(local)
+    return selection, capacite
+
+
 def _au_date_txt(valeur):
     """Date lisible jj/mm/aaaa (les dates Excel / ISO sont converties, le reste est conservé)."""
     try:
@@ -34089,9 +34128,9 @@ def _au_precontrole(unites_cible, plans, cfg_dept, slots_par_promo, conserves, p
 # ─────────────────────────────────────────────────────────────────────────────
 # 🪄 PROPOSITION AUTOMATIQUE DES LOCAUX ET DES EFFECTIFS (promotions non configurées)
 # ─────────────────────────────────────────────────────────────────────────────
-def _au_repartir_selon_capacites(effectif, lieux, cap_amphi, cap_salle):
-    """Répartit l'effectif proportionnellement à la capacité de chaque local (somme exacte)."""
-    caps = {l: max(1, int(cap_amphi if _au_local_est_amphi(l) else cap_salle)) for l in lieux}
+def _au_repartir_selon_capacites(effectif, lieux, cap_amphi=None, cap_salle=None):
+    """Répartit l'effectif proportionnellement aux capacités réelles des amphis et paramétrées des salles."""
+    caps = {l: _au_capacite_local(l, cap_salle) for l in lieux}
     total_cap = sum(caps.values())
     effectif = int(effectif)
     res = {l: min(caps[l], effectif * caps[l] // total_cap) for l in lieux}
@@ -34143,16 +34182,13 @@ def _au_proposer_configuration(promos, etu_par_promo, cfg_dept, slots_par_promo,
         pris = _au_locaux_pris_par_autres(travail, slots_par_promo, pk, gid)
         libres_a = [a for a in amphis if a not in pris]
         libres_s = [s for s in salles if s not in pris]
-        na, ns = _etu_combo(eff, cap_amphi, cap_salle)
-        choix = libres_a[:na] + libres_s[:ns]
-        manque_a, manque_s = na - min(na, len(libres_a)), ns - min(ns, len(libres_s))
-        # Manque d'amphis : compléter par des salles libres restantes, et inversement.
-        restants = [l for l in libres_s[ns:] + libres_a[na:] if l not in choix]
-        cap_ok = sum(cap_amphi if _au_local_est_amphi(l) else cap_salle for l in choix)
-        while cap_ok < eff and restants:
-            l = restants.pop(0)
-            choix.append(l)
-            cap_ok += cap_amphi if _au_local_est_amphi(l) else cap_salle
+        choix, cap_ok = _au_suggestion_amphis(eff, libres_a)
+        # Si les amphis disponibles ne suffisent pas, compléter par les salles libres.
+        for local in libres_s:
+            if cap_ok >= eff:
+                break
+            choix.append(local)
+            cap_ok += _au_capacite_local(local, cap_salle)
         if not choix:
             msgs.append(f"{p} : aucun local libre sur ses créneaux, à configurer manuellement.")
             continue
@@ -35688,8 +35724,16 @@ def _au_ui_config_promotion(promo_sel, etu_p, unites, slots_par_promo, cfg_dept,
     opt_salles = sorted(set(s for s in salles if s not in pris) | {x for x in saved if x in salles}, key=_pe_cle_nat)
 
     ca, cs = st.columns(2)
-    sel_amphis = ca.multiselect(f"🏛️ Amphis ({len(opt_amphis)} disponible(s))", opt_amphis,
-                                default=[x for x in saved if x in opt_amphis], key=f"au_amphis_{cle_base}")
+    suggestion_a, capacite_suggestion_a = _au_suggestion_amphis(eff, opt_amphis)
+    st.caption("Capacités des amphithéâtres : " + " · ".join(
+        f"{_au_libelle_local_capacite(a)}" for a in sorted(opt_amphis, key=_pe_cle_nat)
+    ))
+    defaut_amphis = [x for x in saved if x in opt_amphis] if saved else suggestion_a
+    sel_amphis = ca.multiselect(
+        f"🏛️ Amphis ({len(opt_amphis)} disponible(s))", opt_amphis,
+        default=defaut_amphis, format_func=_au_libelle_local_capacite,
+        key=f"au_amphis_{cle_base}"
+    )
     sel_salles = cs.multiselect(f"🏫 Salles ({len(opt_salles)} disponible(s))", opt_salles,
                                 default=[x for x in saved if x in opt_salles], key=f"au_salles_{cle_base}")
     lieux_sel = sel_amphis + sel_salles
@@ -35707,11 +35751,14 @@ def _au_ui_config_promotion(promo_sel, etu_p, unites, slots_par_promo, cfg_dept,
     if set(effs_saved) == set(lieux_sel) and sum(int(v) for v in effs_saved.values()) == eff:
         defaut = [int(effs_saved[l]) for l in lieux_sel]
     else:
-        eq = _au_repartir_equilibre(eff, lieux_sel)
+        eq = _au_repartir_selon_capacites(
+            eff, lieux_sel, cap_salle=int(st.session_state.get("au_cap_salle", 30))
+        )
         defaut = [eq[l] for l in lieux_sel]
     st.markdown("**✏️ Nombre exact d'étudiants par local**")
-    st.caption("Répartition équilibrée proposée : modifiez la colonne « Nombre d'étudiants ». "
-               "La somme doit être égale à l'effectif de la promotion.")
+    st.caption("Répartition proposée selon la capacité réelle de chaque amphithéâtre (et la capacité paramétrée "
+               "des salles). Modifiez si nécessaire la colonne « Nombre d'étudiants » : la somme doit être égale "
+               "à l'effectif de la promotion.")
     ed = st.data_editor(
         pd.DataFrame({"Local": lieux_sel, "Type": [_au_type_local(l) for l in lieux_sel],
                       "Nombre d'étudiants": defaut}),
@@ -35728,13 +35775,20 @@ def _au_ui_config_promotion(promo_sel, etu_p, unites, slots_par_promo, cfg_dept,
     c3.metric("Locaux sélectionnés", len(lieux_sel))
     if total != eff:
         st.error(f"La somme saisie ({total}) ne correspond pas à l'effectif ({eff}) : écart {total - eff:+d}.")
+    depassements_locaux = [
+        (l, n, _au_capacite_local(l))
+        for l, n in zip(lieux_sel, saisis)
+        if n > _au_capacite_local(l)
+    ]
+    for local, n, cap in depassements_locaux:
+        st.error(f"{local} : {n} étudiant(s) pour {cap} places. Ajoutez un local ou redistribuez les étudiants.")
     conflits = [l for l in lieux_sel if l in pris]
     if conflits:
         st.error("Locaux déjà réservés sur un créneau qui se recoupe : " + ", ".join(conflits))
 
     b1, b2, b3 = st.columns(3)
     if b1.button("💾 Enregistrer cette promotion", type="primary", use_container_width=True,
-                 key=f"au_save_{cle_base}", disabled=(total != eff or bool(conflits))):
+                 key=f"au_save_{cle_base}", disabled=(total != eff or bool(conflits) or bool(depassements_locaux))):
         cfg_dept[pk] = {
             "promo": promo_sel, "lieux": list(lieux_sel),
             "effectifs": {l: int(n) for l, n in zip(lieux_sel, saisis)},
@@ -35942,11 +35996,16 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
                    "promotions dont les créneaux se recoupent, donc distincts pour les matières communes) et répartit les "
                    "étudiants. Vous pouvez ensuite modifier chaque promotion à la main. Les promotions déjà configurées "
                    "sont conservées, sauf si vous cochez l'option d'écrasement.")
-        pc1, pc2 = st.columns(2)
-        cap_a = int(pc1.number_input("Capacité indicative d'un amphi (étudiants)", min_value=10, max_value=1000,
-                                     value=int(st.session_state.get("au_cap_amphi", 120)), step=10, key="au_cap_amphi"))
-        cap_s = int(pc2.number_input("Capacité indicative d'une salle (étudiants)", min_value=5, max_value=300,
-                                     value=int(st.session_state.get("au_cap_salle", 30)), step=5, key="au_cap_salle"))
+        st.caption(
+            "Les capacités des amphithéâtres sont prédéfinies individuellement : "
+            "Amphi 04 et 10 = 70 places ; Amphi 08, 09, 11 et 12 = 55 places ; "
+            "Amphi 01, 02, 03, 05, 06 et 07 = 30 places."
+        )
+        cap_s = int(st.number_input(
+            "Capacité indicative d'une salle (étudiants)", min_value=5, max_value=300,
+            value=int(st.session_state.get("au_cap_salle", 30)), step=5, key="au_cap_salle"
+        ))
+        cap_a = None  # Les amphithéâtres utilisent désormais leur capacité propre.
         non_cfg = [p for p in promos_unites if not plans[_pe_norm(p)]["ok"]]
         ecraser = st.checkbox("Écraser aussi les configurations existantes", value=False, key="au_prop_ecraser")
         promos_prop = st.multiselect("🎓 Promotions concernées", promos_unites,
@@ -36688,7 +36747,7 @@ def _au_ui_jumelage_total(onglet, historique, dept_tag, promos_ok):
         cles_c = {_pe_norm(p) for p in choisies}
         apres = [r for r in essai if r.get("Département", "") == dept_tag and len(_au_promos_ligne(r)) == 1
                  and _pe_norm(_au_promos_ligne(r)[0]) in cles_c and _pe_txt(r.get("Lieu commun avec", ""))]
-        cap_a, cap_s = int(st.session_state.get("au_cap_amphi", 120)), int(st.session_state.get("au_cap_salle", 30))
+        cap_a, cap_s = None, int(st.session_state.get("au_cap_salle", 30))
         resume = {}
         for r in apres:
             k = (_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", "")), _pe_txt(r.get("Lieu", "")))
@@ -36700,7 +36759,7 @@ def _au_ui_jumelage_total(onglet, historique, dept_tag, promos_ok):
                 d["Matière(s)"].append(_pe_txt(r.get("Matière", "")))
         lignes = []
         for d in sorted(resume.values(), key=lambda x: (_surv_info_date(x["Date"])[0], x["Heure"], _pe_cle_nat(x["Local"]))):
-            cap = cap_a if _au_local_est_amphi(d["Local"]) else cap_s
+            cap = _au_capacite_local(d["Local"], cap_s)
             lignes.append({"Date": d["Date"], "Heure": d["Heure"], "Local": d["Local"],
                            "Promotions réunies": " + ".join(d["Promotions"]), "Étudiants": d["Étudiants"],
                            "Matière(s)": " / ".join(d["Matière(s)"]),
@@ -36771,8 +36830,7 @@ def _au_ui_changer_lieu_commun(onglet, historique, dept_tag, promos_ok, lieux_po
             return
         total_max = max(sum(_au_nb_etudiants_ligne(r) for r in a_deplacer
                             if (_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", ""))) == s_) for s_ in slots)
-        cap = int(st.session_state.get("au_cap_amphi", 120)) if _au_local_est_amphi(nouveau) \
-            else int(st.session_state.get("au_cap_salle", 30))
+        cap = _au_capacite_local(nouveau)
         st.success(f"✅ {nouveau} est libre sur les {len(slots)} créneau(x) concerné(s) : aucun chevauchement.")
         if total_max > cap:
             st.warning(f"⚠️ Jusqu'à {total_max} étudiants dans {nouveau} (capacité indicative {cap}).")
@@ -36833,8 +36891,21 @@ def _au_ui_jumelage_config(promo_sel, promos_unites, etu_par_promo, slots_par_pr
                     st.warning(f"{l} : {', '.join(ps)}")
         cle = f"{dtag}_{'-'.join(_pe_norm(p) for p in membres)}_{ver}"
         ca, cs = st.columns(2)
-        sel_a = ca.multiselect(f"🏛️ Amphis communs ({len(opt_a)} disponible(s))", opt_a,
-                               default=[x for x in saved if x in opt_a], key=f"au_jm_amphis_{cle}")
+        effectif_groupe = sum(len(_au_matricules(etu_par_promo.get(_pe_norm(p)))) for p in membres)
+        suggestion_j, capacite_j = _au_suggestion_amphis(effectif_groupe, opt_a)
+        st.caption("Capacités des amphithéâtres : " + " · ".join(
+            _au_libelle_local_capacite(a) for a in sorted(opt_a, key=_pe_cle_nat)
+        ))
+        st.caption(
+            f"Proposition automatique pour le groupe : {', '.join(suggestion_j) or 'aucun amphi disponible'} "
+            f"— capacité cumulée {capacite_j} places pour {effectif_groupe} étudiant(s)."
+        )
+        defaut_j = [x for x in saved if x in opt_a] if saved else suggestion_j
+        sel_a = ca.multiselect(
+            f"🏛️ Amphis communs ({len(opt_a)} disponible(s))", opt_a,
+            default=defaut_j, format_func=_au_libelle_local_capacite,
+            key=f"au_jm_amphis_{cle}"
+        )
         sel_s = cs.multiselect(f"🏫 Salles communes ({len(opt_s)} disponible(s))", opt_s,
                                default=[x for x in saved if x in opt_s], key=f"au_jm_salles_{cle}")
         lieux = sel_a + sel_s
@@ -36846,14 +36917,38 @@ def _au_ui_jumelage_config(promo_sel, promos_unites, etu_par_promo, slots_par_pr
             st.warning("Une promotion sélectionnée n'a aucun étudiant à inscription validée.")
             return
         colonnes = {}
+        capacites_lieux = {l: _au_capacite_local(l) for l in lieux}
+        totaux_existants_valides = True
         for p in membres:
             sv = cfg_dept.get(_pe_norm(p), {}).get("effectifs") or {}
-            if set(sv) == set(lieux) and sum(int(v) for v in sv.values()) == effs[p]:
+            if set(sv) != set(lieux) or sum(int(v) for v in sv.values()) != effs[p]:
+                totaux_existants_valides = False
+                break
+        if totaux_existants_valides:
+            for p in membres:
+                sv = cfg_dept.get(_pe_norm(p), {}).get("effectifs") or {}
                 colonnes[p] = [int(sv[l]) for l in lieux]
-            else:
-                eq = _au_repartir_equilibre(effs[p], lieux)
-                colonnes[p] = [eq[l] for l in lieux]
+        else:
+            # Remplissage local par local selon la capacité disponible.
+            # Les colonnes restent distinctes : chaque promotion conserve son propre roster.
+            reste_promo = {p: int(effs[p]) for p in membres}
+            colonnes = {p: [0 for _ in lieux] for p in membres}
+            for i_lieu, local in enumerate(lieux):
+                capacite_restante = int(capacites_lieux[local])
+                for p in membres:
+                    affecte = min(reste_promo[p], capacite_restante)
+                    colonnes[p][i_lieu] = affecte
+                    reste_promo[p] -= affecte
+                    capacite_restante -= affecte
+            if any(v > 0 for v in reste_promo.values()):
+                # Si la capacité cumulée est insuffisante, la validation ci-dessous bloque l'enregistrement.
+                for p in membres:
+                    if reste_promo[p] > 0:
+                        colonnes[p][-1] += reste_promo[p]
+                        reste_promo[p] = 0
         st.markdown("**✏️ Nombre d'étudiants de chaque promotion dans chaque local commun**")
+        st.caption("La capacité du local est commune : le total des colonnes des promotions réunies ne doit pas "
+                   "dépasser la capacité nominale de l'amphithéâtre. Les listes individuelles restent séparées.")
         base = pd.DataFrame({"Local": lieux, "Type": [_au_type_local(l) for l in lieux], **colonnes})
         ed = st.data_editor(
             base, hide_index=True, use_container_width=True, disabled=["Local", "Type"],
@@ -36866,8 +36961,29 @@ def _au_ui_jumelage_config(promo_sel, promos_unites, etu_par_promo, slots_par_pr
             if tot != effs[p]:
                 ok = False
                 st.error(f"{p} : {tot} étudiant(s) répartis pour un effectif de {effs[p]}.")
-        st.caption("Total par local : " + " · ".join(f"{r['Local']} {int(sum(r[p] for p in membres))}"
-                                                     for _, r in ed.iterrows()))
+        totaux_locaux = {
+            _pe_txt(r["Local"]): int(sum(int(r[p]) for p in membres))
+            for _, r in ed.iterrows()
+        }
+        st.caption("Total par local : " + " · ".join(
+            f"{l} {n}/{_au_capacite_local(l)} places" for l, n in totaux_locaux.items()
+        ))
+        depassements = [
+            (l, n, _au_capacite_local(l))
+            for l, n in totaux_locaux.items() if n > _au_capacite_local(l)
+        ]
+        if depassements:
+            ok = False
+            for l, n, cap in depassements:
+                st.error(f"{l} : {n} étudiant(s) pour {cap} places. Ajoutez un local ou redistribuez les étudiants.")
+        capacite_totale_groupe = sum(_au_capacite_local(l) for l in lieux)
+        if effectif_groupe > capacite_totale_groupe:
+            ok = False
+            st.error(
+                f"Capacité totale insuffisante : {effectif_groupe} étudiant(s) pour "
+                f"{capacite_totale_groupe} places dans les locaux communs sélectionnés. "
+                "Ajoutez un amphithéâtre ou une salle."
+            )
         e1, e2 = st.columns(2)
         nb_extra = int(e1.number_input("Surveillants supplémentaires par local (1 = 3 surveillants)", 0, 5,
                                        int(actuel["nb_extra"]) if actuel else 0, key=f"au_jm_extra_{cle}"))
