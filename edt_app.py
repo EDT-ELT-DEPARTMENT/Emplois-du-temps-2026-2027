@@ -26011,6 +26011,19 @@ def _pfe_col(df_source, aliases):
     return None
 
 
+def _pfe_date_texte(valeur):
+    """Date de naissance au format JJ/MM/AAAA (texte conservé tel quel si ce n'est pas une date)."""
+    texte = _pfe_clean(valeur)
+    if not texte:
+        return ""
+    try:
+        if hasattr(valeur, "strftime"):
+            return valeur.strftime("%d/%m/%Y")
+    except Exception:
+        pass
+    return texte
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def _pfe_charger_etudiants_officiels():
     """Charge la feuille principale du fichier officiel Liste des étudiants."""
@@ -26040,6 +26053,8 @@ def _pfe_charger_etudiants_officiels():
     c_sg = _pfe_col(df_source, ["Sous groupe", "Sous-groupe"])
     c_dept = _pfe_col(df_source, ["Département", "Departement", "Structure"])
     c_conge = _pfe_col(df_source, ["Congé académique", "Conge academique"])
+    c_naiss = _pfe_col(df_source, ["Date de naiss.", "Date de naissance", "Date naissance"])
+    c_lieu = _pfe_col(df_source, ["Lieu de naissance", "Lieu de naiss."])
 
     lignes = []
     for _, row in df_source.iterrows():
@@ -26074,6 +26089,8 @@ def _pfe_charger_etudiants_officiels():
             "sous_groupe": _pfe_clean(row.get(c_sg, "")) if c_sg else "",
             "departement": _pfe_clean(row.get(c_dept, "")) if c_dept else "",
             "conge_academique": _pfe_clean(row.get(c_conge, "")) if c_conge else "",
+            "date_naissance": _pfe_date_texte(row.get(c_naiss, "")) if c_naiss else "",
+            "lieu_naissance": _pfe_clean(row.get(c_lieu, "")) if c_lieu else "",
         }
         lignes.append(ligne)
 
@@ -27567,6 +27584,86 @@ def _pfe_rendre_vue_globale_sujets_responsable():
     )
 
 
+PFE_COLONNES_ETUDIANTS_EXPORT = [
+    "Matricule", "Nom", "Prénom", "Nom (arabe)", "Prénom (arabe)", "Date de naissance", "Lieu de naissance",
+    "Promotion", "Téléphone", "E-mail institutionnel", "E-mail"]
+
+
+def _pfe_options_etudiants_eligibles(promo_cible=None):
+    """{libellé: fiche} des étudiants éligibles (hors congé académique), filtrés sur la promotion choisie."""
+    try:
+        base = _pfe_charger_etudiants_officiels()
+    except Exception:
+        return {}
+    promo = str(promo_cible or "").strip().upper()
+    if promo == str(PFE_OPTION_TOUTES_PROMOTIONS).strip().upper():
+        promo = ""
+    options = {}
+    for fiche in sorted(base.values(), key=lambda f: (f["promotion"], f["nom"].casefold(), f["prenom"].casefold())):
+        if not _pfe_est_eligible_etudiant(fiche):
+            continue
+        if _pfe_clean(fiche.get("conge_academique", "")).upper() in {"OUI", "O", "YES", "TRUE", "1"}:
+            continue
+        if promo and fiche["promotion"] != promo:
+            continue
+        nom_ar = fiche.get("nom_complet_arabe", "")
+        options[f"{fiche['matricule']} — {fiche['nom_complet']}" + (f" — {nom_ar}" if nom_ar else "")
+                + f" — {fiche['promotion']}"] = fiche
+    return options
+
+
+def _pfe_detail_etudiant(fiche):
+    """Renseignements d'un étudiant, tels qu'enregistrés avec le sujet."""
+    return {
+        "matricule": fiche.get("matricule", ""), "nom": fiche.get("nom", ""), "prenom": fiche.get("prenom", ""),
+        "nom_arabe": fiche.get("nom_arabe", ""), "prenom_arabe": fiche.get("prenom_arabe", ""),
+        "date_naissance": fiche.get("date_naissance", ""), "lieu_naissance": fiche.get("lieu_naissance", ""),
+        "promotion": fiche.get("promotion", ""),
+        "telephone": re.sub(r"\.0$", "", str(fiche.get("telephone", "") or "")),
+        "email_institutionnel": fiche.get("email_institutionnel", ""), "email": fiche.get("email", ""),
+    }
+
+
+def _pfe_ligne_etudiant_export(detail, extra=None):
+    ligne = dict(extra or {})
+    ligne.update({
+        "Matricule": detail.get("matricule", ""), "Nom": detail.get("nom", ""), "Prénom": detail.get("prenom", ""),
+        "Nom (arabe)": detail.get("nom_arabe", ""), "Prénom (arabe)": detail.get("prenom_arabe", ""),
+        "Date de naissance": detail.get("date_naissance", ""), "Lieu de naissance": detail.get("lieu_naissance", ""),
+        "Promotion": detail.get("promotion", ""), "Téléphone": detail.get("telephone", ""),
+        "E-mail institutionnel": detail.get("email_institutionnel", ""), "E-mail": detail.get("email", "")})
+    return ligne
+
+
+def _pfe_excel_etudiants(lignes, nom_feuille="Étudiants"):
+    from openpyxl.styles import Alignment
+    df = pd.DataFrame(lignes)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name=nom_feuille)
+        ws = writer.sheets[nom_feuille]
+        ws.freeze_panes = "A2"
+        for idx, col in enumerate(df.columns, 1):
+            largeur = max([len(str(col))] + [len(str(v)) for v in df[col].tolist()])
+            ws.column_dimensions[ws.cell(row=1, column=idx).column_letter].width = min(max(12, largeur + 2), 60)
+            if "arabe" in str(col):
+                for r in range(2, ws.max_row + 1):
+                    ws.cell(row=r, column=idx).alignment = Alignment(horizontal="right", readingOrder=2)
+    return buf.getvalue()
+
+
+def _pfe_etudiants_du_sujet(sujet):
+    """Liste des étudiants (dicts) enregistrés avec un sujet ; [] si aucun ou colonne absente."""
+    brut = sujet.get("etudiants_json") or sujet.get("etudiants") or ""
+    if isinstance(brut, list):
+        return [x for x in brut if isinstance(x, dict)]
+    try:
+        data = json.loads(brut) if brut else []
+    except (TypeError, ValueError):
+        return []
+    return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+
+
 def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=False):
     """Espace réservé aux enseignants vérifiés comme permanents."""
     if not _pfe_est_enseignant_permanent(nom_enseignant, email_enseignant):
@@ -27651,8 +27748,24 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                     key=f"pfe_ens_coenc_{sfx}",
                     help="Liste des enseignants permanents. Le co-encadrant verra ce sujet dans son espace "
                          "« Mes sujets et candidatures » ; la validation des candidatures reste réservée à l'encadrant principal.")
+                _opts_etu = _pfe_options_etudiants_eligibles(promo_cible)
+                etudiants_choisis = st.multiselect(
+                    "Étudiant(s) concerné(s) (optionnel) — tapez le nom ou le matricule",
+                    list(_opts_etu.keys()), placeholder="Rechercher un étudiant éligible par nom ou matricule",
+                    key=f"pfe_ens_etu_{sfx}",
+                    help="Liste des étudiants éligibles du fichier officiel (la liste suit la promotion choisie). "
+                         "Vous pouvez en sélectionner plusieurs.")
+                _fiches_choisies = [_opts_etu[x] for x in etudiants_choisis if x in _opts_etu]
+                if _fiches_choisies:
+                    _lignes_apercu = [_pfe_ligne_etudiant_export(_pfe_detail_etudiant(f)) for f in _fiches_choisies]
+                    st.dataframe(pd.DataFrame(_lignes_apercu), use_container_width=True, hide_index=True)
+                    st.download_button("📥 Télécharger ces étudiants (Excel)", _pfe_excel_etudiants(_lignes_apercu),
+                                       f"Etudiants_sujet_{i}.xlsx",
+                                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                       key=f"pfe_ens_etu_dl_{sfx}")
                 blocs_sujets.append({"type": type_sujet, "titre": titre, "resume": resume, "promo": promo_cible,
-                                     "coencadrant": coencadrant_lib})
+                                     "coencadrant": coencadrant_lib,
+                                     "etudiants": [_pfe_detail_etudiant(f) for f in _fiches_choisies]})
         libelle_envoi = "📤 Publier le sujet" if nb_sujets == 1 else f"📤 Publier les {nb_sujets} sujets"
         envoyer = st.button(libelle_envoi, type="primary", use_container_width=True, key="pfe_ens_btn_publier")
         if envoyer:
@@ -27668,6 +27781,7 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                         raise ValueError(f"{etiquette} : le résumé dépasse 200 mots ({_pfe_nb_mots(b['resume'])} mots).")
                 colonne_absente = False
                 colonne_coenc_absente = False
+                colonne_etu_absente = False
                 for b in blocs_sujets:
                     cible = (PFE_VALEUR_TOUTES_PROMOTIONS if b["promo"] == PFE_OPTION_TOUTES_PROMOTIONS
                              else b["promo"])
@@ -27682,6 +27796,8 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                         # Usage strictement interne : seul le nom est mémorisé (aucun e-mail, aucun envoi).
                         _nom_co, _ = _coencadrants_possibles.get(b["coencadrant"], (b["coencadrant"], ""))
                         payload["coencadrant_nom"] = _nom_co
+                    if b.get("etudiants"):
+                        payload["etudiants_json"] = json.dumps(b["etudiants"], ensure_ascii=False)
                     # Insertion tolérante : si une colonne n'existe pas encore dans Supabase, elle est retirée
                     # et le sujet est tout de même publié (avertissement affiché ensuite).
                     payload_ins = dict(payload)
@@ -27690,12 +27806,14 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                             rep_ins = supabase.table("pfe_sujets_enseignants").insert(payload_ins).execute()
                             break
                         except Exception as exc_ins:
-                            _manquante = next((c for c in ("promotion_cible", "coencadrant_nom")
+                            _manquante = next((c for c in ("promotion_cible", "coencadrant_nom", "etudiants_json")
                                                if c in payload_ins and c in str(exc_ins)), None)
                             if not _manquante:
                                 raise
                             if _manquante == "promotion_cible":
                                 colonne_absente = True
+                            elif _manquante == "etudiants_json":
+                                colonne_etu_absente = True
                             else:
                                 colonne_coenc_absente = True
                             payload_ins.pop(_manquante)
@@ -27719,6 +27837,11 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                     st.session_state["pfe_ens_flash"] = ("success",
                         f"{publies} sujet(s) publié(s). Ils sont désormais visibles dans les comptes des étudiants "
                         "des promotions choisies.")
+                if colonne_etu_absente:
+                    st.session_state["pfe_ens_flash"] = ("warning",
+                        f"{publies} sujet(s) publié(s), mais les étudiants choisis n'ont pas pu être enregistrés : "
+                        "exécutez dans Supabase « alter table pfe_sujets_enseignants add column if not exists "
+                        "etudiants_json text; » puis republiez.")
                 st.rerun()
             except Exception as exc:
                 reste = f" ({publies} sujet(s) déjà publié(s) avant l'erreur.)" if publies else ""
@@ -27739,6 +27862,14 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                 sujets = supabase.table("pfe_sujets_enseignants").select("*").eq("enseignant_nom", _nom_moi).order("created_at", desc=True).execute().data or []
             if not sujets:
                 st.info("Vous n'avez pas encore déposé de sujet.")
+            _lignes_tous = [_pfe_ligne_etudiant_export(x, {"Sujet": s.get("titre", ""), "Type": s.get("type_sujet", ""),
+                                                           "Encadrant principal": s.get("enseignant_nom", "")})
+                            for s in sujets for x in _pfe_etudiants_du_sujet(s)]
+            if _lignes_tous:
+                st.download_button("📥 Télécharger tous mes sujets avec leurs étudiants (Excel)",
+                                   _pfe_excel_etudiants(_lignes_tous), "Mes_sujets_etudiants.xlsx",
+                                   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                   key="pfe_etu_dl_tous")
             for sujet in sujets:
                 sid = str(sujet.get("id", ""))
                 _je_suis_principal = _pfe_norm(sujet.get("enseignant_nom", "")) == _pfe_norm(_nom_moi)
@@ -27751,6 +27882,15 @@ def _pfe_rendre_page_enseignant(nom_enseignant, email_enseignant="", read_only=F
                     _pc = _pfe_clean(sujet.get("promotion_cible", ""))
                     st.write(f"**Promotion :** {'Toutes les promotions éligibles' if _pc.upper() in ('', PFE_VALEUR_TOUTES_PROMOTIONS) else _pc}")
                     st.write(sujet.get("resume", ""))
+                    _etus = _pfe_etudiants_du_sujet(sujet)
+                    if _etus:
+                        st.markdown("**Étudiant(s) concerné(s) :**")
+                        _lignes_etu = [_pfe_ligne_etudiant_export(x) for x in _etus]
+                        st.dataframe(pd.DataFrame(_lignes_etu), use_container_width=True, hide_index=True)
+                        st.download_button("📥 Télécharger les étudiants de ce sujet (Excel)",
+                                           _pfe_excel_etudiants(_lignes_etu), f"Etudiants_sujet_{sid}.xlsx",
+                                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                           key=f"pfe_etu_dl_{sid}")
                     candidatures = supabase.table("pfe_candidatures_sujets").select("*").eq("sujet_id", sid).order("created_at", desc=True).execute().data or []
                     st.write(f"**Candidatures reçues : {len(candidatures)}**")
                     for cand in candidatures:
