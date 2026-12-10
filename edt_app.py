@@ -32628,6 +32628,9 @@ def _etu_standard(df_etu):
     # même une inscription validée ne rend pas l'étudiant comptabilisable si la valeur est OUI.
     c_conge = _etu_col(df_etu, ["Congé académique", "Conge academique", "Congé academique",
                                 "Conge académique", "Statut congé académique"])
+    if not c_conge:      # recherche tolérante : toute colonne dont le nom contient « congé »
+        c_conge = next((c for c in df_etu.columns if "CONGE" in _pe_norm(c)), None)
+    c_statut_g = _etu_col(df_etu, ["Statut", "Status"])
     c_dette = _etu_col(df_etu, ["Admis dette", "Admis avec dette", "Admis en dette", "Admisdette", "Admis_dette",
                                 "En dette", "Endetté", "Dette"])
     if not c_dette:
@@ -32645,13 +32648,20 @@ def _etu_standard(df_etu):
     out["Téléphone"] = _col(c_tel, _etu_telephone)
     out["Promotion"] = _col(c_pro)
     out["Validée"] = df_etu[c_ins].map(_etu_inscription_validee) if c_ins else True
+    def _conge_valeur(v):
+        t = _pe_norm(v)
+        if not t or t in {"NON", "NO", "N", "FALSE", "FAUX", "0", "NAN", "NONE"}:
+            return False
+        return t in {"OUI", "YES", "Y", "TRUE", "VRAI", "1", "X"} or "CONGE" in t
+
+    conge = pd.Series(False, index=df_etu.index)
     if c_conge:
-        out["Congé académique"] = df_etu[c_conge].map(
-            lambda v: _pe_norm(v) == "OUI"
-        )
-    else:
-        # Si la colonne est absente, ne pas exclure arbitrairement les étudiants.
-        out["Congé académique"] = False
+        conge = conge | df_etu[c_conge].map(_conge_valeur).astype(bool)
+    # Un statut général ou une situation d'inscription mentionnant « congé » exclut aussi l'étudiant.
+    for c_aux in (c_statut_g, c_ins):
+        if c_aux:
+            conge = conge | df_etu[c_aux].map(lambda v: "CONGE" in _pe_norm(v)).astype(bool)
+    out["Congé académique"] = conge
     # « Admis avec dette » : valeur OUI dans la colonne « Admis dette » du fichier source.
     out["Admis dette"] = df_etu[c_dette].map(lambda v: _pe_norm(v) == "OUI") if c_dette else False
     return out
