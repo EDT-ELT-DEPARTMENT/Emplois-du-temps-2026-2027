@@ -2627,7 +2627,7 @@ def _dessiner_fiche_etudiant(pdf, row, cols_map, nom_affiche, _police_ar, _polic
     y_avant = pdf.get_y()
     col_dette = cols_map.get("admis_dette")
     v_dette = str(row.get(col_dette, "")).strip().upper() == "OUI" if col_dette else False
-    carte_statut("Admis dette", v_dette, (34, 197, 94), "ADMIS EN DETTE : OUI", "ADMIS EN DETTE : NON")
+    carte_statut("Admis dette", v_dette, (34, 197, 94), "ADMIS EN DETTE : OUI", "ADMIS AVEC DETTE : NON")
     carte_statut("Congé académique", str(row.get(cols_map.get("conge_acad"), "")).strip().upper() == "OUI",
                  (59, 130, 246), "EN CONGÉ ACADÉMIQUE", "PAS DE CONGÉ ACADÉMIQUE")
 
@@ -20685,7 +20685,7 @@ td,th{{word-wrap:break-word;}}
                         except Exception as e:
                             st.error(f"❌ Erreur génération Excel: {str(e)[:100]}")
                     else:
-                        st.caption("❌ Aucun étudiant admis en dette")
+                        st.caption("❌ Aucun étudiant admis avec dette")
                 else:
                     st.caption("⚠️ Colonne 'Admis dette' non trouvée")
             
@@ -21254,7 +21254,7 @@ td,th{{word-wrap:break-word;}}
                             is_admis_dette = str(admis_dette_val).strip().upper() == 'OUI'
                             status_icon = "✅" if is_admis_dette else "❌"
                             status_color = "#22c55e" if is_admis_dette else "#e5e7eb"
-                            status_text = "Admis en Dette" if is_admis_dette else "Non admis en dette"
+                            status_text = "Admis avec Dette" if is_admis_dette else "Non admis avec dette"
                             st.markdown(f'''
                             <div style="background:{status_color};padding:12px;border-radius:8px;
                                         border-left:4px solid {'#22c55e' if is_admis_dette else '#9ca3af'};
@@ -21266,7 +21266,7 @@ td,th{{word-wrap:break-word;}}
                             </div>
                             ''', unsafe_allow_html=True)
                         else:
-                            st.caption("Admis en dette : non disponible")
+                            st.caption("Admis avec dette : non disponible")
 
                     with sc2:
                         if cols_map.get('conge_acad'):
