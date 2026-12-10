@@ -1140,6 +1140,29 @@ st.markdown("""
     margin: 0 auto !important;
     padding: 0 !important;
 }
+/* Avec « Code bare.PNG » à droite de GE.jpg : GE.jpg garde sa largeur, le code occupe 1/6 de plus. */
+.st-key-banniere-faculte-login-code,
+.st-key-banniere-faculte-portail-code {
+    width: 60% !important;
+    max-width: 60% !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+}
+.st-key-banniere-faculte-login-code [data-testid="stImage"],
+.st-key-banniere-faculte-portail-code [data-testid="stImage"] {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+}
+.st-key-banniere-faculte-login-code [data-testid="stImage"] img,
+.st-key-banniere-faculte-portail-code [data-testid="stImage"] img {
+    display: block;
+    width: 100% !important;
+    height: auto !important;
+    object-fit: contain !important;
+    margin: 0 auto !important;
+}
 .st-key-banniere-faculte-login [data-testid="stImage"],
 .st-key-banniere-faculte-portail [data-testid="stImage"] {
     width: 100% !important;
@@ -1160,7 +1183,9 @@ st.markdown("""
 /* Sur petit écran, utiliser toute la largeur disponible pour garder une image lisible. */
 @media (max-width: 700px) {
     .st-key-banniere-faculte-login,
-    .st-key-banniere-faculte-portail {
+    .st-key-banniere-faculte-portail,
+    .st-key-banniere-faculte-login-code,
+    .st-key-banniere-faculte-portail-code {
         width: 100% !important;
         max-width: 100% !important;
     }
@@ -1237,6 +1262,41 @@ if create_client:
 # CONSTANTES COMMUNES
 # =============================================================================
 _BASE_DIR = Path(__file__).parent.resolve()
+
+
+def _chemin_code_barre():
+    """Image « Code bare.PNG » placée à la racine du dépôt GitHub (à côté de GE.jpg).
+    La recherche ignore la casse et accepte « Code bare », « Code_bare », « Code barre » (png/jpg/jpeg)."""
+    try:
+        candidats = {}
+        for p in _BASE_DIR.iterdir():
+            if p.is_file():
+                candidats[p.name.casefold()] = p
+        for nom in ("code bare.png", "code bare.jpg", "code bare.jpeg", "code_bare.png", "code barre.png",
+                    "code_barre.png", "codebare.png", "code bare.webp"):
+            if nom in candidats:
+                return candidats[nom]
+    except Exception:
+        pass
+    return None
+
+
+def _afficher_banniere_faculte(chemin_ge, cle):
+    """Affiche GE.jpg et, à sa droite, l'image « Code bare.PNG » si elle existe dans le dépôt."""
+    code = _chemin_code_barre()
+    if code is None:
+        with st.container(key=cle):
+            st.image(str(chemin_ge), use_container_width=True)
+        return
+    with st.container(key=cle + "-code"):
+        try:
+            c_ge, c_code = st.columns([5, 1], vertical_alignment="center")
+        except TypeError:
+            c_ge, c_code = st.columns([5, 1])
+        with c_ge:
+            st.image(str(chemin_ge), use_container_width=True)
+        with c_code:
+            st.image(str(code), use_container_width=True)
 
 FILE_ETUDIANTS = str(_BASE_DIR / "Liste des étudiants_2026-2027.xlsx")
 FILE_EDT = str(
@@ -25317,8 +25377,7 @@ if not st.session_state["user_data"]:
     # Bannière de la page d'accueil / connexion, chargée depuis le dépôt GitHub.
     _IMAGE_ACCUEIL_GE_LOGIN = _BASE_DIR / "GE.jpg"
     if _IMAGE_ACCUEIL_GE_LOGIN.is_file():
-        with st.container(key="banniere-faculte-login"):
-            st.image(str(_IMAGE_ACCUEIL_GE_LOGIN), use_container_width=True)
+        _afficher_banniere_faculte(_IMAGE_ACCUEIL_GE_LOGIN, "banniere-faculte-login")
     st.markdown("<h1 class='main-title'>🏛️ Espace enseignant & Administration</h1>", unsafe_allow_html=True)
     t_conn, t_ins, t_adm, t_etu = st.tabs(["🔑 Connexion", "📝 Inscription", "🛡️ Admin", "🎓 Étudiant"])
 
@@ -28200,8 +28259,7 @@ _NAV_MODE_BY_LABEL = {
 # afin que Streamlit Cloud charge l'image directement depuis le dépôt déployé.
 _IMAGE_ACCUEIL_GE = _BASE_DIR / "GE.jpg"
 if _IMAGE_ACCUEIL_GE.is_file():
-    with st.container(key="banniere-faculte-portail"):
-        st.image(str(_IMAGE_ACCUEIL_GE), use_container_width=True)
+    _afficher_banniere_faculte(_IMAGE_ACCUEIL_GE, "banniere-faculte-portail")
 
 with st.container():
     st.markdown(f"""<div class="elt-hero" style="background:linear-gradient(118deg,#14213d 0%,#1e40af 58%,#4f46e5 100%);">
@@ -36057,7 +36115,7 @@ def _au_pv_recap_pdf_bytes(lignes, df_etu_src=None, dept_label="",
 
     Contenu : identification de la promotion, tableau de TOUTES les matières (date, horaire, locaux) avec tous les
     surveillants de chaque local et le champ « Remplacé par », puis UNE liste commune des étudiants de la promotion
-    avec une colonne d'émargement par matière (le local de l'étudiant est rappelé dans chaque case), incidents et
+    avec une colonne d'émargement par matière (cases laissées libres pour la signature de l'étudiant), incidents et
     signatures."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
@@ -36259,29 +36317,32 @@ def _au_pv_recap_pdf_bytes(lignes, df_etu_src=None, dept_label="",
         histoire.append(_entete())
         histoire.append(Spacer(1, 4))
         histoire.append(_bandeau(f"4. Liste commune d'émargement — {promo} — {len(etus)} étudiant(s) — "
-                                 f"une colonne par matière (N° du tableau 1), local rappelé dans chaque case"))
+                                 f"une colonne par matière (intitulé et N° du tableau 1), cases libres pour l'émargement"))
         n_ex = max(1, len(cles_ex))
-        l_fixe = [8 * mm, 24 * mm, 34 * mm, 34 * mm, 16 * mm]
+        l_fixe = [8 * mm, 23 * mm, 29 * mm, 29 * mm, 13 * mm]
         l_ex = max(11 * mm, min(30 * mm, (L - sum(l_fixe)) / n_ex))
         tete = [Paragraph(x, sty("th2", fontName=gras, alignment=TA_CENTER, fontSize=7)) for x in
                 ("N°", "Matricule", "Nom", "Prénom", "Groupe")]
         for k in cles_ex:
             d_ = _pe_txt(examens[k][0].get("Date", ""))
-            tete.append(Paragraph(f"<b>N°{num[k]}</b><br/>{d_[:5]}<br/>{_pe_txt(examens[k][0].get('Heure', ''))[:5]}",
-                                  sty("th3", fontName=gras, alignment=TA_CENTER, fontSize=6.5, leading=8)))
+            mat_ = _xml_escape_grp(_pe_txt(examens[k][0].get("Matière", "")))
+            tete.append(Paragraph(f"<b>N°{num[k]}</b><br/><b>{mat_}</b><br/>{d_[:5]}<br/>"
+                                  f"{_pe_txt(examens[k][0].get('Heure', ''))[:5]}",
+                                  sty("th3", fontName=gras, alignment=TA_CENTER, fontSize=7, leading=8.6)))
         corps = [tete]
         s_loc = sty("loc", fontSize=6, leading=7, textColor=gris)
         for i, (m, nom, pre, grp) in enumerate(etus, 1):
             corps.append([Paragraph(str(i), s_c), Paragraph(m, s_norm), Paragraph(nom, s_norm), Paragraph(pre, s_norm),
                           Paragraph(grp, s_c)]
-                         + [Paragraph(local_de.get((m, k), "—"), s_loc) for k in cles_ex])
+                         + ["" for _k in cles_ex])   # cases laissées libres : signature de l'étudiant
         if len(corps) == 1:
             corps.append([Paragraph("Aucun étudiant.", s_norm)] + [""] * (4 + len(cles_ex)))
         tl = Table(corps, colWidths=l_fixe + [l_ex] * n_ex, repeatRows=1,
-                   rowHeights=[11 * mm] + [7.4 * mm] * (len(corps) - 1))
+                   rowHeights=[None] + [7.4 * mm] * (len(corps) - 1))
         tl.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#94a3b8")),
                                 ("BACKGROUND", (0, 0), (-1, 0), clair), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                                ("VALIGN", (5, 1), (-1, -1), "TOP"),
+                                ("TOPPADDING", (0, 0), (-1, 0), 3), ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
+                                ("LEFTPADDING", (5, 0), (-1, 0), 1.5), ("RIGHTPADDING", (5, 0), (-1, 0), 1.5),
                                 ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")])]))
         histoire.append(tl)
         histoire.append(PageBreak())
@@ -36314,6 +36375,177 @@ def _au_pv_recap_archive_zip(lignes, df_etu_src=None, **kw):
             pdf = _au_pv_recap_pdf_bytes(lp, df_etu_src, **kw)
             if pdf:
                 z.writestr(f"par_promotion/PV_recapitulatif_{_surv_nom_fichier(p)}.pdf", pdf)
+    tampon.seek(0)
+    return tampon.getvalue()
+
+def _au_pv_promos_de(lignes):
+    return sorted({_pe_txt(p) for lg in lignes for p in re.split(r"\s*/\s*", _pe_txt(lg.get("Promotion", ""))) if _pe_txt(p)},
+                  key=_pe_cle_nat)
+
+
+def _au_pv_lignes_promo(lignes, promo):
+    return [lg for lg in lignes if _pe_norm(promo) in {_pe_norm(x) for x in re.split(r"\s*/\s*", _pe_txt(lg.get("Promotion", "")))}]
+
+
+def _au_pv_par_promotion_zip(lignes, df_etu_src=None, **kw):
+    """ZIP : pour chaque promotion, un PDF regroupant tous ses PV de surveillance (un PV par local et par matière)."""
+    tampon = io.BytesIO()
+    with zipfile.ZipFile(tampon, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in _au_pv_promos_de(lignes):
+            lp = _au_pv_lignes_promo(lignes, p)
+            lp = sorted(lp, key=lambda r: (_surv_info_date(r.get("Date", ""))[0], _pe_txt(r.get("Heure", "")),
+                                           _pe_cle_nat(r.get("Lieu", ""))))
+            pdf = _au_pv_pdf_bytes(lp, df_etu_src, **kw)
+            if pdf:
+                z.writestr(f"PV_surveillance_{_surv_nom_fichier(p)}.pdf", pdf)
+    tampon.seek(0)
+    return tampon.getvalue()
+
+
+def _au_pv_recap_excel_donnees(lignes, df_etu_src=None, personnel=None, remplacements=None):
+    """Données du récapitulatif Excel : {promo: (tableau_matieres, liste_etudiants_avec_cases_libres)}."""
+    remplacements = remplacements or {}
+    if df_etu_src is not None and not getattr(df_etu_src, "empty", True):
+        std = _etu_standard(df_etu_src)
+        index = std[std["Matricule"].ne("")].drop_duplicates("Matricule").set_index("Matricule")
+    else:
+        index = pd.DataFrame(columns=["Nom", "Prénom", "Groupe", "Promotion"]).rename_axis("Matricule")
+    sortie = {}
+    for promo in _au_pv_promos_de(lignes):
+        rows = _au_pv_lignes_promo(lignes, promo)
+        examens = {}
+        for r in rows:
+            examens.setdefault(_au_cle_examen_ligne(r), []).append(r)
+        cles = sorted(examens, key=lambda k: (_surv_info_date(examens[k][0].get("Date", ""))[0],
+                                              _pe_txt(examens[k][0].get("Heure", "")), k[0]))
+        num = {k: i for i, k in enumerate(cles, 1)}
+        mats_vus = []
+        t_mat = []
+        for k in cles:
+            for r in sorted(examens[k], key=lambda x: _pe_cle_nat(x.get("Lieu", ""))):
+                try:
+                    equipe = _au_equipe_ligne(r, personnel)
+                except Exception:
+                    equipe = []
+                subst = remplacements.get(_au_cle_ligne(r), {})
+                t_mat.append({
+                    "N°": num[k], "Promotion": promo, "Matière": _pe_txt(r.get("Matière", "")),
+                    "Date": _pe_txt(r.get("Date", "")), "Horaire": _pe_txt(r.get("Heure", "")),
+                    "Local": _pe_txt(r.get("Lieu", "")), "Étudiants": _au_nb_etudiants_ligne(r),
+                    "Équipe de surveillance": " ; ".join(f"{m['nom']} ({m['fonction']})" for m in equipe),
+                    "Remplacé par": " ; ".join(f"{n} → {v}" for n, v in subst.items() if v),
+                    "Signatures": ""})
+                try:
+                    mats_vus.extend(_au_matricules_ligne(r, promo, index))
+                except Exception:
+                    pass
+        tous = []
+        if df_etu_src is not None and not getattr(df_etu_src, "empty", True):
+            try:
+                tous = _au_matricules(_etu_promo(_etu_standard(df_etu_src), promo))
+            except Exception:
+                tous = []
+        tous = list(dict.fromkeys(list(tous) + sorted(set(mats_vus) - set(tous))))
+        etus = []
+        for m in tous:
+            if m in index.index:
+                r_ = index.loc[m]
+                etus.append((m, _pe_txt(r_.get("Nom", "")), _pe_txt(r_.get("Prénom", "")), _pe_txt(r_.get("Groupe", ""))))
+            else:
+                etus.append((m, "", "", ""))
+        etus.sort(key=lambda x: (x[1].casefold(), x[2].casefold(), x[0]))
+        entetes = {k: f"N°{num[k]} — {_pe_txt(examens[k][0].get('Matière', ''))}\n"
+                      f"{_pe_txt(examens[k][0].get('Date', ''))[:5]} {_pe_txt(examens[k][0].get('Heure', ''))[:5]}"
+                   for k in cles}
+        t_etu = []
+        for i, (m, nom, pre, grp) in enumerate(etus, 1):
+            ligne = {"N°": i, "Matricule": m, "Nom": nom, "Prénom": pre, "Groupe": grp}
+            for k in cles:
+                ligne[entetes[k]] = ""          # case libre : émargement manuscrit
+            t_etu.append(ligne)
+        cols_etu = ["N°", "Matricule", "Nom", "Prénom", "Groupe"] + [entetes[k] for k in cles]
+        sortie[promo] = (pd.DataFrame(t_mat), pd.DataFrame(t_etu, columns=cols_etu))
+    return sortie
+
+
+def _au_nom_feuille_excel(texte, utilises):
+    base = re.sub(r"[\[\]\*\?/\\:]", "-", _pe_txt(texte))[:31] or "Feuille"
+    nom, i = base, 2
+    while nom in utilises:
+        suf = f"~{i}"
+        nom = base[:31 - len(suf)] + suf
+        i += 1
+    utilises.add(nom)
+    return nom
+
+
+def _au_pv_recap_excel_bytes(lignes, df_etu_src=None, promos=None, **kw):
+    """Excel du récapitulatif des PV : feuille « Récapitulatif » (toutes les promotions) puis, pour chaque promotion,
+    « Matières <promo> » (locaux, surveillants, remplaçants) et « Émargement <promo> » (colonnes vides à signer)."""
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+    lignes = list(lignes)
+    if promos:
+        lignes = [lg for lg in lignes if any(_pe_norm(p) in {_pe_norm(x) for x in re.split(r"\s*/\s*", _pe_txt(lg.get("Promotion", "")))}
+                                              for p in promos)]
+    donnees = _au_pv_recap_excel_donnees(lignes, df_etu_src, kw.get("personnel"), kw.get("remplacements"))
+    tampon = io.BytesIO()
+    fin = Side(style="thin", color="94A3B8")
+    cadre = Border(left=fin, right=fin, top=fin, bottom=fin)
+    fond = PatternFill("solid", fgColor="1E3A8A")
+    with pd.ExcelWriter(tampon, engine="openpyxl") as xw:
+        utilises = set()
+
+        def _ecrire(df, nom, largeurs=None, hauteur=None, larg_min=8, larg_max=48):
+            if df is None or df.empty:
+                df = pd.DataFrame({"Information": ["Aucune donnée"]})
+            nom = _au_nom_feuille_excel(nom, utilises)
+            df.to_excel(xw, sheet_name=nom, index=False)
+            ws = xw.sheets[nom]
+            ws.freeze_panes = "A2"
+            haut_max = 1
+            for j, c in enumerate(df.columns, 1):
+                cel = ws.cell(row=1, column=j)
+                cel.font = Font(bold=True, color="FFFFFF")
+                cel.fill = fond
+                cel.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                cel.border = cadre
+                lignes_c = str(c).split("\n")
+                maxi = max([len(x) for x in lignes_c] + [len(str(v)) for v in df[c].head(500)]) if len(df) else max(len(x) for x in lignes_c)
+                ws.column_dimensions[get_column_letter(j)].width = min(larg_max, max(larg_min, maxi + 3))
+                haut_c = sum(max(1, -(-len(x) // max(1, int(ws.column_dimensions[get_column_letter(j)].width - 2))))
+                             for x in lignes_c)
+                haut_max = max(haut_max, haut_c)
+            ws.row_dimensions[1].height = max(22, 15 * haut_max + 4)
+            for row in ws.iter_rows(min_row=2, max_row=ws.max_row, max_col=len(df.columns)):
+                for cel in row:
+                    cel.border = cadre
+                    cel.alignment = Alignment(vertical="center", wrap_text=True)
+                if hauteur:
+                    ws.row_dimensions[row[0].row].height = hauteur
+            ws.page_setup.orientation = "landscape"
+            ws.page_setup.fitToWidth = 1
+            ws.page_setup.fitToHeight = 0
+            ws.sheet_properties.pageSetUpPr.fitToPage = True
+            ws.print_title_rows = "1:1"
+
+        tout = [d[0] for d in donnees.values() if not d[0].empty]
+        _ecrire(pd.concat(tout, ignore_index=True) if tout else pd.DataFrame(), "Récapitulatif")
+        for promo, (t_mat, t_etu) in donnees.items():
+            _ecrire(t_mat.drop(columns=["Promotion"], errors="ignore"), f"Matières {promo}")
+            _ecrire(t_etu, f"Émargement {promo}", hauteur=24, larg_min=16, larg_max=26)
+    tampon.seek(0)
+    return tampon.getvalue()
+
+
+def _au_pv_recap_excel_zip(lignes, df_etu_src=None, **kw):
+    """ZIP : un Excel récapitulatif par promotion + un Excel global."""
+    tampon = io.BytesIO()
+    with zipfile.ZipFile(tampon, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Recapitulatif_PV_TOUTES_PROMOTIONS.xlsx", _au_pv_recap_excel_bytes(lignes, df_etu_src, **kw))
+        for p in _au_pv_promos_de(lignes):
+            z.writestr(f"par_promotion/Recapitulatif_PV_{_surv_nom_fichier(p)}.xlsx",
+                       _au_pv_recap_excel_bytes(_au_pv_lignes_promo(lignes, p), df_etu_src, promos=[p], **kw))
     tampon.seek(0)
     return tampon.getvalue()
 
@@ -37166,6 +37398,34 @@ def _au_ui_pv(df_planning, df_etu_src, exam_dept_label, personnel):
                  use_container_width=True, disabled=not choisies):
         with st.spinner("Génération des PV récapitulatifs…"):
             st.session_state["au_pvr_zip"] = _au_pv_recap_archive_zip(choisies, df_etu_src, **kw)
+    st.markdown("**🎓 Téléchargements par promotion et récapitulatif Excel**")
+    st.caption("Les cases d'émargement des étudiants restent vides (à signer à la main). Le téléchargement suit la sélection ci-dessus.")
+    x1, x2, x3 = st.columns(3)
+    if x1.button("🎓 PV de surveillance par promotion (ZIP)", key="au_pvp_go_zip", use_container_width=True,
+                 disabled=not choisies):
+        with st.spinner("Génération des PV par promotion…"):
+            st.session_state["au_pvp_zip"] = _au_pv_par_promotion_zip(choisies, df_etu_src, **kw)
+    if x2.button("📊 Récapitulatif Excel (toutes promotions)", key="au_pvx_go", use_container_width=True,
+                 disabled=not choisies):
+        with st.spinner("Génération du récapitulatif Excel…"):
+            st.session_state["au_pvx_xlsx"] = _au_pv_recap_excel_bytes(choisies, df_etu_src, **kw)
+    if x3.button("🗜️ Récapitulatifs Excel par promotion (ZIP)", key="au_pvx_go_zip", use_container_width=True,
+                 disabled=not choisies):
+        with st.spinner("Génération des Excel par promotion…"):
+            st.session_state["au_pvx_zip"] = _au_pv_recap_excel_zip(choisies, df_etu_src, **kw)
+    if st.session_state.get("au_pvp_zip"):
+        st.download_button("📥 Télécharger les PV par promotion (ZIP de PDF)", st.session_state["au_pvp_zip"],
+                           f"PV_Surveillance_Par_Promotion_{datetime.now().strftime('%d_%m_%Y')}.zip", "application/zip",
+                           use_container_width=True, key="au_dl_pvp_zip")
+    if st.session_state.get("au_pvx_xlsx"):
+        st.download_button("📥 Télécharger le récapitulatif (Excel)", st.session_state["au_pvx_xlsx"],
+                           f"Recapitulatif_PV_{datetime.now().strftime('%d_%m_%Y')}.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                           use_container_width=True, key="au_dl_pvx_xlsx")
+    if st.session_state.get("au_pvx_zip"):
+        st.download_button("📥 Télécharger les récapitulatifs Excel par promotion (ZIP)", st.session_state["au_pvx_zip"],
+                           f"Recapitulatif_PV_Par_Promotion_{datetime.now().strftime('%d_%m_%Y')}.zip", "application/zip",
+                           use_container_width=True, key="au_dl_pvx_zip")
     if st.session_state.get("au_pvr_pdf"):
         st.download_button("📥 Télécharger les PV récapitulatifs (PDF)", st.session_state["au_pvr_pdf"],
                            f"PV_Recapitulatifs_{datetime.now().strftime('%d_%m_%Y')}.pdf", "application/pdf",
