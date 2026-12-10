@@ -32610,7 +32610,7 @@ def _etu_telephone(v):
 
 def _etu_standard(df_etu):
     """Normalise la source et conserve le statut d'inscription et de congé académique."""
-    cols = _ETU_COLS + ["Promotion", "Validée", "Congé académique"]
+    cols = _ETU_COLS + ["Promotion", "Validée", "Congé académique", "Admis dette"]
     if df_etu is None or len(df_etu) == 0:
         return pd.DataFrame(columns=cols)
     c_mat = _etu_col(df_etu, ["Mat. Etudiant", "Mat Etudiant", "Matricule", "Matricule étudiant"])
@@ -32628,6 +32628,10 @@ def _etu_standard(df_etu):
     # même une inscription validée ne rend pas l'étudiant comptabilisable si la valeur est OUI.
     c_conge = _etu_col(df_etu, ["Congé académique", "Conge academique", "Congé academique",
                                 "Conge académique", "Statut congé académique"])
+    c_dette = _etu_col(df_etu, ["Admis dette", "Admis avec dette", "Admis en dette", "Admisdette", "Admis_dette",
+                                "En dette", "Endetté", "Dette"])
+    if not c_dette:
+        c_dette = next((c for c in df_etu.columns if "DETTE" in _pe_norm(c)), None)
 
     def _col(c, f=_pe_txt):
         return df_etu[c].map(f) if c else pd.Series([""] * len(df_etu), index=df_etu.index)
@@ -32648,6 +32652,8 @@ def _etu_standard(df_etu):
     else:
         # Si la colonne est absente, ne pas exclure arbitrairement les étudiants.
         out["Congé académique"] = False
+    # « Admis avec dette » : valeur OUI dans la colonne « Admis dette » du fichier source.
+    out["Admis dette"] = df_etu[c_dette].map(lambda v: _pe_norm(v) == "OUI") if c_dette else False
     return out
 
 
@@ -35667,6 +35673,19 @@ def _au_feuilles_listes(df_planning, df_etu_src, dept_label=""):
             continue
         entetes_tous = [examens[k] for k in sorted(examens)]
         feuilles = []
+        # Admis avec dette de la promotion supérieure : en bas de la liste générale et du dernier local
+        deja_tous = {m for g_ in groupes.values() for m in g_["mats"]}
+        dette_p = [d for d in _au_dette_etudiants(df_etu_src, promo) if d[0] not in deja_tous]
+        dernier_local = max((k[0] for k in groupes), key=_pe_cle_nat) if groupes else ""
+
+        def _lignes_dette():
+            d_ = pd.DataFrame([{"Matricule": x[0], "Nom": x[1], "Prénom": x[2], "Groupe": x[3], "Sous-groupe": "",
+                                "Email": "", "Téléphone": ""} for x in dette_p], columns=_ETU_COLS)
+            for j_, x in enumerate(dette_p):
+                if x[0] in index.index:
+                    for col_ in ("Sous-groupe", "Email", "Téléphone"):
+                        d_.at[j_, col_] = _pe_txt(index.loc[x[0]].get(col_, ""))
+            return d_
         # Liste générale de la promotion : tous les étudiants, avec leur local d'examen.
         gen_lignes, vus = [], set()
         for (lieu, _cle), g in sorted(groupes.items(), key=lambda kv: _pe_cle_nat(kv[0][0])):
@@ -35680,6 +35699,12 @@ def _au_feuilles_listes(df_planning, df_etu_src, dept_label=""):
             gen = gen.sort_values(["_k1", "_k2"]).drop(columns=["_k1", "_k2"]).reset_index(drop=True)
             cols = [c for c in gen.columns if c != "Local d'examen"]
             gen = gen[cols + ["Local d'examen"]]
+            if dette_p:
+                gen.insert(len(cols), "Statut", "")
+                dd = _lignes_dette()
+                dd["Local d'examen"] = dernier_local
+                dd["Statut"] = [f"Admis avec dette ({x[4]})" for x in dette_p]
+                gen = pd.concat([gen, dd[list(gen.columns)]], ignore_index=True)
             for en in entetes_tous:
                 gen[en] = ""
             feuilles.append((f"Liste générale {promo}", [
@@ -35689,6 +35714,11 @@ def _au_feuilles_listes(df_planning, df_etu_src, dept_label=""):
             ], gen))
         for (lieu, _cle), g in sorted(groupes.items(), key=lambda kv: _pe_cle_nat(kv[0][0])):
             d = _liste(g["mats"])
+            if dette_p and lieu == dernier_local:
+                d.insert(len(d.columns), "Statut", "")
+                dd = _lignes_dette()
+                dd["Statut"] = [f"Admis avec dette ({x[4]})" for x in dette_p]
+                d = pd.concat([d, dd[list(d.columns)]], ignore_index=True)
             for _ck, en in sorted(g["examens"], key=lambda x: x[0]):
                 d[en] = ""
             infos = [f"Liste des étudiants — {promo}",
@@ -35835,6 +35865,106 @@ def _au_pv_reference(ligne, numero):
     return f"PV-{d or 'SANSDATE'}-{numero:03d}"
 
 
+# ──────────────────────────────────────────────────────────────�
+# 🎓 ÉTUDIANTS « ADMIS AVEC DETTE » : ils passent aussi les épreuves de la promotion inférieure
+#    (ex. admis en MCIL2 avec dette → liste de L1MCIL ; MCIL3 → MCIL2 ; L3ELT → L2ELT), en bas de liste.
+# ──────────────────────────────────────────────────────────────�
+def _au_promo_decomp(promo):
+    n = _pe_norm(promo).replace(" ", "")
+    m = re.search(r"\d+", n)
+    if not m:
+        return None
+    return n[:m.start()] + n[m.end():], int(m.group())
+
+
+def _au_promo_inferieure(promo, promos):
+    """Promotion du niveau précédent (même filière) parmi `promos` : MCIL2→L1MCIL, MCIL3→MCIL2, L3ELT→L2ELT, ING4RSE→ING3RSE."""
+    d = _au_promo_decomp(promo)
+    if not d or d[1] <= 1:
+        return ""
+    fam, niv = d
+    meilleurs = []
+    for q in promos:
+        dq = _au_promo_decomp(q)
+        if not dq or dq[1] != niv - 1 or _pe_norm(q) == _pe_norm(promo):
+            continue
+        fq = dq[0]
+        if fq == fam:
+            sc = 0
+        elif fq[1:] == fam or fam[1:] == fq:
+            sc = 1
+        elif len(min(fam, fq, key=len)) >= 3 and (fam in fq or fq in fam):
+            sc = 2
+        else:
+            continue
+        meilleurs.append((sc, abs(len(fq) - len(fam)), _pe_txt(q)))
+    return sorted(meilleurs)[0][2] if meilleurs else ""
+
+
+def _au_dette_actif():
+    try:
+        return bool(st.session_state.get("au_dette_actif", True))
+    except Exception:
+        return True
+
+
+def _au_dette_table(df_etu_src):
+    """{promotion d'origine: promotion inférieure} (détection automatique, corrigeable dans l'interface)."""
+    if df_etu_src is None or getattr(df_etu_src, "empty", True):
+        return {}
+    std = _etu_standard(df_etu_src)
+    promos = sorted({_pe_txt(p) for p in std["Promotion"] if _pe_txt(p)}, key=_pe_cle_nat)
+    try:
+        manuel = dict(st.session_state.get("au_dette_map", {}) or {})
+    except Exception:
+        manuel = {}
+    table = {}
+    for p in promos:
+        if p in manuel:
+            table[p] = _pe_txt(manuel[p])
+        else:
+            table[p] = _au_promo_inferieure(p, promos)
+    return table
+
+
+def _au_dette_etudiants(df_etu_src, promo):
+    """Étudiants admis avec dette dans la promotion supérieure, à ajouter en bas des listes de `promo` :
+    [(matricule, nom, prénom, groupe, promotion d'origine)] (validés, hors congé académique, triés par nom)."""
+    if not promo or not _au_dette_actif() or df_etu_src is None or getattr(df_etu_src, "empty", True):
+        return []
+    std = _etu_standard(df_etu_src)
+    if "Admis dette" not in std.columns or not std["Admis dette"].any():
+        return []
+    origines = {p for p, bas in _au_dette_table(df_etu_src).items() if bas and _pe_norm(bas) == _pe_norm(promo)}
+    if not origines:
+        return []
+    m = (std["Admis dette"].astype(bool) & std["Validée"].astype(bool) & ~std["Congé académique"].astype(bool)
+         & std["Promotion"].map(lambda p: _pe_txt(p) in origines) & std["Matricule"].ne(""))
+    d = std.loc[m].drop_duplicates("Matricule")
+    out = [(r["Matricule"], _pe_txt(r["Nom"]), _pe_txt(r["Prénom"]), _pe_txt(r["Groupe"]), _pe_txt(r["Promotion"]))
+           for _, r in d.iterrows()]
+    out.sort(key=lambda x: (x[1].casefold(), x[2].casefold(), x[0]))
+    return out
+
+
+def _au_dette_libelle(dette):
+    origines = sorted({x[4] for x in dette}, key=_pe_cle_nat)
+    return f"Admis avec dette (issus de {', '.join(origines)})" if origines else "Admis avec dette"
+
+
+def _au_dette_dernier_local(ligne, promo, lignes_ref):
+    """Vrai si le local de `ligne` est le dernier (ordre naturel) des locaux de cet examen pour la promotion :
+    les admis avec dette y sont ajoutés en bas de liste (un seul local, jamais de doublon)."""
+    cle = _au_cle_examen_ligne(ligne)
+    locs = []
+    for r in lignes_ref or [ligne]:
+        if _au_cle_examen_ligne(r) != cle:
+            continue
+        if _pe_norm(promo) in {_pe_norm(x) for x in re.split(r"\s*/\s*", _pe_txt(r.get("Promotion", "")))}:
+            locs.append(_pe_cle_nat(r.get("Lieu", "")))
+    return (not locs) or _pe_cle_nat(ligne.get("Lieu", "")) == max(locs)
+
+
 def _au_pv_lignes_etudiants(ligne, promo, index):
     """Liste des étudiants (Matricule, Nom, Prénom, Groupe) d'une promotion dans le local de la ligne."""
     mats = _au_matricules_ligne(ligne, promo, index)
@@ -35852,7 +35982,7 @@ def _au_pv_lignes_etudiants(ligne, promo, index):
 
 def _au_pv_pdf_bytes(lignes, df_etu_src=None, dept_label="", universite="Université Djillali Liabès de Sidi Bel Abbès",
                      faculte="Faculté de Génie Électrique", annee_univ="2026-2027", session="Session normale",
-                     remplacements=None, numero_depart=1, personnel=None):
+                     remplacements=None, numero_depart=1, personnel=None, lignes_ref=None):
     """PDF de PV : une section (≥ 1 page) par local et par promotion.
 
     lignes        : lignes d'historique (une par local)
@@ -35977,6 +36107,11 @@ def _au_pv_pdf_bytes(lignes, df_etu_src=None, dept_label="", universite="Univers
         jour = _pe_txt(ligne.get("Jour", "")) or _surv_info_date(ligne.get("Date", ""))[1]
         for promo in promos:
             etus = _au_pv_lignes_etudiants(ligne, promo, index) if promo else []
+            # Admis avec dette de la promotion supérieure : ajoutés en bas de la liste du dernier local de l'examen
+            dette = []
+            if promo and _au_dette_dernier_local(ligne, promo, lignes_ref if lignes_ref is not None else lignes):
+                deja = {e[0] for e in etus}
+                dette = [d for d in _au_dette_etudiants(df_etu_src, promo) if d[0] not in deja]
             ref = _au_pv_reference(ligne, numero)
             numero += 1
             commun = _pe_txt(ligne.get("Matière commune avec", ""))
@@ -35994,7 +36129,8 @@ def _au_pv_pdf_bytes(lignes, df_etu_src=None, dept_label="", universite="Univers
                 _champ("Lieu", f"{ligne.get('Lieu', '')} ({_pe_txt(ligne.get('Type de lieu', '')) or 'local'})"
                        + (f"<br/><b>Lieu commun avec : {_pe_txt(ligne.get('Lieu commun avec', ''))}</b>"
                           if _pe_txt(ligne.get("Lieu commun avec", "")) else ""))
-                + _champ("Effectif attendu", len(etus) or ligne.get("Effectif du lieu", "")),
+                + _champ("Effectif attendu", (str(len(etus) + len(dette)) + (f" (dont {len(dette)} admis avec dette)" if dette else ""))
+                          if (etus or dette) else ligne.get("Effectif du lieu", "")),
                 _champ("Chargé de matière", ligne.get("Chargé de matière", "")
                        or ligne.get("Responsable du cours (prioritaire)", ""))
                 + _champ("Épreuve commune avec", commun or "—"),
@@ -36068,7 +36204,8 @@ def _au_pv_pdf_bytes(lignes, df_etu_src=None, dept_label="", universite="Univers
             histoire.append(_entete(ref))
             histoire.append(Spacer(1, 4))
             histoire.append(_bandeau(f"6. Liste d'émargement — {promo} — {ligne.get('Lieu', '')} — "
-                                     f"{ligne.get('Matière', '')} — {ligne.get('Date', '')} {heure} ({len(etus)} étudiant(s))"))
+                                     f"{ligne.get('Matière', '')} — {ligne.get('Date', '')} {heure} ({len(etus)} étudiant(s)"
+                                     + (f" + {len(dette)} admis avec dette" if dette else "") + ")"))
             tete = [Paragraph(x, sty("th2", fontName=gras, alignment=TA_CENTER, fontSize=7.5)) for x in
                     ("N°", "Matricule", "Nom", "Prénom", "Groupe", "Présent", "Absent", "N° copie", "Signature")]
             corps = [tete]
@@ -36076,13 +36213,25 @@ def _au_pv_pdf_bytes(lignes, df_etu_src=None, dept_label="", universite="Univers
                 corps.append([Paragraph(str(i), s_centre), Paragraph(m, s_norm), Paragraph(nom, s_norm),
                               Paragraph(pre, s_norm), Paragraph(grp, s_centre), Paragraph(cases, s_centre),
                               Paragraph(cases, s_centre), "", ""])
+            ligne_sep = None
+            if dette:
+                ligne_sep = len(corps)
+                corps.append([Paragraph(f"<b>{_au_dette_libelle(dette)} — {len(dette)} étudiant(s)</b>", s_norm)] + [""] * 8)
+                for j, (m, nom, pre, grp, _orig) in enumerate(dette, len(etus) + 1):
+                    corps.append([Paragraph(str(j), s_centre), Paragraph(m, s_norm), Paragraph(nom, s_norm),
+                                  Paragraph(pre, s_norm), Paragraph(grp, s_centre), Paragraph(cases, s_centre),
+                                  Paragraph(cases, s_centre), "", ""])
             if len(corps) == 1:
                 corps.append([Paragraph("Aucun étudiant affecté à ce local.", s_norm)] + [""] * 8)
             tl = Table(corps, colWidths=[8 * mm, 24 * mm, 34 * mm, 34 * mm, 14 * mm, 12 * mm, 12 * mm, 16 * mm, 26 * mm],
                        repeatRows=1, rowHeights=[8 * mm] + [7.2 * mm] * (len(corps) - 1))
-            tl.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#94a3b8")),
-                                    ("BACKGROUND", (0, 0), (-1, 0), clair), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")])]))
+            style_tl = [("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#94a3b8")),
+                        ("BACKGROUND", (0, 0), (-1, 0), clair), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")])]
+            if ligne_sep is not None:
+                style_tl += [("SPAN", (0, ligne_sep), (-1, ligne_sep)),
+                             ("BACKGROUND", (0, ligne_sep), (-1, ligne_sep), colors.HexColor("#fef3c7"))]
+            tl.setStyle(TableStyle(style_tl))
             histoire.append(tl)
             histoire.append(PageBreak())
 
@@ -36110,7 +36259,7 @@ def _au_pv_archive_zip(lignes, df_etu_src=None, **kw):
             z.writestr("PV_surveillance_TOUS.pdf", tout)
         numero = kw.pop("numero_depart", 1)
         for i, ligne in enumerate(lignes):
-            pdf = _au_pv_pdf_bytes([ligne], df_etu_src, numero_depart=numero + i, **kw)
+            pdf = _au_pv_pdf_bytes([ligne], df_etu_src, numero_depart=numero + i, lignes_ref=lignes, **kw)
             if pdf:
                 nom = "PV_" + "_".join(_surv_nom_fichier(_pe_txt(ligne.get(c, ""))) for c in
                                        ("Promotion", "Matière", "Date", "Lieu"))
@@ -36262,6 +36411,10 @@ def _au_pv_recap_pdf_bytes(lignes, df_etu_src=None, dept_label="",
             else:
                 etus.append((m, "", "", ""))
         etus.sort(key=lambda x: (x[1].casefold(), x[2].casefold(), x[0]))
+        deja_ = {e[0] for e in etus}
+        dette = [d for d in _au_dette_etudiants(df_etu_src, promo) if d[0] not in deja_]
+        n_reg = len(etus)
+        etus = etus + [d[:4] for d in dette]
         dates = sorted({_pe_txt(examens[k][0].get("Date", "")) for k in cles_ex}, key=lambda d: _surv_info_date(d)[0])
 
         histoire.append(_Ref(ref))
@@ -36271,7 +36424,7 @@ def _au_pv_recap_pdf_bytes(lignes, df_etu_src=None, dept_label="",
         histoire.append(Paragraph(f"Promotion <b>{promo}</b> — Référence : <b>{ref}</b>", s_sous))
         histoire.append(Spacer(1, 6))
         info = Table([[Paragraph("Promotion", s_cg), Paragraph(promo, s_norm), Paragraph("Effectif", s_cg),
-                       Paragraph(str(len(etus)), s_norm), Paragraph("Nombre de matières", s_cg),
+                       Paragraph(str(n_reg) + (f" (+{len(dette)} dette)" if dette else ""), s_norm), Paragraph("Nombre de matières", s_cg),
                        Paragraph(str(len(cles_ex)), s_norm), Paragraph("Période", s_cg),
                        Paragraph(f"{dates[0]} → {dates[-1]}" if dates else "—", s_norm)]],
                      colWidths=[24 * mm, 36 * mm, 22 * mm, 24 * mm, 36 * mm, 24 * mm, 20 * mm, 81 * mm])
@@ -36331,7 +36484,8 @@ def _au_pv_recap_pdf_bytes(lignes, df_etu_src=None, dept_label="",
         histoire.append(PageBreak())
         histoire.append(_entete())
         histoire.append(Spacer(1, 4))
-        histoire.append(_bandeau(f"4. Liste commune d'émargement — {promo} — {len(etus)} étudiant(s) — "
+        histoire.append(_bandeau(f"4. Liste commune d'émargement — {promo} — {n_reg} étudiant(s)"
+                                 + (f" + {len(dette)} admis avec dette" if dette else "") + " — "
                                  f"une colonne par matière (intitulé et N° du tableau 1), cases libres pour l'émargement"))
         n_ex = max(1, len(cles_ex))
         l_fixe = [8 * mm, 23 * mm, 29 * mm, 29 * mm, 13 * mm]
@@ -36346,7 +36500,12 @@ def _au_pv_recap_pdf_bytes(lignes, df_etu_src=None, dept_label="",
                                   sty("th3", fontName=gras, alignment=TA_CENTER, fontSize=7, leading=8.6)))
         corps = [tete]
         s_loc = sty("loc", fontSize=6, leading=7, textColor=gris)
+        ligne_sep = None
         for i, (m, nom, pre, grp) in enumerate(etus, 1):
+            if dette and i == n_reg + 1:
+                ligne_sep = len(corps)
+                corps.append([Paragraph(f"<b>{_au_dette_libelle(dette)} — {len(dette)} étudiant(s) (à la suite de la liste)</b>", s_norm)]
+                             + [""] * (4 + len(cles_ex)))
             corps.append([Paragraph(str(i), s_c), Paragraph(m, s_norm), Paragraph(nom, s_norm), Paragraph(pre, s_norm),
                           Paragraph(grp, s_c)]
                          + ["" for _k in cles_ex])   # cases laissées libres : signature de l'étudiant
@@ -36357,6 +36516,9 @@ def _au_pv_recap_pdf_bytes(lignes, df_etu_src=None, dept_label="",
         tl.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#94a3b8")),
                                 ("BACKGROUND", (0, 0), (-1, 0), clair), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                                 ("TOPPADDING", (0, 0), (-1, 0), 3), ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
+                                *([("SPAN", (0, ligne_sep), (-1, ligne_sep)),
+                                   ("BACKGROUND", (0, ligne_sep), (-1, ligne_sep), colors.HexColor("#fef3c7"))]
+                                  if ligne_sep is not None else []),
                                 ("LEFTPADDING", (5, 0), (-1, 0), 1.5), ("RIGHTPADDING", (5, 0), (-1, 0), 1.5),
                                 ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")])]))
         histoire.append(tl)
@@ -36469,16 +36631,22 @@ def _au_pv_recap_excel_donnees(lignes, df_etu_src=None, personnel=None, remplace
             else:
                 etus.append((m, "", "", ""))
         etus.sort(key=lambda x: (x[1].casefold(), x[2].casefold(), x[0]))
+        deja_ = {e[0] for e in etus}
+        dette = [d for d in _au_dette_etudiants(df_etu_src, promo) if d[0] not in deja_]
+        statuts = {d[0]: f"Admis avec dette ({d[4]})" for d in dette}
+        etus = etus + [d[:4] for d in dette]
         entetes = {k: f"N°{num[k]} — {_pe_txt(examens[k][0].get('Matière', ''))}\n"
                       f"{_pe_txt(examens[k][0].get('Date', ''))[:5]} {_pe_txt(examens[k][0].get('Heure', ''))[:5]}"
                    for k in cles}
         t_etu = []
         for i, (m, nom, pre, grp) in enumerate(etus, 1):
             ligne = {"N°": i, "Matricule": m, "Nom": nom, "Prénom": pre, "Groupe": grp}
+            if dette:
+                ligne["Statut"] = statuts.get(m, "")
             for k in cles:
                 ligne[entetes[k]] = ""          # case libre : émargement manuscrit
             t_etu.append(ligne)
-        cols_etu = ["N°", "Matricule", "Nom", "Prénom", "Groupe"] + [entetes[k] for k in cles]
+        cols_etu = ["N°", "Matricule", "Nom", "Prénom", "Groupe"] + (["Statut"] if dette else []) + [entetes[k] for k in cles]
         sortie[promo] = (pd.DataFrame(t_mat), pd.DataFrame(t_etu, columns=cols_etu))
     return sortie
 
@@ -36532,9 +36700,13 @@ def _au_pv_recap_excel_bytes(lignes, df_etu_src=None, promos=None, **kw):
                              for x in lignes_c)
                 haut_max = max(haut_max, haut_c)
             ws.row_dimensions[1].height = max(22, 15 * haut_max + 4)
+            col_statut = list(df.columns).index("Statut") if "Statut" in df.columns else None
             for row in ws.iter_rows(min_row=2, max_row=ws.max_row, max_col=len(df.columns)):
+                est_dette = col_statut is not None and str(row[col_statut].value or "").startswith("Admis avec dette")
                 for cel in row:
                     cel.border = cadre
+                    if est_dette:
+                        cel.fill = PatternFill("solid", fgColor="FEF3C7")
                     cel.alignment = Alignment(vertical="center", wrap_text=True)
                 if hauteur:
                     ws.row_dimensions[row[0].row].height = hauteur
@@ -37390,6 +37562,32 @@ def _au_ui_pv(df_planning, df_etu_src, exam_dept_label, personnel):
                 remplacements[cle_r] = {r["Surveillant"]: _pe_txt(r["Remplacé par"]) for _, r in ed.iterrows()
                                         if _pe_txt(r["Remplacé par"])}
                 st.success("Remplacement enregistré pour ce PV.")
+    # Admis avec dette : ajoutés en bas des listes de la promotion inférieure
+    with st.expander("🎓 Admis avec dette — ajoutés en bas des listes de la promotion inférieure", expanded=False):
+        st.checkbox("Ajouter les étudiants « Admis avec dette » dans les listes des PV et des listes d'étudiants",
+                    value=True, key="au_dette_actif")
+        st.caption("Un étudiant d'une promotion (ex. MCIL2) avec le statut « Admis avec dette » figure aussi, en bas de liste, "
+                   "dans la promotion inférieure (L1MCIL) ; de même MCIL3 → MCIL2, L3ELT → L2ELT. La promotion inférieure est "
+                   "détectée automatiquement ; corrigez-la ici si besoin.")
+        try:
+            _std_d = _etu_standard(df_etu_src)
+            _nb_d = (_std_d[_std_d["Admis dette"].astype(bool)].groupby("Promotion").size().to_dict()
+                     if "Admis dette" in _std_d.columns else {})
+        except Exception:
+            _nb_d = {}
+        _tab_d = _au_dette_table(df_etu_src)
+        _prom_d = sorted(_tab_d, key=_pe_cle_nat)
+        if not _nb_d:
+            st.info("Aucun étudiant « Admis avec dette » (valeur OUI) trouvé dans le fichier source des étudiants.")
+        else:
+            _base_d = pd.DataFrame([{"Promotion d'origine": p, "Admis avec dette": int(_nb_d.get(p, 0)),
+                                     "Ajouté en bas de la liste de": _tab_d.get(p, "")} for p in _prom_d if _nb_d.get(p, 0)])
+            _ed_d = st.data_editor(_base_d, hide_index=True, use_container_width=True,
+                                   disabled=["Promotion d'origine", "Admis avec dette"], key="au_dette_editeur",
+                                   column_config={"Ajouté en bas de la liste de": st.column_config.SelectboxColumn(
+                                       "Ajouté en bas de la liste de", options=[""] + _prom_d)})
+            st.session_state["au_dette_map"] = {r["Promotion d'origine"]: _pe_txt(r["Ajouté en bas de la liste de"])
+                                                for _, r in _ed_d.iterrows()}
     kw = dict(dept_label=exam_dept_label, universite=universite, faculte=faculte, annee_univ=annee, session=session,
               remplacements=remplacements, personnel=personnel)
     g1, g2 = st.columns(2)
