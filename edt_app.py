@@ -2627,7 +2627,7 @@ def _dessiner_fiche_etudiant(pdf, row, cols_map, nom_affiche, _police_ar, _polic
     y_avant = pdf.get_y()
     col_dette = cols_map.get("admis_dette")
     v_dette = str(row.get(col_dette, "")).strip().upper() == "OUI" if col_dette else False
-    carte_statut("Admis dette", v_dette, (34, 197, 94), "ADMIS EN DETTE : OUI", "ADMIS AVEC DETTE : NON")
+    carte_statut("Admis dette", v_dette, (34, 197, 94), "ADMIS AVEC DETTE : OUI", "ADMIS AVEC DETTE : NON")
     carte_statut("Congé académique", str(row.get(cols_map.get("conge_acad"), "")).strip().upper() == "OUI",
                  (59, 130, 246), "EN CONGÉ ACADÉMIQUE", "PAS DE CONGÉ ACADÉMIQUE")
 
