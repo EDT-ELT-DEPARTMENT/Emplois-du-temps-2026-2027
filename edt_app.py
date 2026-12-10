@@ -1265,17 +1265,30 @@ _BASE_DIR = Path(__file__).parent.resolve()
 
 
 def _chemin_code_barre():
-    """Image « Code bare.PNG » placée à la racine du dépôt GitHub (à côté de GE.jpg).
-    La recherche ignore la casse et accepte « Code bare », « Code_bare », « Code barre » (png/jpg/jpeg)."""
+    """Image du code-barres (« Code bare.PNG ») située dans le dépôt GitHub, à côté de GE.jpg.
+    Recherche tolérante : casse, espaces, tirets, accents, « bare/barre », extension png/jpg/jpeg/webp/gif,
+    à la racine puis dans les sous-dossiers usuels (images, assets, static…) et, en dernier recours, partout."""
+    exts = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+
+    def _norm(nom):
+        t = unicodedata.normalize("NFKD", str(nom)).encode("ascii", "ignore").decode().casefold()
+        return re.sub(r"[^a-z0-9]", "", t)
+
+    def _ok(p):
+        n = _norm(p.stem)
+        return p.is_file() and p.suffix.lower() in exts and n.startswith("codebar")
+
     try:
-        candidats = {}
-        for p in _BASE_DIR.iterdir():
-            if p.is_file():
-                candidats[p.name.casefold()] = p
-        for nom in ("code bare.png", "code bare.jpg", "code bare.jpeg", "code_bare.png", "code barre.png",
-                    "code_barre.png", "codebare.png", "code bare.webp"):
-            if nom in candidats:
-                return candidats[nom]
+        for p in sorted(_BASE_DIR.iterdir()):
+            if _ok(p):
+                return p
+        for sous in sorted(d for d in _BASE_DIR.iterdir() if d.is_dir() and not d.name.startswith(".")):
+            for p in sorted(sous.iterdir()):
+                if _ok(p):
+                    return p
+        for p in sorted(_BASE_DIR.rglob("*")):
+            if ".git" not in p.parts and _ok(p):
+                return p
     except Exception:
         pass
     return None
@@ -1287,6 +1300,8 @@ def _afficher_banniere_faculte(chemin_ge, cle):
     if code is None:
         with st.container(key=cle):
             st.image(str(chemin_ge), use_container_width=True)
+        st.caption("ℹ️ « Code bare.PNG » est introuvable dans le dépôt : placez-le à la racine, à côté de GE.jpg "
+                   "(puis redémarrez l'application).")
         return
     with st.container(key=cle + "-code"):
         try:
@@ -2627,7 +2642,7 @@ def _dessiner_fiche_etudiant(pdf, row, cols_map, nom_affiche, _police_ar, _polic
     y_avant = pdf.get_y()
     col_dette = cols_map.get("admis_dette")
     v_dette = str(row.get(col_dette, "")).strip().upper() == "OUI" if col_dette else False
-    carte_statut("Admis dette", v_dette, (34, 197, 94), "ADMIS AVEC DETTE : OUI", "ADMIS AVEC DETTE : NON")
+    carte_statut("Admis avec dette", v_dette, (34, 197, 94), "ADMIS AVEC DETTE : OUI", "ADMIS AVEC DETTE : NON")
     carte_statut("Congé académique", str(row.get(cols_map.get("conge_acad"), "")).strip().upper() == "OUI",
                  (59, 130, 246), "EN CONGÉ ACADÉMIQUE", "PAS DE CONGÉ ACADÉMIQUE")
 
@@ -20093,7 +20108,7 @@ td,th{{word-wrap:break-word;}}
                             "Action :",
                             ["✏️ Changer le groupe / sous-groupe",
                              "🔄 Permuter avec un autre étudiant (groupe / sous-groupe)",
-                             "🏷️ Attribuer / effacer (Admis dette, Congé académique, Statut, Email)",
+                             "🏷️ Attribuer / effacer (Admis avec dette, Congé académique, Statut, Email)",
                              "🗑️ Supprimer de la liste"],
                             horizontal=True, key=f"ed_src_action_{_idx_sel_ed}"
                         )
@@ -20248,7 +20263,7 @@ td,th{{word-wrap:break-word;}}
                                 return "" if pd.isna(v_x) else str(v_x).strip()
 
                             _defs_ed = [
-                                ("Admis dette", _col_admis_ed, ["OUI"]),
+                                ("Admis avec dette", _col_admis_ed, ["OUI"]),
                                 ("Congé académique", _col_conge_ed, ["OUI"]),
                                 ("Statut", _col_statut_ed, None),
                                 ("Email", _col_email_ed, "email"),
@@ -20671,14 +20686,14 @@ td,th{{word-wrap:break-word;}}
                             excel_buffer = io.BytesIO()
                             with pd.ExcelWriter(excel_buffer, engine='openpyxl') as writer:
                                 df_admis_dette[colonnes_export].to_excel(
-                                    writer, sheet_name='Admis en Dette', index=False
+                                    writer, sheet_name='Admis avec Dette', index=False
                                 )
                             excel_buffer.seek(0)
                             
                             st.download_button(
-                                label=f"💾 Admis en Dette ({len(df_admis_dette)})",
+                                label=f"💾 Admis avec Dette ({len(df_admis_dette)})",
                                 data=excel_buffer,
-                                file_name=f"Liste_Admis_Dette_{datetime.now().strftime('%d_%m_%Y')}.xlsx",
+                                file_name=f"Liste_Admis_avec_Dette_{datetime.now().strftime('%d_%m_%Y')}.xlsx",
                                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                 key="dl_admis_dette"
                             )
@@ -21254,7 +21269,7 @@ td,th{{word-wrap:break-word;}}
                             is_admis_dette = str(admis_dette_val).strip().upper() == 'OUI'
                             status_icon = "✅" if is_admis_dette else "❌"
                             status_color = "#22c55e" if is_admis_dette else "#e5e7eb"
-                            status_text = "Admis avec Dette" if is_admis_dette else "Non admis avec dette"
+                            status_text = "Admis avec dette" if is_admis_dette else "Non admis avec dette"
                             st.markdown(f'''
                             <div style="background:{status_color};padding:12px;border-radius:8px;
                                         border-left:4px solid {'#22c55e' if is_admis_dette else '#9ca3af'};
