@@ -25425,47 +25425,63 @@ def _lab_teacher_edt_rows(teacher_name):
         uniques[key] = item
     return list(uniques.values())
 
+_LAB_AUTOHEIGHT_CSS = """
+<style id="devtech-autoheight-css">
+html, body { height: auto !important; min-height: 0 !important; overflow-x: hidden !important; overflow-y: visible !important; }
+</style>
+"""
+
 _LAB_AUTOHEIGHT_JS = """
 <script id="devtech-autoheight">
 (function () {
-  var last = 0, growth = 0, MIN_H = 600, MAX_H = 20000;
-  function contentHeight() {
-    var b = document.body, d = document.documentElement, h = 0;
-    h = Math.max(b ? b.scrollHeight : 0, d ? d.scrollHeight : 0, b ? b.offsetHeight : 0);
-    var all = b ? b.getElementsByTagName("*") : [];
+  var last = 0, steps = 0, MIN_H = 700, MAX_H = 30000;
+  function pageHeight() {
+    var b = document.body, d = document.documentElement;
+    var h = Math.max(b ? b.scrollHeight : 0, d ? d.scrollHeight : 0, b ? b.offsetHeight : 0);
+    var extra = 0, all = b ? b.getElementsByTagName("*") : [];
     for (var i = 0; i < all.length; i++) {
-      var st = window.getComputedStyle(all[i]);
-      if (st.position === "fixed") continue;
-      var r = all[i].getBoundingClientRect();
+      var el = all[i], cs = window.getComputedStyle(el);
+      if (cs.position === "fixed") continue;
+      var r = el.getBoundingClientRect();
       var bottom = r.bottom + (window.pageYOffset || 0);
       if (bottom > h) h = bottom;
+      if (el.scrollHeight - el.clientHeight > 2 && /(auto|scroll|hidden)/.test(cs.overflowY)) {
+        extra = Math.max(extra, el.scrollHeight - el.clientHeight);
+      }
     }
-    return Math.ceil(h) + 8;
+    return Math.ceil(h + extra) + 16;
   }
   function send() {
-    var h = Math.min(Math.max(contentHeight(), MIN_H), MAX_H);
+    var h = Math.min(Math.max(pageHeight(), MIN_H), MAX_H);
     if (Math.abs(h - last) < 4) return;
-    if (h > last && last > 0) { growth++; if (growth > 40) return; } else { growth = 0; }
+    if (h > last && last > 0) { steps++; if (steps > 60) return; } else { steps = 0; }
     last = h;
+    window.parent.postMessage({isStreamlitMessage: true, type: "streamlit:componentReady", apiVersion: 1}, "*");
     window.parent.postMessage({isStreamlitMessage: true, type: "streamlit:setFrameHeight", height: h}, "*");
   }
-  window.addEventListener("load", function () { send(); setTimeout(send, 300); setTimeout(send, 1200); });
+  window.addEventListener("load", function () { send(); setTimeout(send, 300); setTimeout(send, 1000); setTimeout(send, 2500); });
   window.addEventListener("resize", send);
-  window.addEventListener("message", function () { setTimeout(send, 50); });
+  window.addEventListener("message", function () { setTimeout(send, 60); });
   if (window.ResizeObserver) { new ResizeObserver(send).observe(document.documentElement); }
   if (window.MutationObserver) {
-    new MutationObserver(function () { setTimeout(send, 50); })
-      .observe(document.documentElement, {childList: true, subtree: true, attributes: true});
+    new MutationObserver(function () { setTimeout(send, 60); })
+      .observe(document.documentElement, {childList: true, subtree: true, attributes: true, characterData: true});
   }
-  setInterval(send, 1500);
+  document.addEventListener("click", function () { setTimeout(send, 150); setTimeout(send, 600); }, true);
+  setInterval(send, 1000);
 })();
 </script>
 """
 
 def _lab_injecter_autoheight(html_text):
-    """Ajoute le script d'ajustement automatique de la hauteur de l'iframe (une seule fois)."""
+    """Ajuste automatiquement la hauteur de l'iframe au contenu réel du HTML (une seule fois)."""
     if "devtech-autoheight" in html_text:
         return html_text
+    m = re.search(r"</head\s*>", html_text, flags=re.IGNORECASE)
+    if m:
+        html_text = html_text[:m.start()] + _LAB_AUTOHEIGHT_CSS + html_text[m.start():]
+    else:
+        html_text = _LAB_AUTOHEIGHT_CSS + html_text
     m = re.search(r"</body\s*>", html_text, flags=re.IGNORECASE)
     if m:
         return html_text[:m.start()] + _LAB_AUTOHEIGHT_JS + html_text[m.start():]
