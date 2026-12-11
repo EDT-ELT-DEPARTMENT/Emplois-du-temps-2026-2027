@@ -25271,9 +25271,31 @@ create table if not exists public.lab_seances (
     date_validation timestamptz,
     date_notation timestamptz
 );
+create table if not exists public.lab_tps (
+    id uuid primary key default gen_random_uuid(),
+    enseignant_id text not null references public.lab_enseignants(enseignant_id) on delete cascade,
+    edt_code text not null,
+    tp_titre text not null,
+    promotion text not null,
+    groupe text not null default '',
+    jour text not null default '',
+    horaire text not null default '',
+    lieu text not null default '',
+    html_content text not null,
+    acces_ouvert boolean not null default true,
+    montage text not null default 'parallele' check (montage in ('parallele','serie')),
+    verrouiller_montage boolean not null default true,
+    temps_cible_min integer not null default 30 check (temps_cible_min between 1 and 180),
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    unique (enseignant_id, edt_code, promotion, groupe)
+);
+alter table public.lab_seances add column if not exists tp_id uuid references public.lab_tps(id) on delete cascade;
 create index if not exists lab_seances_enseignant_idx on public.lab_seances(enseignant_id,date_debut desc);
 create index if not exists lab_seances_matricule_idx on public.lab_seances(matricule,date_debut desc);
+create index if not exists lab_tps_enseignant_idx on public.lab_tps(enseignant_id,promotion);
 alter table public.lab_enseignants enable row level security;
+alter table public.lab_tps enable row level security;
 alter table public.lab_seances enable row level security;
 -- Aucun accès anon : les opérations passent exclusivement par le serveur Streamlit.
 '''
@@ -25326,6 +25348,7 @@ def _lab_students():
     cn = _lab_col(df0, ["Nom"]); cp = _lab_col(df0, ["Prénom","Prenom"])
     cpr = _lab_col(df0, ["Promotion","Promotions"])
     cc = _lab_col(df0, ["Congé académique","Conge academique"])
+    cg = _lab_col(df0, ["Groupe", "Groupes", "Groupe TD", "Groupe_TD", "Sous-groupe", "SousGroupe", "SousGroupes_TP"])
     if not all([cm,cn,cp,cpr]):
         raise ValueError("La liste officielle doit contenir Matricule, Nom, Prénom et Promotion.")
     result = []
@@ -25334,74 +25357,166 @@ def _lab_students():
         if not mat: continue
         result.append({"matricule":mat,"nom":_lab_clean(row.get(cn)),
           "prenom":_lab_clean(row.get(cp)),"promotion":_lab_clean(row.get(cpr)).upper(),
+          "groupe":_lab_clean(row.get(cg)) if cg else "",
           "conge":_lab_clean(row.get(cc)).upper() if cc else ""})
     return result
 
-def _lab_component(config, key):
-    """Déclare le laboratoire HTML comme composant Streamlit et transmet sa configuration."""
+def _lab_norm_name(value):
+    value = _lab_clean(value).upper()
+    value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^A-Z0-9]+", " ", value).strip()
+
+def _lab_teacher_edt_rows(teacher_name):
+    """Retourne uniquement les lignes TP du fichier EDT affectées à cet enseignant."""
+    if not os.path.exists(FILE_EDT):
+        raise FileNotFoundError(f"Fichier EDT introuvable : {FILE_EDT}")
+    try:
+        edt = lire_excel_robuste(FILE_EDT)
+    except Exception:
+        edt = pd.read_excel(FILE_EDT, dtype=str)
+    edt.columns = [str(c).strip() for c in edt.columns]
+    c_mat = _lab_col(edt, ["Enseignements", "Enseignement", "Matière", "Matiere"])
+    c_code = _lab_col(edt, ["Code"])
+    c_ens = _lab_col(edt, ["Enseignants", "Enseignant", "Chargé", "Charge"])
+    c_promo = _lab_col(edt, ["Promotion", "Promotions"])
+    c_jour = _lab_col(edt, ["Jours", "Jour"])
+    c_horaire = _lab_col(edt, ["Horaire", "Heure", "Créneau", "Creneau"])
+    c_lieu = _lab_col(edt, ["Lieu", "Salle"])
+    c_groupe = _lab_col(edt, ["SousGroupes_TP", "Sous-groupe", "SousGroupe", "Groupe_TP", "Groupe", "Groupes"])
+    if not all([c_mat, c_code, c_ens, c_promo]):
+        raise ValueError("Le fichier EDT doit contenir Enseignements, Code, Enseignants et Promotion.")
+    cible = _lab_norm_name(teacher_name)
+    result = []
+    for _, row in edt.iterrows():
+        code = _lab_clean(row.get(c_code))
+        if "TP" not in code.upper():
+            continue
+        raw_names = _lab_clean(row.get(c_ens))
+        noms = [_lab_norm_name(x) for x in re.split(r"[;,/\n|]+", raw_names) if _lab_norm_name(x)]
+        # Tolère les noms écrits dans l'EDT sous la forme NOM PRENOM ou PRENOM NOM,
+        # mais exige une correspondance complète d'un nom séparé.
+        correspond = False
+        for nom_edt in noms:
+            if nom_edt == cible or sorted(nom_edt.split()) == sorted(cible.split()):
+                correspond = True
+                break
+        if not correspond:
+            continue
+        promo = _lab_clean(row.get(c_promo)).upper()
+        matiere = _lab_clean(row.get(c_mat))
+        if not promo or not matiere:
+            continue
+        groupe = _lab_clean(row.get(c_groupe)) if c_groupe else ""
+        result.append({
+            "edt_code": code,
+            "tp_titre": matiere,
+            "promotion": promo,
+            "groupe": groupe,
+            "jour": _lab_clean(row.get(c_jour)) if c_jour else "",
+            "horaire": _lab_clean(row.get(c_horaire)) if c_horaire else "",
+            "lieu": _lab_clean(row.get(c_lieu)) if c_lieu else "",
+        })
+    # Déduplique les répétitions d'une même matière / promotion / groupe dans l'EDT.
+    uniques = {}
+    for item in result:
+        key = (item["edt_code"], item["tp_titre"], item["promotion"], item["groupe"])
+        uniques[key] = item
+    return list(uniques.values())
+
+def _lab_component(config, key, html_source=None):
+    """Déclare un composant depuis le HTML commun ou le HTML déposé par l'enseignant."""
     src = Path(__file__).parent / "DEVTECH_Virtual_Lab.html"
-    if not src.is_file():
-        st.error("DEVTECH_Virtual_Lab.html est absent : placez-le à côté de edt_app.py dans GitHub.")
-        return None
-    folder = Path(_lab_tempfile.gettempdir()) / "devtech_lab_component"
+    if html_source is None:
+        if not src.is_file():
+            st.error("DEVTECH_Virtual_Lab.html est absent : le composant de base doit être présent dans le dépôt.")
+            return None
+        html_text = src.read_text(encoding="utf-8")
+    else:
+        html_text = str(html_source)
+        if "streamlit:render" not in html_text or "streamlit:setComponentValue" not in html_text:
+            st.error("Le fichier HTML doit intégrer le protocole de composant Streamlit (streamlit:render et streamlit:setComponentValue).")
+            return None
+    bundle_id = _lab_hashlib.sha256(html_text.encode("utf-8")).hexdigest()[:16]
+    folder = Path(_lab_tempfile.gettempdir()) / ("devtech_lab_component_" + bundle_id)
     folder.mkdir(parents=True, exist_ok=True)
     # L'HTML V27 écoute déjà streamlit:render, lit args.config et renvoie le
     # résultat via streamlit:setComponentValue : aucun script d'injection n'est requis.
-    (folder / "index.html").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
-    comp = _lab_components.declare_component("devtech_virtual_lab", path=str(folder))
+    (folder / "index.html").write_text(html_text, encoding="utf-8")
+    comp = _lab_components.declare_component("devtech_virtual_lab_" + bundle_id, path=str(folder))
     return comp(config=config, key=key, default=None)
 
-def _lab_student_route(token):
+def _lab_student_route(token, tp_id):
     teacher_id = _lab_verify(token)
     if not teacher_id:
         st.error("Lien de laboratoire invalide ou signature incorrecte."); st.stop()
     db = _lab_db()
-    found = db.table("lab_enseignants").select("*").eq("enseignant_id",teacher_id).limit(1).execute().data or []
-    if not found: st.error("Lien enseignant inconnu."); st.stop()
-    cfg = found[0]
-    # Le hash enregistré permet de révoquer immédiatement un ancien lien lors
-    # de la génération d'un nouveau jeton personnel.
-    hash_enregistre = str(cfg.get("token_hash", ""))
-    hash_recu = _lab_hashlib.sha256(str(token).encode()).hexdigest()
-    if not hash_enregistre or not _lab_hmac.compare_digest(hash_enregistre, hash_recu):
+    found = db.table("lab_enseignants").select("*").eq("enseignant_id", teacher_id).limit(1).execute().data or []
+    if not found:
+        st.error("Enseignant inconnu."); st.stop()
+    teacher = found[0]
+    saved_hash = str(teacher.get("token_hash", ""))
+    received_hash = _lab_hashlib.sha256(str(token).encode()).hexdigest()
+    if not saved_hash or not _lab_hmac.compare_digest(saved_hash, received_hash):
         st.error("Ce lien a été renouvelé ou révoqué par l'enseignant."); st.stop()
-    if not cfg.get("acces_ouvert",True): st.warning("L'enseignant a fermé l'accès."); st.stop()
+    tp_rows = db.table("lab_tps").select("*").eq("id", str(tp_id)).eq("enseignant_id", teacher_id).limit(1).execute().data or []
+    if not tp_rows:
+        st.error("TP introuvable ou non autorisé pour cet enseignant."); st.stop()
+    cfg = tp_rows[0]
+    if not cfg.get("acces_ouvert", True):
+        st.warning("L'enseignant a fermé l'accès à ce TP."); st.stop()
     st.title("🧪 DEVTECH Virtual Lab — TP supervisé")
-    st.caption(f"{cfg.get('tp_titre')} · {cfg.get('enseignant_nom')}")
-    mat = st.text_input("Matricule officiel",key="lab_mat_saisie").strip()
-    if st.button("Commencer le TP",type="primary",key="lab_commencer"):
+    st.caption(f"{cfg.get('tp_titre')} · {cfg.get('promotion')} · {teacher.get('enseignant_nom', teacher_id)}")
+    mat = st.text_input("Matricule officiel", key="lab_mat_saisie_" + str(tp_id)).strip()
+    active_key = "_lab_active_" + str(tp_id)
+    if st.button("Commencer le TP", type="primary", key="lab_commencer_" + str(tp_id)):
         students = _lab_students()
-        etu = next((x for x in students if x["matricule"].casefold()==mat.casefold()),None)
-        if not etu: st.error("Matricule absent de la liste officielle."); st.stop()
-        if etu["conge"]=="OUI": st.error("Accès refusé : congé académique."); st.stop()
-        promos = cfg.get("promotions_autorisees") or []
-        if isinstance(promos,str): promos = _lab_json.loads(promos)
-        if promos and etu["promotion"] not in [str(x).upper() for x in promos]:
-            st.error("Votre promotion n'est pas autorisée."); st.stop()
-        deja = db.table("lab_seances").select("id").eq("enseignant_id",teacher_id).eq("matricule",etu["matricule"]).eq("tp_code",cfg.get("tp_code","circuits_resistifs")).execute().data or []
-        if deja: st.error("Une tentative existe déjà. Demandez à l'enseignant de l'autoriser à nouveau."); st.stop()
-        ins = db.table("lab_seances").insert({"enseignant_id":teacher_id,"matricule":etu["matricule"],
-          "etudiant":(etu["nom"]+" "+etu["prenom"]).strip(),"promotion":etu["promotion"],
-          "tp_code":cfg.get("tp_code","circuits_resistifs"),"tp_titre":cfg.get("tp_titre","TP"),
-          "montage":cfg.get("montage","parallele"),"statut":"EN_COURS"}).execute().data
-        if not ins: st.error("Création de séance impossible."); st.stop()
-        st.session_state["_lab_active"]={"id":ins[0]["id"],"teacher":teacher_id,"mat":etu["matricule"],
-          "nom":(etu["nom"]+" "+etu["prenom"]).strip(),"cfg":cfg}
+        etu = next((x for x in students if x["matricule"].casefold() == mat.casefold()), None)
+        if not etu:
+            st.error("Matricule absent de la liste officielle."); st.stop()
+        if etu["conge"] == "OUI":
+            st.error("Accès refusé : congé académique."); st.stop()
+        if etu["promotion"] != str(cfg.get("promotion", "")).upper():
+            st.error("Accès refusé : ce TP est réservé à la promotion indiquée."); st.stop()
+        groupe_tp = _lab_clean(cfg.get("groupe"))
+        if groupe_tp:
+            # Le fichier officiel doit exposer un groupe correspondant si le TP est ciblé sur un groupe.
+            groupe_etu = _lab_clean(etu.get("groupe", ""))
+            if not groupe_etu:
+                st.error("Accès refusé : ce TP cible un groupe précis, mais la liste officielle des étudiants ne contient pas de colonne Groupe/Sous-groupe permettant de le vérifier. Faites compléter la liste officielle avant de publier ce TP ciblé."); st.stop()
+            if _lab_norm_name(groupe_etu) != _lab_norm_name(groupe_tp):
+                st.error("Accès refusé : ce TP est réservé à un autre groupe."); st.stop()
+        deja = db.table("lab_seances").select("id").eq("tp_id", str(tp_id)).eq("matricule", etu["matricule"]).execute().data or []
+        if deja:
+            st.error("Une tentative existe déjà. Demandez à l'enseignant de supprimer la séance pour autoriser une nouvelle tentative."); st.stop()
+        nom = (etu["nom"] + " " + etu["prenom"]).strip()
+        ins = db.table("lab_seances").insert({
+            "enseignant_id": teacher_id, "tp_id": str(tp_id), "matricule": etu["matricule"],
+            "etudiant": nom, "promotion": etu["promotion"], "tp_code": cfg.get("edt_code", "TP"),
+            "tp_titre": cfg.get("tp_titre", "TP"), "montage": cfg.get("montage", "parallele"),
+            "statut": "EN_COURS"
+        }).execute().data
+        if not ins:
+            st.error("Création de séance impossible."); st.stop()
+        st.session_state[active_key] = {"id": ins[0]["id"], "teacher": teacher_id, "mat": etu["matricule"], "nom": nom}
         st.rerun()
-    active = st.session_state.get("_lab_active")
-    if not active or active["teacher"] != teacher_id: st.stop()
-    c = active["cfg"]
-    payload = _lab_component({"matricule":active["mat"],"nom":active["nom"],
-      "montage":c.get("montage","parallele"),"lockMontage":bool(c.get("verrouiller_montage",True)),
-      "targetMinutes":int(c.get("temps_cible_min",30))},f"lab_{active['id']}")
-    if isinstance(payload,dict) and payload.get("app")=="DEVTECH_Virtual_Lab_V27":
-        db.table("lab_seances").update({"statut":"TERMINE","payload":payload,"rapport_json":payload,
-          "note_auto":(payload.get("note") or {}).get("total"),
-          "date_validation":datetime.now(timezone.utc).isoformat()}).eq("id",active["id"]).eq("statut","EN_COURS").execute()
+    active = st.session_state.get(active_key)
+    if not active or active["teacher"] != teacher_id:
+        st.stop()
+    payload = _lab_component({
+        "matricule": active["mat"], "nom": active["nom"],
+        "montage": cfg.get("montage", "parallele"),
+        "lockMontage": bool(cfg.get("verrouiller_montage", True)),
+        "targetMinutes": int(cfg.get("temps_cible_min", 30))
+    }, f"lab_{active['id']}", html_source=cfg.get("html_content", ""))
+    if isinstance(payload, dict) and payload.get("app") == "DEVTECH_Virtual_Lab_V27":
+        db.table("lab_seances").update({
+            "statut": "TERMINE", "payload": payload, "rapport_json": payload,
+            "note_auto": (payload.get("note") or {}).get("total"),
+            "date_validation": datetime.now(timezone.utc).isoformat()
+        }).eq("id", active["id"]).eq("statut", "EN_COURS").execute()
         st.success("Résultat transmis à l'enseignant.")
-        st.session_state.pop("_lab_active",None); st.rerun()
-    st.stop()
-
+        st.session_state.pop(active_key, None)
+        st.rerun()
 
 def _lab_pdf_bytes(payload):
     """Produit un PDF serveur à partir du rapport JSON, si FPDF est disponible."""
@@ -25448,87 +25563,168 @@ def _lab_pdf_bytes(payload):
 
 def _lab_teacher_ui(teacher_name, admin=False):
     st.header("🧪 Lab virtuel — TP supervisés")
-    with st.expander("🛠️ Tables Supabase à créer", expanded=False):
-        st.markdown("Exécutez ce script une seule fois dans **Supabase → SQL Editor**.")
-        st.code(LAB_SQL_INSTALLATION, language="sql")
+    # L'expander SQL est volontairement supprimé de toutes les interfaces utilisateur.
     db = _lab_db()
     tid = "ADMIN" if admin else str(teacher_name).strip().upper()
     if admin:
-        all_sessions = db.table("lab_seances").select("*").order("date_debut",desc=True).execute().data or []
+        all_sessions = db.table("lab_seances").select("*").order("date_debut", desc=True).execute().data or []
         st.subheader("Séances de tous les enseignants")
         sessions = all_sessions
-    else:
-        rows = db.table("lab_enseignants").select("*").eq("enseignant_id",tid).limit(1).execute().data or []
-        cfg = rows[0] if rows else {"enseignant_id":tid,"enseignant_nom":teacher_name,
-          "tp_titre":"TP — Circuits résistifs","tp_code":"circuits_resistifs","acces_ouvert":True,
-          "montage":"parallele","verrouiller_montage":True,"temps_cible_min":30,"promotions_autorisees":[]}
-        st.subheader("Lien personnel")
-        token = st.session_state.get("_lab_token_"+tid)
-        if st.button("🔐 Générer / renouveler le lien personnel",key="lab_token_create"):
-            token = _lab_sign(tid); st.session_state["_lab_token_"+tid]=token
-            db.table("lab_enseignants").upsert({"enseignant_id":tid,"enseignant_nom":teacher_name,
-              "token_hash":_lab_hashlib.sha256(token.encode()).hexdigest(),"tp_titre":cfg["tp_titre"],
-              "tp_code":cfg["tp_code"],"acces_ouvert":cfg["acces_ouvert"],"montage":cfg["montage"],
-              "verrouiller_montage":cfg["verrouiller_montage"],"temps_cible_min":cfg["temps_cible_min"],
-              "promotions_autorisees":cfg["promotions_autorisees"]},on_conflict="enseignant_id").execute()
-        if token: st.code(URL_PLATEFORME.rstrip("/")+"/?lab_token="+urllib.parse.quote(token))
-        st.subheader("Paramètres")
-        students = _lab_students()
-        promotions = sorted({x["promotion"] for x in students if x["promotion"] and x["conge"]!="OUI"})
-        with st.form("lab_teacher_settings"):
-            titre=st.text_input("Intitulé du TP",cfg.get("tp_titre","TP — Circuits résistifs"))
-            ouvert=st.toggle("Accès ouvert",bool(cfg.get("acces_ouvert",True)))
-            montage=st.selectbox("Montage imposé",["parallele","serie"],index=0 if cfg.get("montage")=="parallele" else 1)
-            verrou=st.checkbox("Verrouiller le montage",bool(cfg.get("verrouiller_montage",True)))
-            cible=st.number_input("Temps cible (minutes)",1,180,int(cfg.get("temps_cible_min",30)))
-            autorisees=st.multiselect("Promotions autorisées",promotions,default=[x for x in (cfg.get("promotions_autorisees") or []) if x in promotions])
-            if st.form_submit_button("Enregistrer les paramètres"):
-                if not token: token=_lab_sign(tid); st.session_state["_lab_token_"+tid]=token
-                db.table("lab_enseignants").upsert({"enseignant_id":tid,"enseignant_nom":teacher_name,
-                  "token_hash":_lab_hashlib.sha256(token.encode()).hexdigest(),"tp_titre":titre,
-                  "tp_code":"circuits_resistifs","acces_ouvert":ouvert,"montage":montage,
-                  "verrouiller_montage":verrou,"temps_cible_min":int(cible),
-                  "promotions_autorisees":autorisees},on_conflict="enseignant_id").execute()
-                st.success("Paramètres enregistrés."); st.rerun()
-        sessions=db.table("lab_seances").select("*").eq("enseignant_id",tid).order("date_debut",desc=True).execute().data or []
-    st.subheader("Résultats et notation")
-    if not sessions: st.info("Aucune séance."); return
-    df_lab=pd.DataFrame(sessions)
-    cols=[c for c in ["date_debut","matricule","etudiant","promotion","tp_titre","montage","statut","note_auto","note_enseignant","observation"] if c in df_lab]
-    st.dataframe(df_lab[cols],use_container_width=True,hide_index=True)
-    for se in sessions:
-        with st.expander(f"{se.get('etudiant')} · {se.get('promotion')} · {se.get('statut')}"):
-            p=se.get("payload") or {}
-            st.json({"mesures":p.get("mesures",{}),"note":p.get("note",{}),"journal":p.get("journal",[])})
-            if p:
-                st.download_button("Rapport JSON",_lab_json.dumps(p,ensure_ascii=False,indent=2),
-                  f"rapport_lab_{se.get('matricule')}.json","application/json",key="lab_json_"+se["id"])
-                pdf_data = _lab_pdf_bytes(p)
-                if pdf_data:
-                    st.download_button("📄 Télécharger le rapport PDF",
-                      pdf_data,f"rapport_lab_{se.get('matricule')}.pdf","application/pdf",
-                      key="lab_pdf_"+se["id"])
-                else:
-                    st.caption("PDF serveur indisponible (module FPDF absent) : le rapport PDF reste imprimable depuis le laboratoire étudiant.")
-            if not admin and se.get("statut")!="NOTE":
-                with st.form("lab_note_"+se["id"]):
-                    note=st.number_input("Note attribuée /20",0.0,20.0,float(se.get("note_auto") or 0),0.25)
-                    obs=st.text_area("Observation",se.get("observation") or "")
-                    if st.form_submit_button("Enregistrer la note"):
-                        db.table("lab_seances").update({"note_enseignant":note,"observation":obs,
-                          "statut":"NOTE","date_notation":datetime.now(timezone.utc).isoformat()}).eq("id",se["id"]).eq("enseignant_id",tid).execute()
+        if not sessions:
+            st.info("Aucune séance enregistrée.")
+            return
+        df_admin_lab = pd.DataFrame(sessions)
+        st.dataframe(df_admin_lab, use_container_width=True, hide_index=True)
+        for se in sessions:
+            with st.expander(f"{se.get('enseignant_id')} · {se.get('etudiant')} · {se.get('promotion')} · {se.get('statut')}"):
+                payload = se.get("payload") or {}
+                st.json({"mesures": payload.get("mesures", {}), "note": payload.get("note", {}), "journal": payload.get("journal", [])})
+                if payload:
+                    st.download_button("Rapport JSON", _lab_json.dumps(payload, ensure_ascii=False, indent=2),
+                        f"rapport_lab_{se.get('matricule')}.json", "application/json", key="lab_admin_json_" + se["id"])
+                    pdf_data = _lab_pdf_bytes(payload)
+                    if pdf_data:
+                        st.download_button("📄 Télécharger le rapport PDF", pdf_data,
+                            f"rapport_lab_{se.get('matricule')}.pdf", "application/pdf", key="lab_admin_pdf_" + se["id"])
+        buf_admin = io.BytesIO()
+        with pd.ExcelWriter(buf_admin, engine="openpyxl") as writer:
+            df_admin_lab.to_excel(writer, index=False, sheet_name="Toutes les séances")
+        st.download_button("Exporter toutes les séances Excel", buf_admin.getvalue(), "Toutes_Seances_Lab_Virtuel.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        return
+
+    # Sécurité : un enseignant ne voit que les TP qui lui sont affectés dans le fichier EDT.
+    try:
+        edt_tps = _lab_teacher_edt_rows(teacher_name)
+    except Exception as exc:
+        st.error(f"Impossible de lire les TP affectés dans le fichier EDT : {exc}")
+        return
+    if not edt_tps:
+        st.warning("Aucun TP ne figure dans le fichier EDT pour votre compte enseignant. Le module de création et de gestion des TP est donc indisponible.")
+        return
+
+    rows = db.table("lab_enseignants").select("*").eq("enseignant_id", tid).limit(1).execute().data or []
+    cfg_teacher = rows[0] if rows else {"enseignant_id": tid, "enseignant_nom": teacher_name}
+    token = st.session_state.get("_lab_token_" + tid)
+    if not token:
+        st.info("Générez votre lien d'accès personnel une première fois. Il sera ensuite réutilisé pour vos TP.")
+    if st.button("🔐 Générer / renouveler mon lien personnel", key="lab_token_create_" + tid):
+        token = _lab_sign(tid)
+        st.session_state["_lab_token_" + tid] = token
+        db.table("lab_enseignants").upsert({
+            "enseignant_id": tid, "enseignant_nom": teacher_name,
+            "token_hash": _lab_hashlib.sha256(token.encode()).hexdigest()
+        }, on_conflict="enseignant_id").execute()
+        st.rerun()
+    if token:
+        st.caption("Lien personnel signé : il identifie votre compte enseignant. Chaque TP possède ensuite son propre lien d'accès.")
+
+    st.subheader("Mes TP issus de l'emploi du temps")
+    modele_html = Path(__file__).parent / "DEVTECH_Virtual_Lab.html"
+    if modele_html.is_file():
+        st.download_button("📥 Télécharger le modèle HTML DEVTECH", modele_html.read_bytes(),
+            "DEVTECH_Virtual_Lab_modele.html", "text/html", key="lab_download_template_" + tid)
+    existing = db.table("lab_tps").select("*").eq("enseignant_id", tid).execute().data or []
+    by_key = {(str(x.get("edt_code")), str(x.get("promotion")).upper(), _lab_clean(x.get("groupe"))): x for x in existing}
+    for i, edt_item in enumerate(edt_tps):
+        k = (str(edt_item["edt_code"]), edt_item["promotion"], _lab_clean(edt_item["groupe"]))
+        saved = by_key.get(k)
+        label = f"{edt_item['tp_titre']} · {edt_item['promotion']} · {edt_item['groupe'] or 'Tous groupes'} · {edt_item['jour']} {edt_item['horaire']}"
+        with st.expander(label, expanded=(saved is None)):
+            if saved:
+                st.write(f"**Publication :** {'Ouverte' if saved.get('acces_ouvert') else 'Fermée'}")
+                st.write(f"**Code EDT :** {saved.get('edt_code')} · **Lieu :** {saved.get('lieu') or 'Non précisé'}")
+                if token:
+                    url = URL_PLATEFORME.rstrip("/") + "/?lab_token=" + urllib.parse.quote(token) + "&lab_tp=" + urllib.parse.quote(str(saved["id"]))
+                    st.code(url)
+                with st.form("lab_tp_cfg_" + str(saved["id"])):
+                    ouvert = st.toggle("Ouvrir l'accès étudiant", bool(saved.get("acces_ouvert", True)))
+                    montage = st.selectbox("Montage imposé", ["parallele", "serie"], index=0 if saved.get("montage") == "parallele" else 1)
+                    verrou = st.checkbox("Verrouiller le montage", bool(saved.get("verrouiller_montage", True)))
+                    temps = st.number_input("Temps cible (minutes)", 1, 180, int(saved.get("temps_cible_min", 30)))
+                    if st.form_submit_button("Enregistrer les paramètres du TP"):
+                        db.table("lab_tps").update({"acces_ouvert": ouvert, "montage": montage,
+                            "verrouiller_montage": verrou, "temps_cible_min": int(temps),
+                            "updated_at": datetime.now(timezone.utc).isoformat()}).eq("id", saved["id"]).eq("enseignant_id", tid).execute()
+                        st.success("Paramètres mis à jour."); st.rerun()
+                new_html = st.file_uploader("Remplacer le fichier HTML du TP", type=["html", "htm"], key="lab_html_replace_" + str(saved["id"]), help="Le fichier est enregistré dans Supabase, pas dans GitHub.")
+                if new_html and st.button("Enregistrer le nouveau HTML", key="lab_html_save_" + str(saved["id"])):
+                    html_text = new_html.getvalue().decode("utf-8-sig", errors="replace")
+                    if len(html_text.encode("utf-8")) > 2_000_000:
+                        st.error("HTML refusé : taille maximale autorisée de 2 Mo.")
+                    elif "streamlit:render" not in html_text or "streamlit:setComponentValue" not in html_text:
+                        st.error("HTML refusé : protocole Streamlit manquant.")
+                    else:
+                        db.table("lab_tps").update({"html_content": html_text, "updated_at": datetime.now(timezone.utc).isoformat()}).eq("id", saved["id"]).eq("enseignant_id", tid).execute()
+                        st.success("Fichier HTML enregistré dans Supabase."); st.rerun()
+            else:
+                st.info("Ce TP est bien affecté à votre compte dans l'EDT. Déposez son fichier HTML pour le publier aux étudiants de cette promotion.")
+                uploaded = st.file_uploader("Fichier HTML du TP", type=["html", "htm"], key=f"lab_html_new_{i}")
+                if uploaded and st.button("➕ Enregistrer et publier ce TP", key=f"lab_publish_{i}"):
+                    html_text = uploaded.getvalue().decode("utf-8-sig", errors="replace")
+                    if len(html_text.encode("utf-8")) > 2_000_000:
+                        st.error("HTML refusé : taille maximale autorisée de 2 Mo.")
+                    elif "streamlit:render" not in html_text or "streamlit:setComponentValue" not in html_text:
+                        st.error("HTML refusé : le fichier doit communiquer avec Streamlit via streamlit:render et streamlit:setComponentValue.")
+                    elif not token:
+                        st.error("Générez d'abord votre lien personnel signé.")
+                    else:
+                        db.table("lab_tps").insert({
+                            "enseignant_id": tid, "edt_code": edt_item["edt_code"],
+                            "tp_titre": edt_item["tp_titre"], "promotion": edt_item["promotion"],
+                            "groupe": edt_item["groupe"], "jour": edt_item["jour"],
+                            "horaire": edt_item["horaire"], "lieu": edt_item["lieu"],
+                            "html_content": html_text, "acces_ouvert": True
+                        }).execute()
+                        st.success("TP enregistré dans Supabase et publié pour la promotion EDT correspondante.")
                         st.rerun()
-                if st.button("Supprimer / autoriser une nouvelle tentative",key="lab_del_"+se["id"]):
-                    db.table("lab_seances").delete().eq("id",se["id"]).eq("enseignant_id",tid).execute(); st.rerun()
-    buf=io.BytesIO()
-    with pd.ExcelWriter(buf,engine="openpyxl") as w: df_lab.to_excel(w,index=False,sheet_name="Résultats")
-    st.download_button("Exporter tous les résultats Excel",buf.getvalue(),"Resultats_Lab_Virtuel.xlsx",
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+    # Les résultats ne sont affichés qu'à l'enseignant propriétaire.
+    sessions = db.table("lab_seances").select("*").eq("enseignant_id", tid).order("date_debut", desc=True).execute().data or []
+    st.subheader("Résultats et notation de mes étudiants")
+    if not sessions:
+        st.info("Aucune séance reçue pour le moment.")
+        return
+    df_lab = pd.DataFrame(sessions)
+    cols = [c for c in ["date_debut", "matricule", "etudiant", "promotion", "tp_titre", "montage", "statut", "note_auto", "note_enseignant", "observation"] if c in df_lab]
+    st.dataframe(df_lab[cols], use_container_width=True, hide_index=True)
+    for se in sessions:
+        with st.expander(f"{se.get('etudiant')} · {se.get('promotion')} · {se.get('tp_titre')} · {se.get('statut')}"):
+            payload = se.get("payload") or {}
+            st.json({"mesures": payload.get("mesures", {}), "note": payload.get("note", {}), "journal": payload.get("journal", [])})
+            if payload:
+                st.download_button("Rapport JSON", _lab_json.dumps(payload, ensure_ascii=False, indent=2),
+                    f"rapport_lab_{se.get('matricule')}.json", "application/json", key="lab_json_" + se["id"])
+                pdf_data = _lab_pdf_bytes(payload)
+                if pdf_data:
+                    st.download_button("📄 Télécharger le rapport PDF", pdf_data,
+                        f"rapport_lab_{se.get('matricule')}.pdf", "application/pdf", key="lab_pdf_" + se["id"])
+            if se.get("statut") != "NOTE":
+                with st.form("lab_note_" + se["id"]):
+                    note = st.number_input("Note attribuée /20", 0.0, 20.0, float(se.get("note_auto") or 0), 0.25)
+                    obs = st.text_area("Observation", se.get("observation") or "")
+                    if st.form_submit_button("Enregistrer la note"):
+                        db.table("lab_seances").update({"note_enseignant": note, "observation": obs,
+                            "statut": "NOTE", "date_notation": datetime.now(timezone.utc).isoformat()}).eq("id", se["id"]).eq("enseignant_id", tid).execute()
+                        st.rerun()
+            if st.button("Supprimer / autoriser une nouvelle tentative", key="lab_del_" + se["id"]):
+                db.table("lab_seances").delete().eq("id", se["id"]).eq("enseignant_id", tid).execute()
+                st.rerun()
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df_lab.to_excel(writer, index=False, sheet_name="Résultats")
+    st.download_button("Exporter tous les résultats Excel", buf.getvalue(), "Resultats_Lab_Virtuel.xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 # Route publique du laboratoire : le lien signé ne demande pas de connexion classique.
-_lab_token = st.query_params.get("lab_token","") if hasattr(st,"query_params") else ""
+_lab_token = st.query_params.get("lab_token", "") if hasattr(st, "query_params") else ""
+_lab_tp_id = st.query_params.get("lab_tp", "") if hasattr(st, "query_params") else ""
 if _lab_token:
-    try: _lab_student_route(_lab_token)
+    try:
+        if not _lab_tp_id:
+            st.error("Lien incomplet : identifiant du TP manquant.")
+            st.stop()
+        _lab_student_route(_lab_token, _lab_tp_id)
     except Exception as _lab_exc: st.error(f"Accès au Lab impossible : {_lab_exc}")
     st.stop()
 
