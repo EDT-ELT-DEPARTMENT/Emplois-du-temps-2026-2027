@@ -25425,6 +25425,52 @@ def _lab_teacher_edt_rows(teacher_name):
         uniques[key] = item
     return list(uniques.values())
 
+_LAB_AUTOHEIGHT_JS = """
+<script id="devtech-autoheight">
+(function () {
+  var last = 0, growth = 0, MIN_H = 600, MAX_H = 20000;
+  function contentHeight() {
+    var b = document.body, d = document.documentElement, h = 0;
+    h = Math.max(b ? b.scrollHeight : 0, d ? d.scrollHeight : 0, b ? b.offsetHeight : 0);
+    var all = b ? b.getElementsByTagName("*") : [];
+    for (var i = 0; i < all.length; i++) {
+      var st = window.getComputedStyle(all[i]);
+      if (st.position === "fixed") continue;
+      var r = all[i].getBoundingClientRect();
+      var bottom = r.bottom + (window.pageYOffset || 0);
+      if (bottom > h) h = bottom;
+    }
+    return Math.ceil(h) + 8;
+  }
+  function send() {
+    var h = Math.min(Math.max(contentHeight(), MIN_H), MAX_H);
+    if (Math.abs(h - last) < 4) return;
+    if (h > last && last > 0) { growth++; if (growth > 40) return; } else { growth = 0; }
+    last = h;
+    window.parent.postMessage({isStreamlitMessage: true, type: "streamlit:setFrameHeight", height: h}, "*");
+  }
+  window.addEventListener("load", function () { send(); setTimeout(send, 300); setTimeout(send, 1200); });
+  window.addEventListener("resize", send);
+  window.addEventListener("message", function () { setTimeout(send, 50); });
+  if (window.ResizeObserver) { new ResizeObserver(send).observe(document.documentElement); }
+  if (window.MutationObserver) {
+    new MutationObserver(function () { setTimeout(send, 50); })
+      .observe(document.documentElement, {childList: true, subtree: true, attributes: true});
+  }
+  setInterval(send, 1500);
+})();
+</script>
+"""
+
+def _lab_injecter_autoheight(html_text):
+    """Ajoute le script d'ajustement automatique de la hauteur de l'iframe (une seule fois)."""
+    if "devtech-autoheight" in html_text:
+        return html_text
+    m = re.search(r"</body\s*>", html_text, flags=re.IGNORECASE)
+    if m:
+        return html_text[:m.start()] + _LAB_AUTOHEIGHT_JS + html_text[m.start():]
+    return html_text + _LAB_AUTOHEIGHT_JS
+
 def _lab_component(config, key, html_source=None):
     """Déclare un composant depuis le HTML commun ou le HTML déposé par l'enseignant."""
     src = Path(__file__).parent / "DEVTECH_Virtual_Lab.html"
@@ -25438,6 +25484,7 @@ def _lab_component(config, key, html_source=None):
         if "streamlit:render" not in html_text or "streamlit:setComponentValue" not in html_text:
             st.error("Le fichier HTML doit intégrer le protocole de composant Streamlit (streamlit:render et streamlit:setComponentValue).")
             return None
+    html_text = _lab_injecter_autoheight(html_text)
     bundle_id = _lab_hashlib.sha256(html_text.encode("utf-8")).hexdigest()[:16]
     folder = Path(_lab_tempfile.gettempdir()) / ("devtech_lab_component_" + bundle_id)
     folder.mkdir(parents=True, exist_ok=True)
