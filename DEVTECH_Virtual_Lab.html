@@ -1,0 +1,682 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DEVTECH Virtual Lab · Circuits résistifs</title>
+<style>
+:root{
+  --bg:#eef3fa; --card:#ffffff; --ink:#0f172a; --muted:#475569; --line:#cbd5e1;
+  --blue:#1e3a8a; --blue2:#2563eb; --ok:#15803d; --bad:#b91c1c; --warn:#b45309; --soft:#eff6ff;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){ --bg:#0b1220; --card:#111a2e; --ink:#e5edf9; --muted:#9db0cc; --line:#2a3a58; --soft:#16233f; --blue:#93b4ff; --blue2:#7aa2ff; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,"Segoe UI",Roboto,Arial,sans-serif}
+.wrap{max-width:820px;margin:0 auto;padding:12px 16px 40px}
+header.top{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 0}
+header.top h1{font-size:15px;margin:0;color:var(--blue);letter-spacing:.2px}
+header.top h1 small{color:var(--muted);font-weight:500}
+button,select,input{font:inherit;color:var(--ink)}
+button{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--blue2)}
+button.primary{background:var(--blue2);border-color:var(--blue2);color:#fff;font-weight:600}
+button.danger{border-color:#fca5a5;color:var(--bad)}
+button:disabled{opacity:.5;cursor:not-allowed}
+select,input[type=text],input[type=number]{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:10px 0}
+.card h2{font-size:14px;margin:0 0 6px;color:var(--blue)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.row label{color:var(--muted)}
+.hint{color:var(--muted);font-size:12.5px}
+#refSvg{width:100%;max-width:560px;display:block;margin:6px auto;background:var(--card);border:1px solid var(--line);border-radius:8px}
+table.rel{width:100%;border-collapse:collapse;margin:8px 0;font-size:13px}
+table.rel td{border:1px solid var(--line);padding:6px 8px;width:25%}
+table.rel td b{display:block;font-size:12px;color:var(--muted);font-weight:500}
+table.rel td.ok{background:rgba(21,128,61,.12)} table.rel td.ko{background:rgba(185,28,28,.12)}
+table.rel td.cur{outline:2px solid var(--blue2);outline-offset:-2px}
+#bench{width:100%;display:block;background:linear-gradient(#dfe7f2,#c9d6e8);border:1px solid var(--line);border-radius:12px;touch-action:manipulation}
+.term{cursor:pointer}
+.term circle.hit{fill:transparent}
+.term:hover circle.sock{stroke:#f59e0b;stroke-width:3}
+.term.sel circle.sock{stroke:#f59e0b;stroke-width:4}
+.cord{cursor:pointer;fill:none;stroke-linecap:round}
+.cord:hover{opacity:.7}
+#status{min-height:20px;margin:6px 0;color:var(--muted)}
+#status.err{color:var(--bad);font-weight:600}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;background:var(--soft);border:1px solid var(--line);font-size:12.5px}
+.alert{border:1px solid #fca5a5;background:rgba(185,28,28,.1);color:var(--bad);padding:8px 10px;border-radius:8px;margin:6px 0;display:none}
+#hist{max-height:220px;overflow:auto;margin:6px 0 0;padding-left:22px;font-size:12.5px}
+details summary{cursor:pointer;color:var(--blue2)}
+#res{display:none}
+#res.show{display:block}
+#res .note{font-size:28px;font-weight:700;color:var(--blue)}
+.bar{display:flex;gap:8px;flex-wrap:wrap}
+#report{display:none}
+@media print{
+  body *{visibility:hidden}
+  #report,#report *{visibility:visible}
+  #report{display:block;position:absolute;left:0;top:0;width:100%;background:#fff;color:#000;padding:20px}
+  #report table{width:100%;border-collapse:collapse;margin:8px 0}
+  #report td,#report th{border:1px solid #888;padding:4px 6px;text-align:left;font-size:12px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1>DEVTECH Virtual Lab V27 <small>· Suivi multi-manipulations</small></h1>
+    <button id="btnResetAll" class="danger">Réinitialiser tout</button>
+  </header>
+
+  <div class="card">
+    <div class="row">
+      <label for="tpSel"><b>TP</b></label>
+      <select id="tpSel"><option value="circuits_resistifs">TP — Circuits résistifs</option></select>
+    </div>
+    <div class="row">
+      <label for="who">Nom / identifiant étudiant</label>
+      <input id="who" type="text" placeholder="Nom ou matricule" style="min-width:240px">
+      <span id="whoInfo" class="hint"></span>
+    </div>
+    <div class="row">
+      <label for="montage">Montage à réaliser</label>
+      <select id="montage">
+        <option value="parallele">Résistances en parallèle</option>
+        <option value="serie">Résistances en série</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>1 — Choisir la grandeur à mesurer et consulter le circuit de référence</h2>
+    <div class="hint">Sélectionnez d’abord la mesure à réaliser. Le circuit théorique ci-dessous s’adapte automatiquement à votre choix et sert de référence pour effectuer les branchements sur le banc.</div>
+    <div class="row"><button id="btnToggleRef">Masquer le circuit électrique</button></div>
+    <div id="refBox">
+      <div class="row"><label for="cible">Grandeur à mesurer</label>
+        <select id="cible"></select></div>
+      <svg id="refSvg" viewBox="0 0 520 230" role="img" aria-label="Circuit de référence"></svg>
+      <div id="refNote" class="hint"></div>
+    </div>
+    <h2 style="margin-top:12px">Relevés expérimentaux (mA et V)</h2>
+    <div class="hint" id="progress"></div>
+    <table class="rel" id="relTable"></table>
+    <div class="row bar">
+      <button id="btnSave" class="primary">Enregistrer la mesure et passer à la suivante</button>
+      <button id="btnValidate">Valider le TP</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2 — Réaliser le branchement sur le banc</h2>
+    <div class="hint">Régler la tension continue souhaitée, puis réaliser le câblage : cliquez sur une borne, puis sur une seconde borne pour poser un cordon. Cliquez sur un cordon pour le retirer.</div>
+    <div class="row">
+      <button id="btnUndo">Annuler un cordon</button>
+      <label for="couleur">Couleur</label>
+      <select id="couleur">
+        <option value="#dc2626">Rouge</option><option value="#111827">Noir</option>
+        <option value="#2563eb">Bleu</option><option value="#16a34a">Vert</option>
+        <option value="#eab308">Jaune</option><option value="#f97316">Orange</option>
+      </select>
+      <button id="btnAddX">Ajouter une borne supplémentaire</button>
+      <select id="xSel" aria-label="Borne supplémentaire"><option value="">Choisir une borne supplémentaire</option></select>
+      <button id="btnDelX">Supprimer une borne supplémentaire</button>
+    </div>
+    <div id="alerts"></div>
+    <svg id="bench" viewBox="0 0 720 570" role="img" aria-label="Banc de manipulation"></svg>
+    <div id="status"></div>
+    <div class="row">
+      <label for="volt">Tension</label>
+      <input id="volt" type="range" min="0" max="30" step="0.1" value="0" style="width:200px">
+      <b id="voltTxt">0 V</b>
+      <button id="btnPower">ON / OFF</button>
+      <label for="fonction">Fonction</label>
+      <select id="fonction"><option value="V">V DC</option><option value="A">A DC</option></select>
+      <label for="calibre">Calibre</label>
+      <select id="calibre"></select>
+      <button id="btnFuse" style="display:none">Remplacer le fusible mA</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Suivi de la séance</h2>
+    <div class="row">
+      <span class="pill">Temps écoulé : <b id="tTime">00:00</b></span>
+      <span class="pill">Tentatives POWER ON : <b id="tPow">0</b></span>
+      <span class="pill">Actions enregistrées : <b id="tAct">0</b></span>
+      <label for="tCible">Temps cible pour la note (minutes)</label>
+      <input id="tCible" type="number" min="1" max="180" value="30" style="width:80px">
+    </div>
+    <div class="hint" id="sessState">Séance en cours — actions enregistrées automatiquement.</div>
+    <details><summary>Consulter l’historique des actions</summary><ol id="hist"></ol></details>
+    <div class="row bar" style="margin-top:8px">
+      <button id="btnPdf" class="primary">Télécharger le rapport PDF</button>
+      <button id="btnJson">Exporter le journal détaillé JSON</button>
+    </div>
+    <div class="hint">Le rapport PDF rassemble l’identité de l’étudiant, le TP, les tentatives, la durée, les mesures, la note et les événements importants. Dans la fenêtre d’impression, choisissez « Enregistrer au format PDF ».</div>
+  </div>
+
+  <div class="card" id="res"></div>
+</div>
+<div id="report"></div>
+
+<script>
+"use strict";
+/* ===================== Configuration d'intégration =====================
+   La page peut être pilotée de l'extérieur (plateforme Streamlit, LMS…) :
+   - URL : ?matricule=2525383091&nom=AMAROUCHE%20Mohammed&tp=circuits_resistifs&cible=30&montage=parallele&lock=1
+   - window.DEVTECH_CONFIG = { matricule, nom, tp, targetMinutes, montage, lock, submitUrl, submitHeaders }
+   À la validation : postMessage au parent, fonction window.DEVTECH_ON_SUBMIT(payload) et, si submitUrl est défini,
+   envoi JSON (POST) vers cette adresse. */
+const CFG = Object.assign({}, window.DEVTECH_CONFIG || {});
+(function(){ try{ const q=new URLSearchParams(location.search);
+  ["matricule","nom","tp","montage"].forEach(k=>{ if(q.get(k)) CFG[k]=q.get(k); });
+  if(q.get("cible")) CFG.targetMinutes=+q.get("cible");
+  if(q.get("lock")) CFG.lock = q.get("lock")==="1";
+}catch(e){} })();
+
+/* ===================== Données du TP ===================== */
+const R_NOM = {R1:1000, R2:2000, R3:1000};          // valeurs théoriques
+const R_REEL = {R1:1008, R2:1985, R3:997};          // valeurs réelles (tolérance)
+const MESURES = [
+  {id:"I_tot", label:"Courant total",  kind:"I", unit:"mA"},
+  {id:"I_R1",  label:"Courant R1",     kind:"I", unit:"mA", r:"R1"},
+  {id:"I_R2",  label:"Courant R2",     kind:"I", unit:"mA", r:"R2"},
+  {id:"I_R3",  label:"Courant R3",     kind:"I", unit:"mA", r:"R3"},
+  {id:"V_R1",  label:"Tension R1",     kind:"V", unit:"V",  r:"R1"},
+  {id:"V_R2",  label:"Tension R2",     kind:"V", unit:"V",  r:"R2"},
+  {id:"V_R3",  label:"Tension R3",     kind:"V", unit:"V",  r:"R3"},
+];
+const TOL = 0.04;               // tolérance relative sur une mesure
+const I_LIMIT_PSU = 0.5;        // A : protection de l'alimentation
+const I_FUSE_MA = 0.2;          // A : fusible de l'entrée mA
+const RANGES = {
+  V:[{k:"2",max:2,dec:3,unit:"V",label:"2 V"},{k:"20",max:20,dec:2,unit:"V",label:"20 V"},{k:"200",max:200,dec:1,unit:"V",label:"200 V"}],
+  A:[{k:"20m",max:20,dec:2,unit:"mA",jack:"DMM_mA",label:"20 mA"},{k:"200m",max:200,dec:1,unit:"mA",jack:"DMM_mA",label:"200 mA"},
+     {k:"10A",max:10,dec:2,unit:"A",jack:"DMM_10A",label:"10 A"}]
+};
+
+/* ===================== État ===================== */
+function freshState(){ return {
+  montage: CFG.montage||"parallele", cible:"I_tot", mesures:{}, cords:[], extras:[], nextX:1,
+  psuOn:false, vset:0, fonction:"V", calibre:"20", fuseBlown:false, tripped:false,
+  t0:null, powerAttempts:0, dangerous:0, log:[], validated:false, sel:null, refHidden:false, result:null
+}; }
+let S = freshState();
+
+/* ===================== Utilitaires ===================== */
+const $ = id => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs, parent, text){ const e=document.createElementNS(NS,tag); for(const k in (attrs||{})){ const v=attrs[k]; if(typeof v==="string" && v.startsWith("var(")) e.style.setProperty(k,v); else e.setAttribute(k,v); } if(text!=null) e.textContent=text; if(parent) parent.appendChild(e); return e; }
+function pad(n){ return String(n).padStart(2,"0"); }
+function hms(d){ return pad(d.getHours())+":"+pad(d.getMinutes())+":"+pad(d.getSeconds()); }
+function elapsed(){ return S.t0 ? Math.floor((Date.now()-S.t0)/1000) : 0; }
+function fmtDur(s){ return pad(Math.floor(s/60))+":"+pad(s%60); }
+function round(x,d){ const p=Math.pow(10,d); return Math.round(x*p)/p; }
+function logAct(type, text, important){
+  if(!S.t0) S.t0=Date.now();
+  S.log.push({t:new Date().toISOString(), s:elapsed(), type, text, important:!!important});
+  renderTrack();
+}
+function setStatus(msg, err){ const s=$("status"); s.textContent=msg||""; s.className = err?"err":""; }
+
+/* ===================== Bornes du banc ===================== */
+const BASE_TERMS = {
+  "PSU+":{x:238,y:138,label:"+",col:"#dc2626",txt:"+"},
+  "PSU-":{x:288,y:138,label:"−",col:"#111827",txt:"−"},
+  "DMM_10A":{x:388,y:196,label:"10A",col:"#94a3b8"},
+  "DMM_mA":{x:456,y:196,label:"mA",col:"#94a3b8"},
+  "DMM_COM":{x:524,y:196,label:"COM",col:"#111827"},
+  "DMM_V":{x:592,y:196,label:"VΩ",col:"#dc2626"},
+  "R1a":{x:120,y:300}, "R1b":{x:120,y:462},
+  "R2a":{x:360,y:300}, "R2b":{x:360,y:462},
+  "R3a":{x:600,y:300}, "R3b":{x:600,y:462},
+};
+function allTerms(){
+  const t = JSON.parse(JSON.stringify(BASE_TERMS));
+  S.extras.forEach((n,i)=>{ t[n]={x:60+i*80,y:538,label:n.replace("X","B"),col:"#64748b",extra:true}; });
+  return t;
+}
+
+/* ===================== Simulation (analyse nodale) ===================== */
+function solve(){
+  const T = allTerms();
+  // union-find : un cordon = fil idéal
+  const par = {}; Object.keys(T).forEach(k=>par[k]=k);
+  const find = a => par[a]===a ? a : (par[a]=find(par[a]));
+  S.cords.forEach(c=>{ par[find(c.a)] = find(c.b); });
+  const roots = [...new Set(Object.keys(T).map(find))];
+  const gnd = find("PSU-");
+  const idx = {}; let n=0; roots.forEach(r=>{ if(r!==gnd) idx[r]=n++; });
+  const elems = [];       // {a,b,g}
+  [["R1",R_REEL.R1],["R2",R_REEL.R2],["R3",R_REEL.R3]].forEach(([r,v])=>elems.push({a:find(r+"a"),b:find(r+"b"),g:1/v,name:r}));
+  // multimètre
+  let meter=null;
+  const rg = rangeCur();
+  if(S.fonction==="V"){ elems.push({a:find("DMM_V"),b:find("DMM_COM"),g:1/10e6,name:"DMMV"}); meter={type:"V"}; }
+  else {
+    const jack = rg.jack;
+    if(!(jack==="DMM_mA" && S.fuseBlown)){
+      const rs = jack==="DMM_10A" ? 0.01 : 0.5;
+      elems.push({a:find(jack),b:find("DMM_COM"),g:1/rs,name:"DMMA"}); meter={type:"A",jack,rs};
+    }
+  }
+  // source : tension idéale avec petite résistance interne (0,05 Ω) -> équivalent Norton
+  const on = S.psuOn && !S.tripped;
+  const Vs = on ? S.vset : 0, Rint = 0.05;
+  const pa = find("PSU+"), pb = find("PSU-");
+  const N = n+0; // inconnues : tensions des noeuds (hors masse)
+  const G = Array.from({length:N},()=>new Array(N).fill(0)), B = new Array(N).fill(0);
+  const stamp = (a,b,g)=>{ const ia=idx[a], ib=idx[b];
+    if(ia!==undefined) G[ia][ia]+=g; if(ib!==undefined) G[ib][ib]+=g;
+    if(ia!==undefined && ib!==undefined){ G[ia][ib]-=g; G[ib][ia]-=g; } };
+  elems.forEach(e=>stamp(e.a,e.b,e.g));
+  stamp(pa,pb,1/Rint);
+  if(idx[pa]!==undefined) B[idx[pa]] += Vs/Rint;
+  Object.keys(idx).forEach(r=>{ G[idx[r]][idx[r]] += 1e-12; });   // noeuds flottants
+  // pivot de Gauss
+  const X = new Array(N).fill(0);
+  if(N>0){
+    const A = G.map((row,i)=>row.concat([B[i]]));
+    for(let i=0;i<N;i++){
+      let p=i; for(let k=i+1;k<N;k++) if(Math.abs(A[k][i])>Math.abs(A[p][i])) p=k;
+      [A[i],A[p]]=[A[p],A[i]];
+      const d=A[i][i]||1e-30;
+      for(let k=i+1;k<N;k++){ const f=A[k][i]/d; if(f) for(let j=i;j<=N;j++) A[k][j]-=f*A[i][j]; }
+    }
+    for(let i=N-1;i>=0;i--){ let s=A[i][N]; for(let j=i+1;j<N;j++) s-=A[i][j]*X[j]; X[i]=s/(A[i][i]||1e-30); }
+  }
+  const V = r => r===gnd ? 0 : X[idx[r]];
+  const out = {vTerm:{}, iSrc:0, iMA:0, iMeter:0};
+  Object.keys(T).forEach(k=>out.vTerm[k]=V(find(k)));
+  out.iSrc = (Vs - (V(pa)-V(pb)))/Rint;                 // courant fourni (A)
+  out.vOut = V(pa)-V(pb);
+  out.iR = {}; ["R1","R2","R3"].forEach(r=>out.iR[r]=(V(find(r+"a"))-V(find(r+"b")))/R_REEL[r]);
+  out.vR = {}; ["R1","R2","R3"].forEach(r=>out.vR[r]=(V(find(r+"a"))-V(find(r+"b"))));
+  if(meter){
+    if(meter.type==="V") out.reading = V(find("DMM_V"))-V(find("DMM_COM"));
+    else { out.reading = (V(find(meter.jack))-V(find("DMM_COM")))/meter.rs; out.meterJack=meter.jack; }
+  } else out.reading = 0;
+  out.meter = meter;
+  return out;
+}
+
+/* ===================== Mise à jour globale ===================== */
+function rangeCur(){ return RANGES[S.fonction].find(r=>r.k===S.calibre) || RANGES[S.fonction][0]; }
+let lastSim=null;
+function update(fromAction){
+  let sim = solve();
+  // protections
+  if(S.psuOn && !S.tripped && Math.abs(sim.iSrc) > I_LIMIT_PSU){
+    S.tripped=true; S.psuOn=false; S.dangerous++;
+    logAct("securite","Court-circuit détecté : l’alimentation a déclenché sa protection (I > "+I_LIMIT_PSU+" A).",true);
+    showAlert("⚠️ Court-circuit : l’alimentation s’est coupée. Vérifiez le câblage (ampèremètre en dérivation ?) puis rallumez.");
+    sim = solve();
+  }
+  if(S.fonction==="A" && S.psuOn && !S.fuseBlown && sim.meter && sim.meter.jack==="DMM_mA" && Math.abs(sim.reading)/1000 > I_FUSE_MA){
+    S.fuseBlown=true; S.dangerous++;
+    logAct("securite","Fusible de l’entrée mA grillé (I > "+(I_FUSE_MA*1000)+" mA).",true);
+    showAlert("⚠️ Fusible mA grillé : surintensité sur l’entrée mA. Utilisez le calibre 10 A ou corrigez le montage, puis remplacez le fusible.");
+    sim = solve();
+  }
+  lastSim = sim;
+  renderBench(); renderRel(); renderTrack(); renderControls();
+  if(fromAction) saveLocal();
+}
+function showAlert(msg){ const a=$("alerts"); const d=document.createElement("div"); d.className="alert"; d.style.display="block"; d.textContent=msg; a.appendChild(d); setTimeout(()=>d.remove(),9000); }
+
+/* ===================== Affichage multimètre ===================== */
+function dmmText(){
+  const rg=rangeCur(); let v = lastSim ? lastSim.reading : 0;
+  if(S.fonction==="A" && rg.unit==="mA") v = v*1000;
+  if(S.fuseBlown && S.fonction==="A" && rg.jack==="DMM_mA") return {txt:"0."+"0".repeat(rg.dec), unit:rg.unit, ol:false};
+  if(Math.abs(v) > rg.max*1.0) return {txt:"OL", unit:rg.unit, ol:true};
+  let t = v.toFixed(rg.dec); if(/^-0\.?0*$/.test(t)) t=t.replace("-","");
+  return {txt:t, unit:rg.unit, ol:false, val:v};
+}
+
+/* ===================== Dessin du banc ===================== */
+function renderBench(){
+  const svg=$("bench"); svg.innerHTML="";
+  const T=allTerms(), sim=lastSim||solve();
+  // fond / rail
+  el("rect",{x:6,y:6,width:708,height:558,rx:14,fill:"none"},svg);
+  // ----- Alimentation -----
+  const gP=el("g",{},svg);
+  el("rect",{x:20,y:16,width:320,height:150,rx:10,fill:"#1f2937",stroke:"#0b1220","stroke-width":2},gP);
+  el("text",{x:34,y:34,fill:"#e5e7eb","font-size":13,"font-weight":700},gP,"DEVTECH — ALIMENTATION DC");
+  const dispV = S.psuOn&&!S.tripped ? Math.max(0,sim.vOut).toFixed(2) : "0.00";
+  const dispI = S.psuOn&&!S.tripped ? Math.abs(sim.iSrc).toFixed(3) : "0.000";
+  [[34,"V",dispV],[150,"A",dispI]].forEach(([x,u,t])=>{
+    el("rect",{x:x,y:58,width:104,height:38,rx:4,fill:"#06220f",stroke:"#000"},gP);
+    el("text",{x:x+98,y:87,"text-anchor":"end",fill:"#22ff66","font-size":24,"font-family":"monospace","font-weight":700},gP,t);
+    el("text",{x:x+98,y:53,"text-anchor":"end",fill:"#9ca3af","font-size":10},gP,u==="V"?"VOLT":"AMPÈRE");
+  });
+  const pw=el("g",{style:"cursor:pointer"},gP); pw.addEventListener("click",()=>togglePower());
+  el("rect",{x:34,y:112,width:78,height:30,rx:5,fill:S.psuOn&&!S.tripped?"#16a34a":"#4b5563",stroke:"#000"},pw);
+  el("text",{x:73,y:132,"text-anchor":"middle",fill:"#fff","font-size":12,"font-weight":700},pw,"POWER");
+  el("circle",{cx:130,cy:127,r:5,fill:S.psuOn&&!S.tripped?"#22ff66":"#7f1d1d"},gP);
+  if(S.tripped) el("text",{x:150,y:131,fill:"#fca5a5","font-size":11,"font-weight":700},gP,"PROTECTION");
+  // ----- Multimètre -----
+  const gM=el("g",{},svg);
+  el("rect",{x:356,y:10,width:344,height:214,rx:12,fill:"#111827",stroke:"#f59e0b","stroke-width":3},gM);
+  el("text",{x:372,y:32,fill:"#fbbf24","font-size":12,"font-weight":700},gM,"MULTIMÈTRE NUMÉRIQUE");
+  el("rect",{x:372,y:42,width:200,height:60,rx:6,fill:"#d6e0cf",stroke:"#000","stroke-width":2},gM);
+  const d=dmmText();
+  el("text",{x:556,y:88,"text-anchor":"end","font-size":38,"font-family":"monospace","font-weight":700,fill:d.ol?"#7f1d1d":"#1f2a1c"},gM,d.txt);
+  el("text",{x:384,y:94,"font-size":13,"font-weight":700,fill:"#1f2a1c"},gM,S.fonction==="V"?"V DC":(rangeCur().unit+" DC"));
+  el("text",{x:556,y:56,"text-anchor":"end","font-size":10,fill:"#1f2a1c"},gM,"calibre "+rangeCur().label);
+  // cadran
+  el("circle",{cx:640,cy:96,r:44,fill:"#1f2937",stroke:"#6b7280","stroke-width":3},gM);
+  const ang = (S.fonction==="V" ? -60 : 60) + (RANGES[S.fonction].findIndex(r=>r.k===S.calibre))*22;
+  const rad = ang*Math.PI/180;
+  el("line",{x1:640,y1:96,x2:640+36*Math.sin(rad),y2:96-36*Math.cos(rad),stroke:"#f59e0b","stroke-width":5,"stroke-linecap":"round"},gM);
+  el("text",{x:610,y:60,"font-size":10,fill:"#9ca3af"},gM,"V");
+  el("text",{x:660,y:60,"font-size":10,fill:"#9ca3af"},gM,"A");
+  el("text",{x:372,y:150,"font-size":10,fill:"#9ca3af"},gM,"10A max");
+  el("text",{x:440,y:150,"font-size":10,fill:"#9ca3af"},gM,"mA (fusible 200 mA)");
+  // ----- Résistances -----
+  [["R1","1 kΩ",20,[ "#8b5a2b","#000","#dc2626","#d4af37"]],
+   ["R2","2 kΩ",260,[ "#dc2626","#000","#dc2626","#d4af37"]],
+   ["R3","1 kΩ",500,[ "#8b5a2b","#000","#dc2626","#d4af37"]]].forEach(([n,lab,x,cols])=>{
+    const g=el("g",{},svg);
+    el("rect",{x:x,y:252,width:200,height:250,rx:10,fill:"#e5e7eb",stroke:"#94a3b8","stroke-width":2},g);
+    el("text",{x:x+14,y:276,"font-size":14,"font-weight":700,fill:"#111827"},g,n);
+    const cx=x+100;
+    el("line",{x1:cx,y1:300,x2:cx,y2:346,stroke:"#6b7280","stroke-width":4},g);
+    el("line",{x1:cx,y1:420,x2:cx,y2:462,stroke:"#6b7280","stroke-width":4},g);
+    el("rect",{x:cx-17,y:346,width:34,height:74,rx:16,fill:"#e8c78f",stroke:"#7c5a2a","stroke-width":2},g);
+    cols.forEach((c,i)=>el("rect",{x:cx-17,y:356+i*13,width:34,height:7,fill:c},g));
+    el("text",{x:cx+30,y:392,"font-size":14,"font-weight":700,fill:"#111827"},g,lab);
+  });
+  // ----- Cordons -----
+  const gC=el("g",{},svg);
+  S.cords.forEach((c,i)=>{
+    const a=T[c.a], b=T[c.b]; if(!a||!b) return;
+    const dist=Math.hypot(a.x-b.x,a.y-b.y), sag=40+dist*0.22+ (i%3)*10;
+    const p=el("path",{class:"cord",d:`M${a.x},${a.y} C${a.x},${a.y+sag} ${b.x},${b.y+sag} ${b.x},${b.y}`,stroke:c.color,"stroke-width":7},gC);
+    el("title",{},p,"Cordon "+c.a+" → "+c.b+" (cliquer pour retirer)");
+    p.addEventListener("click",ev=>{ ev.stopPropagation(); removeCord(i); });
+  });
+  // ----- Bornes -----
+  Object.keys(T).forEach(k=>{
+    const t=T[k], g=el("g",{class:"term"+(S.sel===k?" sel":""),"data-id":k},svg);
+    el("circle",{class:"sock",cx:t.x,cy:t.y,r:11,fill:"#0b1220",stroke:t.col||"#334155","stroke-width":3},g);
+    el("circle",{cx:t.x,cy:t.y,r:4,fill:"#475569"},g);
+    el("circle",{class:"hit",cx:t.x,cy:t.y,r:19},g);
+    if(t.label) el("text",{x:t.x,y:t.y+(t.y>500?-18:(k.startsWith("DMM")||k.startsWith("PSU")?-16:-16)),"text-anchor":"middle","font-size":11,"font-weight":700,fill:(k.startsWith("DMM")||k.startsWith("PSU"))?"#e5e7eb":"#334155"},g,t.label);
+    g.addEventListener("click",()=>onTerminal(k));
+  });
+  el("text",{x:20,y:564,"font-size":11,fill:"#475569"},svg,"Bornes supplémentaires (nœuds de jonction) ci-dessus ↑");
+}
+
+/* ===================== Câblage ===================== */
+function onTerminal(k){
+  if(S.validated) return;
+  if(!S.sel){ S.sel=k; setStatus("Borne « "+k+" » sélectionnée — cliquez sur la seconde borne."); renderBench(); return; }
+  if(S.sel===k){ S.sel=null; setStatus("Sélection annulée."); renderBench(); return; }
+  const a=S.sel, b=k; S.sel=null;
+  if(S.cords.some(c=>(c.a===a&&c.b===b)||(c.a===b&&c.b===a))){ setStatus("Ces deux bornes sont déjà reliées.",true); renderBench(); return; }
+  const color=$("couleur").value;
+  S.cords.push({a,b,color});
+  logAct("cable","Cordon posé : "+a+" ↔ "+b+" ("+$("couleur").selectedOptions[0].text.toLowerCase()+").");
+  setStatus("Cordon posé : "+a+" ↔ "+b+".");
+  update(true);
+}
+function removeCord(i){
+  if(S.validated) return; const c=S.cords.splice(i,1)[0];
+  if(c){ logAct("cable","Cordon retiré : "+c.a+" ↔ "+c.b+"."); setStatus("Cordon retiré."); update(true); }
+}
+$("btnUndo").onclick=()=>{ if(S.validated) return; if(S.cords.length){ const c=S.cords.pop(); logAct("cable","Dernier cordon annulé : "+c.a+" ↔ "+c.b+"."); setStatus("Dernier cordon annulé."); update(true);} else setStatus("Aucun cordon à annuler.",true); };
+$("btnAddX").onclick=()=>{ if(S.validated) return; if(S.extras.length>=8){ setStatus("Maximum 8 bornes supplémentaires.",true); return; }
+  const n="X"+(S.nextX++); S.extras.push(n); logAct("cable","Borne supplémentaire ajoutée : "+n.replace("X","B")+"."); update(true); };
+$("btnDelX").onclick=()=>{ if(S.validated) return; const v=$("xSel").value; if(!v){ setStatus("Choisissez la borne supplémentaire à supprimer.",true); return; }
+  S.extras=S.extras.filter(x=>x!==v); S.cords=S.cords.filter(c=>c.a!==v&&c.b!==v); if(S.sel===v) S.sel=null;
+  logAct("cable","Borne supplémentaire supprimée : "+v.replace("X","B")+"."); update(true); };
+
+/* ===================== Alimentation / multimètre ===================== */
+function togglePower(){
+  if(S.validated) return;
+  if(S.psuOn){ S.psuOn=false; logAct("power","POWER OFF."); }
+  else { S.psuOn=true; S.tripped=false; S.powerAttempts++; logAct("power","POWER ON (tentative n° "+S.powerAttempts+") à "+S.vset.toFixed(1)+" V.",true); }
+  update(true);
+}
+$("btnPower").onclick=togglePower;
+$("volt").oninput=e=>{ S.vset=+e.target.value; $("voltTxt").textContent=S.vset.toFixed(1).replace(/\.0$/,"")+" V"; update(false); };
+$("volt").onchange=e=>{ logAct("reglage","Tension réglée sur "+(+e.target.value).toFixed(1)+" V."); saveLocal(); };
+$("fonction").onchange=e=>{ S.fonction=e.target.value; S.calibre=RANGES[S.fonction][RANGES[S.fonction].length>2&&S.fonction==="V"?1:0].k;
+  logAct("reglage","Fonction du multimètre : "+(S.fonction==="V"?"V DC":"A DC")+"."); update(true); };
+$("calibre").onchange=e=>{ S.calibre=e.target.value; logAct("reglage","Calibre : "+rangeCur().label+"."); update(true); };
+$("btnFuse").onclick=()=>{ S.fuseBlown=false; logAct("reglage","Fusible mA remplacé."); update(true); };
+
+/* ===================== Mesures & circuit de référence ===================== */
+function theory(id){
+  const V=S.vset; const m=S.montage;
+  const rp = 1/(1/R_NOM.R1+1/R_NOM.R2+1/R_NOM.R3), rs=R_NOM.R1+R_NOM.R2+R_NOM.R3;
+  if(m==="parallele"){
+    const ik={R1:V/R_NOM.R1,R2:V/R_NOM.R2,R3:V/R_NOM.R3};
+    if(id==="I_tot") return V/rp*1000;
+    if(id.startsWith("I_")) return ik[id.slice(2)]*1000;
+    return V;
+  } else {
+    const i=V/rs;
+    if(id==="I_tot"||id.startsWith("I_")) return i*1000;
+    return i*R_NOM[id.slice(2)];
+  }
+}
+function fillCible(){
+  const s=$("cible"); s.innerHTML="";
+  MESURES.forEach((m,i)=>{ const o=document.createElement("option"); o.value=m.id; o.textContent=m.label.replace(/^(Courant|Tension)/,(x)=>x==="Courant"?"Courant":"Tension")+(S.mesures[m.id]?" ✓":""); s.appendChild(o); });
+  s.value=S.cible;
+}
+function renderRel(){
+  fillCible();
+  const tb=$("relTable"); tb.innerHTML="";
+  const rows=[[0,1,2,3],[4,5,6,null]];
+  rows.forEach(r=>{ const tr=document.createElement("tr");
+    r.forEach(i=>{ const td=document.createElement("td");
+      if(i!==null){ const m=MESURES[i], v=S.mesures[m.id];
+        td.innerHTML="<b>"+m.label+"</b>"+(v?(v.value+" "+m.unit+" "+(v.ok?"✓":"✗")):"—");
+        if(v) td.className=v.ok?"ok":"ko"; if(m.id===S.cible) td.classList.add("cur");
+        td.style.cursor="pointer"; td.onclick=()=>{ if(!S.validated){ S.cible=m.id; renderRel(); drawRef(); } };
+      } tr.appendChild(td); });
+    tb.appendChild(tr); });
+  const n=Object.keys(S.mesures).length, cm=MESURES.find(m=>m.id===S.cible);
+  $("progress").textContent=n+"/"+MESURES.length+" mesures enregistrées — À mesurer : "+cm.label;
+  $("btnSave").disabled=S.validated; $("btnValidate").disabled=S.validated;
+}
+$("cible").onchange=e=>{ S.cible=e.target.value; drawRef(); renderRel(); logAct("mesure","Grandeur à mesurer : "+MESURES.find(m=>m.id===S.cible).label+"."); };
+$("montage").onchange=e=>{ S.montage=e.target.value; logAct("mesure","Montage choisi : "+e.target.selectedOptions[0].text+"."); drawRef(); update(true); };
+$("btnToggleRef").onclick=()=>{ S.refHidden=!S.refHidden; $("refBox").style.display=S.refHidden?"none":"block";
+  $("btnToggleRef").textContent=S.refHidden?"Afficher le circuit électrique":"Masquer le circuit électrique"; logAct("reglage",S.refHidden?"Circuit de référence masqué.":"Circuit de référence affiché."); };
+
+function drawRef(){
+  const svg=$("refSvg"); svg.innerHTML=""; const ink="#334155";
+  const m=S.cible, par=S.montage==="parallele", rk=m.slice(2), isI=m.startsWith("I");
+  const W=(x1,y1,x2,y2)=>el("line",{x1,y1,x2,y2,stroke:ink,"stroke-width":2.5},svg);
+  const resV=(x,y,name,lab)=>{ el("rect",{x:x-14,y:y,width:28,height:56,fill:"var(--card)",stroke:ink,"stroke-width":2.5},svg);
+    el("text",{x:x+22,y:y+33,"font-size":13,fill:"currentColor"},svg,name+" · "+lab); };
+  const resH=(x,y,name,lab)=>{ el("rect",{x:x,y:y-14,width:70,height:28,fill:"var(--card)",stroke:ink,"stroke-width":2.5},svg);
+    el("text",{x:x+35,y:y-22,"text-anchor":"middle","font-size":13,fill:"currentColor"},svg,name+" · "+lab); };
+  const meter=(x,y,l)=>{ el("circle",{cx:x,cy:y,r:15,fill:"var(--card)",stroke:"#2563eb","stroke-width":2.5},svg);
+    el("text",{x:x,y:y+5,"text-anchor":"middle","font-size":14,"font-weight":700,fill:"#2563eb"},svg,l); };
+  const lab={R1:"1 kΩ",R2:"2 kΩ",R3:"1 kΩ"};
+  // source
+  el("text",{x:8,y:118,"font-size":13,fill:"currentColor"},svg,(S.vset||0).toFixed(S.vset%1?1:0)+" V");
+  W(46,98,46,112); W(26,112,66,112); W(36,122,56,122); W(46,122,46,142);
+  el("text",{x:70,y:112,"font-size":12,fill:"currentColor"},svg,"+"); el("text",{x:70,y:128,"font-size":12,fill:"currentColor"},svg,"−");
+  if(par){
+    W(46,40,46,98); W(46,142,46,190); W(46,40,490,40); W(46,190,490,190);
+    [["R1",150],["R2",290],["R3",430]].forEach(([n,x])=>{
+      W(x,40,x,75); resV(x,75,n,lab[n]); W(x,131,x,190);
+      el("circle",{cx:x,cy:40,r:3.5,fill:ink},svg); el("circle",{cx:x,cy:190,r:3.5,fill:ink},svg); });
+    if(m==="I_tot"){ W(46,40,46,40); el("rect",{x:92,y:25,width:30,height:30,fill:"var(--bg)",stroke:"none"},svg); meter(107,40,"A"); }
+    else if(isI){ const x={R1:150,R2:290,R3:430}[rk]; el("rect",{x:x-18,y:50,width:36,height:26,fill:"var(--card)",stroke:"none"},svg); meter(x,60,"A"); }
+    else { const x={R1:150,R2:290,R3:430}[rk]; W(x+22,40,x+22,60); meter(x+44,110,"V"); W(x+44,40,x+44,95); W(x+44,125,x+44,190); }
+  } else {
+    W(46,60,46,98); W(46,142,46,190); W(46,190,490,190); W(46,60,110,60); W(180,60,215,60); W(285,60,320,60); W(390,60,490,60); W(490,60,490,190);
+    [["R1",110],["R2",215],["R3",320]].forEach(([n,x])=>resH(x,60,n,lab[n]));
+    if(isI){ el("rect",{x:250,y:175,width:36,height:30,fill:"var(--card)",stroke:"none"},svg); meter(268,190,"A"); }
+    else { const x0={R1:110,R2:215,R3:320}[rk]; W(x0,60,x0,115); W(x0+70,60,x0+70,115); W(x0,115,x0+20,115); W(x0+50,115,x0+70,115); meter(x0+35,115,"V"); }
+  }
+  $("refNote").textContent = (isI? "Ampèremètre en série dans la branche concernée (entrée mA ou 10 A, COM)." : "Voltmètre en parallèle aux bornes de l’élément sélectionné (entrée VΩ et COM).")
+    + (par? " Montage : résistances en parallèle.":" Montage : résistances en série.");
+}
+
+$("btnSave").onclick=()=>{
+  if(S.validated) return;
+  const m=MESURES.find(x=>x.id===S.cible);
+  if(!S.psuOn||S.vset<=0){ setStatus("Alimentez le montage (POWER ON avec une tension > 0 V) avant d’enregistrer une mesure.",true); return; }
+  const d=dmmText(); if(d.ol||d.val===undefined){ setStatus("Lecture impossible (« OL » ou affichage nul) : vérifiez calibre, fonction et branchement.",true); return; }
+  const wantUnit=m.unit; if(d.unit!==wantUnit && !(m.unit==="mA"&&d.unit==="A")){
+    // l'unité affichée ne correspond pas à la grandeur (ex. V au lieu de mA)
+  }
+  let val=d.val, unit=d.unit;
+  if(unit==="A") { val=val*1000; unit="mA"; }
+  const kindOk = (m.kind==="V" && S.fonction==="V") || (m.kind==="I" && S.fonction==="A");
+  const th=theory(m.id), dec=rangeCur().dec, lsb=Math.pow(10,-dec)*(unit==="mA"&&d.unit==="A"?1000:1);
+  const ok = kindOk && Math.abs(val-th) <= Math.max(Math.abs(th)*TOL, 2*lsb);
+  S.mesures[m.id]={value:round(val,m.kind==="V"?3:2), unit:m.unit, theo:round(th,m.kind==="V"?3:2), ok:ok, vset:S.vset, calibre:rangeCur().label, t:elapsed()};
+  logAct("mesure","Mesure enregistrée — "+m.label+" = "+S.mesures[m.id].value+" "+m.unit+(ok?" (cohérente avec la théorie).":" (écart avec la théorie : "+S.mesures[m.id].theo+" "+m.unit+")."),true);
+  // mesure suivante non réalisée
+  const next=MESURES.find(x=>!S.mesures[x.id]); if(next) S.cible=next.id;
+  setStatus(ok?"Mesure enregistrée ✓":"Mesure enregistrée, mais elle s’écarte de la valeur attendue ✗ — vérifiez branchement, fonction et calibre.", !ok);
+  drawRef(); update(true);
+};
+
+/* ===================== Note ===================== */
+function computeGrade(){
+  const nOk=MESURES.filter(m=>S.mesures[m.id]&&S.mesures[m.id].ok).length;
+  const mesures = 12*nOk/MESURES.length;
+  const secu = Math.max(0, 4 - 2*S.dangerous - 0.5*Math.max(0,S.powerAttempts-2));
+  const cible=Math.max(1,+$("tCible").value||30)*60, t=elapsed();
+  let temps = t<=cible ? 4 : Math.max(0, 4*(1-(t-cible)/cible));
+  let secuF = secu;
+  // aucune mesure enregistrée : les points de sécurité et de temps ne sont pas accordés
+  if(Object.keys(S.mesures).length===0){ temps=0; secuF=0; }
+  const total = Math.round((mesures+secuF+temps)*100)/100;
+  return {mesures:round(mesures,2), secu:round(secuF,2), temps:round(temps,2), total, nOk, duree:t, cible:cible/60};
+}
+$("btnValidate").onclick=()=>{
+  if(S.validated) return;
+  const who=$("who").value.trim();
+  if(!who){ setStatus("Renseignez votre nom ou identifiant avant de valider le TP.",true); $("who").focus(); return; }
+  const n=Object.keys(S.mesures).length;
+  if(n<MESURES.length && !confirm("Seulement "+n+"/"+MESURES.length+" mesures enregistrées. Valider quand même le TP ?")) return;
+  const g=computeGrade(); S.validated=true; S.psuOn=false;
+  logAct("validation","TP validé — note "+g.total+"/20.",true);
+  const payload=buildPayload(g); S.result=payload;
+  showResult(g); update(true); saveLocal(); submit(payload);
+};
+function buildPayload(g){
+  const mes={}; MESURES.forEach(m=>{ if(S.mesures[m.id]) mes[m.id]=S.mesures[m.id]; });
+  return { app:"DEVTECH_Virtual_Lab_V27", tp:$("tpSel").value, tp_titre:$("tpSel").selectedOptions[0].text,
+    etudiant:$("who").value.trim(), matricule:CFG.matricule||"", montage:S.montage,
+    date:new Date().toISOString(), duree_s:elapsed(), temps_cible_min:g.cible, tentatives_power_on:S.powerAttempts,
+    evenements_dangereux:S.dangerous, actions:S.log.length, mesures:mes,
+    note:{total:g.total,sur:20,mesures:g.mesures,securite:g.secu,temps:g.temps,mesures_correctes:g.nOk,mesures_total:MESURES.length},
+    journal:S.log };
+}
+function showResult(g){
+  const r=$("res"); r.className="card show";
+  r.innerHTML="<h2>Résultat du TP</h2><div class='note'>"+g.total+" / 20</div>"+
+   "<div class='hint'>Mesures correctes : "+g.nOk+"/"+MESURES.length+" ("+g.mesures+"/12) · Sécurité et méthode : "+g.secu+"/4 · Temps : "+g.temps+"/4 (durée "+fmtDur(g.duree)+", cible "+g.cible+" min)</div>";
+  r.scrollIntoView({behavior:"smooth",block:"center"});
+  $("sessState").textContent="TP validé — séance terminée. Vous pouvez télécharger le rapport PDF et le journal JSON.";
+}
+function submit(p){
+  try{ if(window.parent && window.parent!==window){
+    window.parent.postMessage({type:"devtech-tp-result",payload:p},"*");
+    // Protocole des composants Streamlit : la valeur revient côté Python (st.components.v1.declare_component).
+    window.parent.postMessage({isStreamlitMessage:true,type:"streamlit:setComponentValue",value:p,dataType:"json"},"*");
+  } }catch(e){}
+  try{ if(typeof window.DEVTECH_ON_SUBMIT==="function") window.DEVTECH_ON_SUBMIT(p); }catch(e){}
+  if(CFG.submitUrl){
+    fetch(CFG.submitUrl,{method:"POST",headers:Object.assign({"Content-Type":"application/json"},CFG.submitHeaders||{}),body:JSON.stringify(p)})
+      .then(r=>{ setStatus(r.ok?"Résultat transmis à la plateforme ✓":"Envoi du résultat refusé (code "+r.status+"). Téléchargez le rapport et le JSON.",!r.ok); })
+      .catch(()=>setStatus("Envoi impossible (réseau). Téléchargez le rapport et le JSON.",true));
+  }
+}
+
+/* ===================== Suivi, rapport, export ===================== */
+function renderTrack(){
+  $("tTime").textContent=fmtDur(elapsed()); $("tPow").textContent=S.powerAttempts; $("tAct").textContent=S.log.length;
+  const h=$("hist"); h.innerHTML=""; S.log.forEach(e=>{ const li=document.createElement("li"); li.textContent=hms(new Date(e.t))+" — "+e.text; if(e.important) li.style.fontWeight="600"; h.appendChild(li); });
+}
+function renderControls(){
+  $("voltTxt").textContent=S.vset.toFixed(1).replace(/\.0$/,"")+" V"; $("volt").value=S.vset;
+  $("btnPower").textContent=S.psuOn?"POWER : ON":"POWER : OFF";
+  $("fonction").value=S.fonction;
+  const c=$("calibre"); c.innerHTML=""; RANGES[S.fonction].forEach(r=>{ const o=document.createElement("option"); o.value=r.k; o.textContent=r.label; c.appendChild(o); }); c.value=S.calibre;
+  const xs=$("xSel"); xs.innerHTML="<option value=''>Choisir une borne supplémentaire</option>"; S.extras.forEach(x=>{ const o=document.createElement("option"); o.value=x; o.textContent=x.replace("X","B"); xs.appendChild(o); });
+  $("btnFuse").style.display=S.fuseBlown?"inline-block":"none";
+  ["btnUndo","btnAddX","btnDelX","btnPower","volt","fonction","calibre"].forEach(i=>$(i).disabled=S.validated);
+  $("montage").disabled=S.validated||!!CFG.lockMontage; $("cible").disabled=S.validated;
+}
+function esc(t){ return String(t).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+$("btnPdf").onclick=()=>{
+  const g=computeGrade(), who=$("who").value.trim()||"—";
+  const rows=MESURES.map(m=>{ const v=S.mesures[m.id]; return "<tr><td>"+esc(m.label)+"</td><td>"+(v?v.value+" "+m.unit:"non mesuré")+"</td><td>"+(v?v.theo+" "+m.unit:"—")+"</td><td>"+(v?(v.ok?"conforme":"écart"):"—")+"</td></tr>"; }).join("");
+  const ev=S.log.filter(e=>e.important||e.type==="securite").map(e=>"<li>"+hms(new Date(e.t))+" — "+esc(e.text)+"</li>").join("")||"<li>Aucun événement important.</li>";
+  $("report").innerHTML="<h1>DEVTECH Virtual Lab V27 — Rapport de TP</h1>"+
+    "<p><b>Étudiant :</b> "+esc(who)+(CFG.matricule?" (matricule "+esc(CFG.matricule)+")":"")+"<br><b>TP :</b> "+esc($("tpSel").selectedOptions[0].text)+" — "+esc($("montage").selectedOptions[0].text)+
+    "<br><b>Date :</b> "+new Date().toLocaleString("fr-FR")+"<br><b>Durée :</b> "+fmtDur(elapsed())+" (cible "+g.cible+" min) · <b>Tentatives POWER ON :</b> "+S.powerAttempts+" · <b>Événements dangereux :</b> "+S.dangerous+" · <b>Actions :</b> "+S.log.length+"</p>"+
+    "<h2>Mesures (tension réglée : "+S.vset.toFixed(1)+" V)</h2><table><tr><th>Grandeur</th><th>Valeur mesurée</th><th>Valeur théorique</th><th>Verdict</th></tr>"+rows+"</table>"+
+    "<h2>Note : "+g.total+" / 20</h2><p>Mesures "+g.mesures+"/12 · Sécurité et méthode "+g.secu+"/4 · Temps "+g.temps+"/4"+(S.validated?"":" <i>(provisoire : TP non validé)</i>")+"</p>"+
+    "<h2>Événements importants</h2><ul>"+ev+"</ul>";
+  logAct("export","Rapport PDF généré."); window.print();
+};
+$("btnJson").onclick=()=>{
+  const p=S.result||buildPayload(computeGrade()); p.provisoire=!S.validated;
+  const blob=new Blob([JSON.stringify(p,null,2)],{type:"application/json"}); const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob); a.download="journal_TP_"+((CFG.matricule||$("who").value||"etudiant").replace(/[^\w.-]+/g,"_"))+".json"; document.body.appendChild(a); a.click(); a.remove();
+  logAct("export","Journal JSON exporté.");
+};
+$("btnResetAll").onclick=()=>{ if(!confirm("Réinitialiser tout (câblage, mesures, journal, chronomètre) ?")) return;
+  try{ localStorage.removeItem(lsKey()); }catch(e){}
+  const who=$("who").value; S=freshState(); $("who").value=who; $("res").className="card"; $("res").innerHTML=""; $("alerts").innerHTML="";
+  $("montage").value=S.montage; $("refBox").style.display="block"; $("btnToggleRef").textContent="Masquer le circuit électrique"; $("sessState").textContent="Séance en cours — actions enregistrées automatiquement.";
+  drawRef(); update(false); setStatus("Banc réinitialisé."); };
+
+/* ===================== Sauvegarde locale (reprise de séance) ===================== */
+function lsKey(){ return "devtech_lab_v27_"+(CFG.matricule||"anonyme")+"_"+($("tpSel")?$("tpSel").value:"tp"); }
+function saveLocal(){ try{ const c=Object.assign({},S); c.who=$("who").value; c.tCible=$("tCible").value; localStorage.setItem(lsKey(),JSON.stringify(c)); }catch(e){} }
+function loadLocal(){ try{ const raw=localStorage.getItem(lsKey()); if(!raw) return false; const c=JSON.parse(raw);
+  S=Object.assign(freshState(),c); S.sel=null; if(c.who) $("who").value=c.who; if(c.tCible) $("tCible").value=c.tCible; return true; }catch(e){ return false; } }
+
+/* ===================== Initialisation ===================== */
+let __started=false;
+function startLab(){
+  if(__started) return; __started=true;
+  if(CFG.targetMinutes) $("tCible").value=CFG.targetMinutes;
+  const restored=loadLocal();
+  if(CFG.montage && !restored) S.montage=CFG.montage;
+  if(CFG.nom) $("who").value=CFG.nom+(CFG.matricule?" — "+CFG.matricule:"");
+  else if(CFG.matricule && !$("who").value) $("who").value=CFG.matricule;
+  if(CFG.lock){ $("who").readOnly=true; $("whoInfo").textContent="Identité fournie par la plateforme."; }
+  if(CFG.lockMontage){ $("montage").disabled=true; }
+  $("who").addEventListener("change",()=>{ logAct("identite","Identité saisie : "+$("who").value.trim()); saveLocal(); });
+  $("tCible").addEventListener("change",saveLocal);
+  $("montage").value=S.montage; drawRef(); update(false);
+  if(S.validated){ const g=computeGrade(); if(S.result) showResult(S.result.note?{total:S.result.note.total,nOk:S.result.note.mesures_correctes,mesures:S.result.note.mesures,secu:S.result.note.securite,temps:S.result.note.temps,duree:S.result.duree_s,cible:S.result.temps_cible_min}:g); }
+  if(restored) setStatus("Séance précédente reprise.");
+  setInterval(()=>{ if(S.t0 && !S.validated) $("tTime").textContent=fmtDur(elapsed()); },1000);
+}
+/* Mode composant Streamlit : la plateforme envoie la configuration (matricule, nom, montage, temps cible…) */
+const IN_FRAME = (window.parent && window.parent!==window);
+function sendHeight(){ try{ window.parent.postMessage({isStreamlitMessage:true,type:"streamlit:setFrameHeight",height:Math.max(600,document.documentElement.scrollHeight+10)},"*"); }catch(e){} }
+if(IN_FRAME){
+  window.addEventListener("message",ev=>{
+    const d=ev.data||{}; if(d.type!=="streamlit:render") return;
+    const cfg=(d.args||{}).config; if(cfg && !__started){ Object.assign(CFG,cfg); }
+    startLab(); sendHeight();
+  });
+  try{ window.parent.postMessage({isStreamlitMessage:true,type:"streamlit:componentReady",apiVersion:1},"*"); }catch(e){}
+  setTimeout(startLab,1500);      // ouverture hors Streamlit (iframe quelconque)
+  if(window.ResizeObserver) new ResizeObserver(sendHeight).observe(document.body);
+  setInterval(sendHeight,1500);
+} else { startLab(); }
+</script>
+</body>
+</html>
