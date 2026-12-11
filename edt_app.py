@@ -25349,6 +25349,7 @@ def _lab_students():
     cpr = _lab_col(df0, ["Promotion","Promotions"])
     cc = _lab_col(df0, ["Congé académique","Conge academique"])
     cg = _lab_col(df0, ["Groupe", "Groupes", "Groupe TD", "Groupe_TD", "Sous-groupe", "SousGroupe", "SousGroupes_TP"])
+    csg = _lab_col(df0, ["Sous-groupe", "Sous groupe", "SousGroupe", "SousGroupes_TP", "Sous-groupes", "Groupe_TP", "Groupe TP"])
     if not all([cm,cn,cp,cpr]):
         raise ValueError("La liste officielle doit contenir Matricule, Nom, Prénom et Promotion.")
     result = []
@@ -25358,6 +25359,7 @@ def _lab_students():
         result.append({"matricule":mat,"nom":_lab_clean(row.get(cn)),
           "prenom":_lab_clean(row.get(cp)),"promotion":_lab_clean(row.get(cpr)).upper(),
           "groupe":_lab_clean(row.get(cg)) if cg else "",
+          "sous_groupe":_lab_clean(row.get(csg)) if csg else "",
           "conge":_lab_clean(row.get(cc)).upper() if cc else ""})
     return result
 
@@ -25477,24 +25479,25 @@ def _lab_student_route(token, tp_id):
             st.error("Accès refusé : congé académique."); st.stop()
         if etu["promotion"] != str(cfg.get("promotion", "")).upper():
             st.error("Accès refusé : ce TP est réservé à la promotion indiquée."); st.stop()
-        groupe_tp = _lab_clean(cfg.get("groupe"))
-        if groupe_tp:
-            # Le fichier officiel doit exposer un groupe correspondant si le TP est ciblé sur un groupe.
-            groupe_etu = _lab_clean(etu.get("groupe", ""))
-            if not groupe_etu:
-                st.error("Accès refusé : ce TP cible un groupe précis, mais la liste officielle des étudiants ne contient pas de colonne Groupe/Sous-groupe permettant de le vérifier. Faites compléter la liste officielle avant de publier ce TP ciblé."); st.stop()
-            if _lab_norm_name(groupe_etu) != _lab_norm_name(groupe_tp):
-                st.error("Accès refusé : ce TP est réservé à un autre groupe."); st.stop()
+        # Accès ouvert à tous les étudiants de la promotion (hors congé) : le groupe et le
+        # sous-groupe ne restreignent plus l'accès, ils sont seulement enregistrés avec le matricule.
+        groupe_etu = _lab_clean(etu.get("groupe", ""))
+        sg_etu = _lab_clean(etu.get("sous_groupe", ""))
         deja = db.table("lab_seances").select("id").eq("tp_id", str(tp_id)).eq("matricule", etu["matricule"]).execute().data or []
         if deja:
             st.error("Une tentative existe déjà. Demandez à l'enseignant de supprimer la séance pour autoriser une nouvelle tentative."); st.stop()
         nom = (etu["nom"] + " " + etu["prenom"]).strip()
-        ins = db.table("lab_seances").insert({
+        _seance_row = {
             "enseignant_id": teacher_id, "tp_id": str(tp_id), "matricule": etu["matricule"],
             "etudiant": nom, "promotion": etu["promotion"], "tp_code": cfg.get("edt_code", "TP"),
             "tp_titre": cfg.get("tp_titre", "TP"), "montage": cfg.get("montage", "parallele"),
             "statut": "EN_COURS"
-        }).execute().data
+        }
+        try:
+            ins = db.table("lab_seances").insert({**_seance_row, "groupe": groupe_etu, "sous_groupe": sg_etu}).execute().data
+        except Exception:
+            # Colonnes groupe/sous_groupe absentes : exécutez la migration SQL, sans bloquer l'étudiant.
+            ins = db.table("lab_seances").insert(_seance_row).execute().data
         if not ins:
             st.error("Création de séance impossible."); st.stop()
         st.session_state[active_key] = {"id": ins[0]["id"], "teacher": teacher_id, "mat": etu["matricule"], "nom": nom}
@@ -25576,7 +25579,7 @@ def _lab_teacher_ui(teacher_name, admin=False):
         df_admin_lab = pd.DataFrame(sessions)
         st.dataframe(df_admin_lab, use_container_width=True, hide_index=True)
         for se in sessions:
-            with st.expander(f"{se.get('enseignant_id')} · {se.get('etudiant')} · {se.get('promotion')} · {se.get('statut')}"):
+            with st.expander(f"{se.get('enseignant_id')} · {se.get('etudiant')} · {se.get('promotion')} · {se.get('groupe') or ''} {se.get('sous_groupe') or ''} · {se.get('statut')}"):
                 payload = se.get("payload") or {}
                 st.json({"mesures": payload.get("mesures", {}), "note": payload.get("note", {}), "journal": payload.get("journal", [])})
                 if payload:
@@ -25626,9 +25629,30 @@ def _lab_teacher_ui(teacher_name, admin=False):
             "DEVTECH_Virtual_Lab_modele.html", "text/html", key="lab_download_template_" + tid)
     existing = db.table("lab_tps").select("*").eq("enseignant_id", tid).execute().data or []
     by_key = {(str(x.get("edt_code")), str(x.get("promotion")).upper(), _lab_clean(x.get("groupe"))): x for x in existing}
+
+    def _titre_sans_sg(t):
+        z = re.sub(r"[-_\s]*SG\s*-?\s*\d+\s*$", "", str(t or "").strip(), flags=re.IGNORECASE)
+        return z.strip(" -_") or str(t or "").strip()
+
+    # Un seul TP (un seul lien) par code EDT + promotion + groupe : SG11, SG12... sont fusionnés.
+    _fusion = {}
+    for _it in edt_tps:
+        _k = (str(_it["edt_code"]), str(_it["promotion"]).upper(), _lab_clean(_it["groupe"]))
+        if _k not in _fusion:
+            _fusion[_k] = dict(_it, tp_titre=_titre_sans_sg(_it["tp_titre"]), _creneaux=[])
+        _c = f"{_it.get('jour','')} {_it.get('horaire','')}".strip()
+        if _c and _c not in _fusion[_k]["_creneaux"]:
+            _fusion[_k]["_creneaux"].append(_c)
+    edt_tps = []
+    for _it in _fusion.values():
+        _it["jour"] = " | ".join(_it["_creneaux"]) if _it["_creneaux"] else _it.get("jour", "")
+        _it["horaire"] = ""
+        edt_tps.append(_it)
+
     for i, edt_item in enumerate(edt_tps):
-        k = (str(edt_item["edt_code"]), edt_item["promotion"], _lab_clean(edt_item["groupe"]))
+        k = (str(edt_item["edt_code"]), str(edt_item["promotion"]).upper(), _lab_clean(edt_item["groupe"]))
         saved = by_key.get(k)
+        uid = f"{i}_{saved['id']}" if saved else f"new_{i}"
         label = f"{edt_item['tp_titre']} · {edt_item['promotion']} · {edt_item['groupe'] or 'Tous groupes'} · {edt_item['jour']} {edt_item['horaire']}"
         with st.expander(label, expanded=(saved is None)):
             if saved:
@@ -25637,7 +25661,7 @@ def _lab_teacher_ui(teacher_name, admin=False):
                 if token:
                     url = URL_PLATEFORME.rstrip("/") + "/?lab_token=" + urllib.parse.quote(token) + "&lab_tp=" + urllib.parse.quote(str(saved["id"]))
                     st.code(url)
-                with st.form("lab_tp_cfg_" + str(saved["id"])):
+                with st.form("lab_tp_cfg_" + uid):
                     ouvert = st.toggle("Ouvrir l'accès étudiant", bool(saved.get("acces_ouvert", True)))
                     montage = st.selectbox("Montage imposé", ["parallele", "serie"], index=0 if saved.get("montage") == "parallele" else 1)
                     verrou = st.checkbox("Verrouiller le montage", bool(saved.get("verrouiller_montage", True)))
@@ -25647,8 +25671,8 @@ def _lab_teacher_ui(teacher_name, admin=False):
                             "verrouiller_montage": verrou, "temps_cible_min": int(temps),
                             "updated_at": datetime.now(timezone.utc).isoformat()}).eq("id", saved["id"]).eq("enseignant_id", tid).execute()
                         st.success("Paramètres mis à jour."); st.rerun()
-                new_html = st.file_uploader("Remplacer le fichier HTML du TP", type=["html", "htm"], key="lab_html_replace_" + str(saved["id"]), help="Le fichier est enregistré dans Supabase, pas dans GitHub.")
-                if new_html and st.button("Enregistrer le nouveau HTML", key="lab_html_save_" + str(saved["id"])):
+                new_html = st.file_uploader("Remplacer le fichier HTML du TP", type=["html", "htm"], key="lab_html_replace_" + uid, help="Le fichier est enregistré dans Supabase, pas dans GitHub.")
+                if new_html and st.button("Enregistrer le nouveau HTML", key="lab_html_save_" + uid):
                     html_text = new_html.getvalue().decode("utf-8-sig", errors="replace")
                     if len(html_text.encode("utf-8")) > 2_000_000:
                         st.error("HTML refusé : taille maximale autorisée de 2 Mo.")
@@ -25685,11 +25709,26 @@ def _lab_teacher_ui(teacher_name, admin=False):
     if not sessions:
         st.info("Aucune séance reçue pour le moment.")
         return
+    if st.button("Compléter groupe/sous-groupe des anciennes séances", key="lab_backfill_" + tid):
+        try:
+            _stu = {str(x["matricule"]).casefold(): x for x in _lab_students()}
+            _n = 0
+            for _se in sessions:
+                if _se.get("groupe") or _se.get("sous_groupe"):
+                    continue
+                _e = _stu.get(str(_se.get("matricule", "")).casefold())
+                if _e:
+                    db.table("lab_seances").update({"groupe": _e.get("groupe", ""), "sous_groupe": _e.get("sous_groupe", "")}).eq("id", _se["id"]).eq("enseignant_id", tid).execute()
+                    _n += 1
+            st.success(f"{_n} séance(s) mise(s) à jour.")
+            st.rerun()
+        except Exception as _exc:
+            st.error(f"Mise à jour impossible (migration SQL exécutée ?) : {_exc}")
     df_lab = pd.DataFrame(sessions)
-    cols = [c for c in ["date_debut", "matricule", "etudiant", "promotion", "tp_titre", "montage", "statut", "note_auto", "note_enseignant", "observation"] if c in df_lab]
+    cols = [c for c in ["date_debut", "matricule", "etudiant", "promotion", "groupe", "sous_groupe", "tp_titre", "montage", "statut", "note_auto", "note_enseignant", "observation"] if c in df_lab]
     st.dataframe(df_lab[cols], use_container_width=True, hide_index=True)
     for se in sessions:
-        with st.expander(f"{se.get('etudiant')} · {se.get('promotion')} · {se.get('tp_titre')} · {se.get('statut')}"):
+        with st.expander(f"{se.get('etudiant')} · {se.get('promotion')} · {se.get('groupe') or ''} {se.get('sous_groupe') or ''} · {se.get('tp_titre')} · {se.get('statut')}"):
             payload = se.get("payload") or {}
             st.json({"mesures": payload.get("mesures", {}), "note": payload.get("note", {}), "journal": payload.get("journal", [])})
             if payload:
