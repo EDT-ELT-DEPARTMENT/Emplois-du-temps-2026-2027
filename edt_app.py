@@ -25496,7 +25496,6 @@ def _lab_student_route(token, tp_id):
         try:
             ins = db.table("lab_seances").insert({**_seance_row, "groupe": groupe_etu, "sous_groupe": sg_etu}).execute().data
         except Exception:
-            # Colonnes groupe/sous_groupe absentes : exécutez la migration SQL, sans bloquer l'étudiant.
             ins = db.table("lab_seances").insert(_seance_row).execute().data
         if not ins:
             st.error("Création de séance impossible."); st.stop()
@@ -25564,6 +25563,29 @@ def _lab_pdf_bytes(payload):
     except Exception:
         return None
 
+_LAB_COLONNES_EXPORT = ["id", "enseignant_id", "matricule", "etudiant", "promotion", "tp_code", "tp_titre",
+    "montage", "statut", "payload", "rapport_json", "note_auto", "note_enseignant", "observation",
+    "date_debut", "date_validation", "date_notation", "tp_id", "groupe", "sous_groupe"]
+
+def _lab_enrichir_groupes(df0):
+    """Remplit groupe et sous_groupe depuis le fichier source des étudiants (par matricule)."""
+    df1 = df0.copy()
+    for c in _LAB_COLONNES_EXPORT:
+        if c not in df1.columns:
+            df1[c] = ""
+    try:
+        stu = {str(x["matricule"]).strip().casefold(): x for x in _lab_students()}
+    except Exception:
+        stu = {}
+    def _val(row, champ):
+        e = stu.get(str(row.get("matricule", "")).strip().casefold())
+        v = _lab_clean(e.get(champ, "")) if e else ""
+        return v or _lab_clean(row.get(champ, ""))
+    df1["groupe"] = df1.apply(lambda r: _val(r, "groupe"), axis=1)
+    df1["sous_groupe"] = df1.apply(lambda r: _val(r, "sous_groupe"), axis=1)
+    autres = [c for c in df1.columns if c not in _LAB_COLONNES_EXPORT]
+    return df1[_LAB_COLONNES_EXPORT + autres]
+
 def _lab_teacher_ui(teacher_name, admin=False):
     st.header("🧪 Lab virtuel — TP supervisés")
     # L'expander SQL est volontairement supprimé de toutes les interfaces utilisateur.
@@ -25576,7 +25598,7 @@ def _lab_teacher_ui(teacher_name, admin=False):
         if not sessions:
             st.info("Aucune séance enregistrée.")
             return
-        df_admin_lab = pd.DataFrame(sessions)
+        df_admin_lab = _lab_enrichir_groupes(pd.DataFrame(sessions))
         st.dataframe(df_admin_lab, use_container_width=True, hide_index=True)
         for se in sessions:
             with st.expander(f"{se.get('enseignant_id')} · {se.get('etudiant')} · {se.get('promotion')} · {se.get('groupe') or ''} {se.get('sous_groupe') or ''} · {se.get('statut')}"):
@@ -25634,7 +25656,6 @@ def _lab_teacher_ui(teacher_name, admin=False):
         z = re.sub(r"[-_\s]*SG\s*-?\s*\d+\s*$", "", str(t or "").strip(), flags=re.IGNORECASE)
         return z.strip(" -_") or str(t or "").strip()
 
-    # Un seul TP (un seul lien) par code EDT + promotion + groupe : SG11, SG12... sont fusionnés.
     _fusion = {}
     for _it in edt_tps:
         _k = (str(_it["edt_code"]), str(_it["promotion"]).upper(), _lab_clean(_it["groupe"]))
@@ -25709,22 +25730,25 @@ def _lab_teacher_ui(teacher_name, admin=False):
     if not sessions:
         st.info("Aucune séance reçue pour le moment.")
         return
-    if st.button("Compléter groupe/sous-groupe des anciennes séances", key="lab_backfill_" + tid):
-        try:
-            _stu = {str(x["matricule"]).casefold(): x for x in _lab_students()}
-            _n = 0
-            for _se in sessions:
-                if _se.get("groupe") or _se.get("sous_groupe"):
-                    continue
-                _e = _stu.get(str(_se.get("matricule", "")).casefold())
-                if _e:
-                    db.table("lab_seances").update({"groupe": _e.get("groupe", ""), "sous_groupe": _e.get("sous_groupe", "")}).eq("id", _se["id"]).eq("enseignant_id", tid).execute()
-                    _n += 1
-            st.success(f"{_n} séance(s) mise(s) à jour.")
-            st.rerun()
-        except Exception as _exc:
-            st.error(f"Mise à jour impossible (migration SQL exécutée ?) : {_exc}")
-    df_lab = pd.DataFrame(sessions)
+    if st.session_state.get("lab_flash_" + tid) is not None:
+        st.success(st.session_state.pop("lab_flash_" + tid))
+    with st.expander("🗑️ Supprimer tous les enregistrements de TP de mes étudiants", expanded=False):
+        st.warning(f"Cette action supprime définitivement les {len(sessions)} séance(s) de TP de vos étudiants "
+                   "(mesures, rapports, notes et observations). Les TP publiés et leurs liens ne sont pas supprimés. "
+                   "Exportez d'abord les résultats en Excel si vous voulez les conserver.")
+        _ok_del = st.checkbox("Je comprends que cette suppression est irréversible.", key="lab_delall_ok_" + tid)
+        _txt_del = st.text_input("Tapez SUPPRIMER pour confirmer", key="lab_delall_txt_" + tid)
+        if st.button("Supprimer définitivement tous les enregistrements", type="primary",
+                     key="lab_delall_btn_" + tid, disabled=not (_ok_del and _txt_del.strip().upper() == "SUPPRIMER")):
+            try:
+                db.table("lab_seances").delete().eq("enseignant_id", tid).execute()
+                st.session_state["lab_flash_" + tid] = f"{len(sessions)} enregistrement(s) supprimé(s)."
+                st.session_state.pop("lab_delall_ok_" + tid, None)
+                st.session_state.pop("lab_delall_txt_" + tid, None)
+                st.rerun()
+            except Exception as _exc:
+                st.error(f"Suppression impossible : {_exc}")
+    df_lab = _lab_enrichir_groupes(pd.DataFrame(sessions))
     cols = [c for c in ["date_debut", "matricule", "etudiant", "promotion", "groupe", "sous_groupe", "tp_titre", "montage", "statut", "note_auto", "note_enseignant", "observation"] if c in df_lab]
     st.dataframe(df_lab[cols], use_container_width=True, hide_index=True)
     for se in sessions:
