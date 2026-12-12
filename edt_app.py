@@ -30247,78 +30247,525 @@ elif _is_admin_auth and espace_choisi == "Étudiant" and _preview_student:
     st.info(f"👁️ Mode aperçu administrateur : vous consultez l'espace de **{_preview_student.get('nom', 'Étudiant')}** — {_preview_student.get('promotion', '')}. Votre compte administrateur reste actif.")
 
 def afficher_edt_toutes_promotions(df_source, enseignant_connecte=None):
-    """Consultation filtrable de l'EDT de toutes les promotions, avec surlignage doré des séances propres."""
+    """
+    Consultation filtrable de l'EDT de toutes les promotions.
+    Les séances de l'enseignant connecté sont mises en évidence en doré.
+    Les exports PDF, HTML et Excel sont générés sous forme de grille :
+    jours en lignes et horaires en colonnes.
+    """
     st.markdown("## 📅 Consultation de l'EDT de toutes les promotions")
-    st.caption("Filtrez par département, promotion et journée. Les séances de l'enseignant connecté sont encadrées en doré.")
+    st.caption(
+        "Filtrez par département, promotion et journée. Les séances de "
+        "l'enseignant connecté sont encadrées en doré."
+    )
+
     if df_source is None or df_source.empty:
         st.warning("Aucune donnée EDT disponible.")
         return
 
-    colonnes_affichage = [c for c in ["Enseignements", "Code", "Enseignants", "Horaire", "Jours", "Lieu", "Promotion", "Département"] if c in df_source.columns]
+    colonnes_affichage = [
+        c for c in [
+            "Enseignements", "Code", "Enseignants", "Horaire",
+            "Jours", "Lieu", "Promotion", "Département"
+        ] if c in df_source.columns
+    ]
     if not colonnes_affichage:
         st.error("Les colonnes nécessaires à la consultation EDT sont absentes du fichier source.")
         return
 
     df_consult = df_source.copy()
-    col_dept = next((c for c in df_consult.columns if str(c).strip().casefold() in {"département", "departement", "department"}), None)
-    col_promo = next((c for c in df_consult.columns if str(c).strip().casefold() in {"promotion", "promotions"}), None)
-    col_jour = next((c for c in df_consult.columns if str(c).strip().casefold() in {"jours", "jour"}), None)
-    col_ens = next((c for c in df_consult.columns if str(c).strip().casefold() in {"enseignants", "enseignant"}), None)
+    col_dept = next((
+        c for c in df_consult.columns
+        if str(c).strip().casefold() in {"département", "departement", "department"}
+    ), None)
+    col_promo = next((
+        c for c in df_consult.columns
+        if str(c).strip().casefold() in {"promotion", "promotions"}
+    ), None)
+    col_jour = next((
+        c for c in df_consult.columns
+        if str(c).strip().casefold() in {"jours", "jour"}
+    ), None)
+    col_ens = next((
+        c for c in df_consult.columns
+        if str(c).strip().casefold() in {"enseignants", "enseignant"}
+    ), None)
 
     if col_dept:
-        deps = sorted({str(v).strip() for v in df_consult[col_dept].dropna() if str(v).strip() and str(v).strip().casefold() != "nan"}, key=str.casefold)
-        dep_choisi = st.selectbox("🏢 Département", ["Tous"] + deps, key="edt_toutes_promos_departement_v3")
+        deps = sorted({
+            str(v).strip() for v in df_consult[col_dept].dropna()
+            if str(v).strip() and str(v).strip().casefold() != "nan"
+        }, key=str.casefold)
+        dep_choisi = st.selectbox(
+            "🏢 Département", ["Tous"] + deps,
+            key="edt_toutes_promos_departement_v3"
+        )
         if dep_choisi != "Tous":
-            df_consult = df_consult[df_consult[col_dept].astype(str).str.strip() == dep_choisi]
+            df_consult = df_consult[
+                df_consult[col_dept].astype(str).str.strip() == dep_choisi
+            ]
 
     if col_promo:
-        promotions = sorted({str(v).strip() for v in df_consult[col_promo].dropna() if str(v).strip() and str(v).strip().casefold() != "nan"}, key=str.casefold)
-        promo_choisie = st.selectbox("🎓 Promotion", ["Toutes"] + promotions, key="edt_toutes_promos_promotion_v3")
+        promotions = sorted({
+            str(v).strip() for v in df_consult[col_promo].dropna()
+            if str(v).strip() and str(v).strip().casefold() != "nan"
+        }, key=str.casefold)
+        promo_choisie = st.selectbox(
+            "🎓 Promotion", ["Toutes"] + promotions,
+            key="edt_toutes_promos_promotion_v3"
+        )
         if promo_choisie != "Toutes":
-            df_consult = df_consult[df_consult[col_promo].astype(str).str.strip() == promo_choisie]
+            df_consult = df_consult[
+                df_consult[col_promo].astype(str).str.strip() == promo_choisie
+            ]
 
     if col_jour:
-        jours = sorted({str(v).strip() for v in df_consult[col_jour].dropna() if str(v).strip() and str(v).strip().casefold() != "nan"}, key=str.casefold)
-        jour_choisi = st.selectbox("📆 Journée", ["Tous"] + jours, key="edt_toutes_promos_jour_v3")
+        jours = sorted({
+            str(v).strip() for v in df_consult[col_jour].dropna()
+            if str(v).strip() and str(v).strip().casefold() != "nan"
+        }, key=str.casefold)
+        jour_choisi = st.selectbox(
+            "📆 Journée", ["Tous"] + jours,
+            key="edt_toutes_promos_jour_v3"
+        )
         if jour_choisi != "Tous":
-            df_consult = df_consult[df_consult[col_jour].astype(str).str.strip() == jour_choisi]
+            df_consult = df_consult[
+                df_consult[col_jour].astype(str).str.strip() == jour_choisi
+            ]
 
     df_consult = df_consult[colonnes_affichage].copy()
     _nom_enseignant = str(enseignant_connecte or "").strip()
     _masque_propre = pd.Series(False, index=df_consult.index)
     if _nom_enseignant and col_ens and col_ens in df_consult.columns:
-        _masque_propre = df_consult[col_ens].fillna("").astype(str).str.contains(re.escape(_nom_enseignant), case=False, na=False)
-    df_consult["Séance de l'enseignant connecté"] = _masque_propre.values if len(_masque_propre) == len(df_consult) else False
+        # Correspondance par nom complet, sans dépendre de la casse.
+        _masque_propre = df_consult[col_ens].fillna("").astype(str).str.contains(
+            re.escape(_nom_enseignant), case=False, na=False, regex=True
+        )
+    df_consult["Séance de l'enseignant connecté"] = (
+        _masque_propre.values if len(_masque_propre) == len(df_consult) else False
+    )
 
     if _nom_enseignant and df_consult["Séance de l'enseignant connecté"].any():
         def _style_ligne_enseignant(row):
             if bool(row.get("Séance de l'enseignant connecté", False)):
-                return ["background-color:#FFF8E1;border-top:2px solid #D4AF37;border-bottom:2px solid #D4AF37;font-weight:600;"] * len(row)
+                return [
+                    "background-color:#FFF8E1;border-top:2px solid #D4AF37;"
+                    "border-bottom:2px solid #D4AF37;font-weight:600;"
+                ] * len(row)
             return [""] * len(row)
         try:
-            st.dataframe(df_consult.style.apply(_style_ligne_enseignant, axis=1), use_container_width=True, hide_index=True)
+            st.dataframe(
+                df_consult.style.apply(_style_ligne_enseignant, axis=1),
+                use_container_width=True,
+                hide_index=True
+            )
         except Exception:
             st.dataframe(df_consult, use_container_width=True, hide_index=True)
     else:
         st.dataframe(df_consult, use_container_width=True, hide_index=True)
 
     st.caption(f"{len(df_consult)} séance(s) affichée(s).")
-    import io as _io_edt
-    _buf_edt = _io_edt.BytesIO()
-    with pd.ExcelWriter(_buf_edt, engine="xlsxwriter") as _writer_edt:
-        df_consult.to_excel(_writer_edt, index=False, sheet_name="EDT")
-        _ws_edt = _writer_edt.sheets["EDT"]
-        _ws_edt.freeze_panes(1, 0)
-        _ws_edt.autofilter(0, 0, len(df_consult), max(0, len(df_consult.columns)-1))
-        _fmt_dore = _writer_edt.book.add_format({"bg_color": "#FFF2CC", "border": 1, "border_color": "#D4AF37", "bold": True})
-        _fmt_normal = _writer_edt.book.add_format({"text_wrap": True, "valign": "top"})
-        _ws_edt.set_column(0, len(df_consult.columns)-1, 22, _fmt_normal)
-        if "Séance de l'enseignant connecté" in df_consult.columns and not df_consult.empty:
-            _idx_propre = df_consult.columns.get_loc("Séance de l'enseignant connecté")
-            for _ridx, _is_propre in enumerate(df_consult["Séance de l'enseignant connecté"].tolist(), start=1):
-                if _is_propre:
-                    _ws_edt.set_row(_ridx, None, _fmt_dore)
-    st.download_button("📥 Télécharger l'EDT filtré (Excel)", _buf_edt.getvalue(), "EDT_Toutes_Promotions.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True, key="dl_edt_toutes_promotions_v3")
+
+    # ------------------------------------------------------------------
+    # CONSTRUCTION DE LA GRILLE : JOURS EN VERTICAL, HORAIRES EN HORIZONTAL
+    # ------------------------------------------------------------------
+    st.divider()
+    st.markdown("### 🗓️ Grille hebdomadaire colorée")
+    st.caption(
+        "Les jours sont présentés verticalement et les horaires horizontalement. "
+        "Les séances simultanées sont regroupées dans une même cellule."
+    )
+
+    _jours_ordre = [
+        "Dimanche", "Lundi", "Mardi", "Mercredi",
+        "Jeudi", "Vendredi", "Samedi"
+    ]
+
+    def _cle_horaire_export(valeur):
+        _txt = str(valeur).strip().lower().replace("h", ":")
+        _n = re.findall(r"\d+", _txt)
+        return (
+            int(_n[0]) if _n else 99,
+            int(_n[1]) if len(_n) > 1 else 0,
+            _txt
+        )
+
+    _df_grille = df_consult.copy()
+    _df_grille["_jour_aff"] = (
+        _df_grille.get("Jours", pd.Series("", index=_df_grille.index))
+        .fillna("").astype(str).str.strip().str.capitalize()
+    )
+    _horaires = sorted(
+        {
+            str(v).strip() for v in _df_grille.get(
+                "Horaire", pd.Series(dtype=str)
+            ).dropna() if str(v).strip()
+        },
+        key=_cle_horaire_export
+    )
+    _jours_presents = [
+        j for j in _jours_ordre if j in set(_df_grille["_jour_aff"])
+    ]
+    _jours_presents += sorted(
+        [
+            j for j in _df_grille["_jour_aff"].dropna().unique()
+            if j and j not in _jours_ordre
+        ],
+        key=str.casefold
+    )
+
+    def _texte_cellule_edt(ligne):
+        _elements = []
+        for _col, _libelle in [
+            ("Enseignements", ""),
+            ("Enseignants", "Enseignant : "),
+            ("Promotion", "Promotion : "),
+            ("Lieu", "Lieu : "),
+        ]:
+            if _col in ligne.index:
+                _v = str(ligne.get(_col, "") or "").strip()
+                if _v and _v.casefold() not in {"nan", "none"}:
+                    _elements.append(_libelle + _v)
+        return "\n".join(_elements)
+
+    _grille = pd.DataFrame(
+        "", index=_jours_presents, columns=_horaires, dtype=object
+    )
+    _grille_dore = {}
+    for _jour in _jours_presents:
+        for _heure in _horaires:
+            _groupe = _df_grille[
+                (_df_grille["_jour_aff"] == _jour)
+                & (_df_grille["Horaire"].astype(str).str.strip() == _heure)
+            ]
+            if _groupe.empty:
+                continue
+            _blocs = []
+            _est_propre = False
+            for _, _ligne in _groupe.iterrows():
+                _bloc = _texte_cellule_edt(_ligne)
+                if _bloc:
+                    _blocs.append(_bloc)
+                if bool(_ligne.get("Séance de l'enseignant connecté", False)):
+                    _est_propre = True
+            _grille.at[_jour, _heure] = "\n\n──────────\n\n".join(_blocs)
+            _grille_dore[(_jour, _heure)] = _est_propre
+
+    if _grille.empty or not _horaires:
+        st.info("Aucune séance ne correspond aux filtres sélectionnés.")
+        return
+
+    def _style_grille_edt(_valeur):
+        _texte = str(_valeur or "").upper()
+        if not _texte.strip():
+            return "background-color:#F8FAFC;color:#94A3B8;"
+        if "TP" in _texte:
+            _style = "background-color:#FEE2E2;color:#7F1D1D;"
+        elif "TD" in _texte:
+            _style = "background-color:#DCFCE7;color:#14532D;"
+        elif "COURS" in _texte:
+            _style = "background-color:#DBEAFE;color:#1E3A8A;"
+        else:
+            _style = "background-color:#F1F5F9;color:#1E293B;"
+        return _style + "border:1px solid #CBD5E1;vertical-align:top;white-space:pre-wrap;"
+
+    try:
+        st.dataframe(
+            _grille.style.map(_style_grille_edt),
+            use_container_width=True,
+            height=min(760, max(260, 90 + 125 * len(_grille))),
+        )
+    except Exception:
+        st.dataframe(_grille, use_container_width=True)
+
+    # ------------------------------------------------------------------
+    # EXPORT EXCEL : GRILLE COLORÉE + FEUILLE DÉTAILLÉE
+    # ------------------------------------------------------------------
+    _safe_promo = (
+        str(promo_choisie).replace(" ", "_")
+        if "promo_choisie" in locals() and promo_choisie != "Toutes"
+        else "Toutes_Promotions"
+    )
+    _safe_dept = (
+        str(dep_choisi).replace(" ", "_")
+        if "dep_choisi" in locals() and dep_choisi != "Tous"
+        else "Tous_Departements"
+    )
+    _buf_excel_grille = io.BytesIO()
+    try:
+        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+        from openpyxl.utils import get_column_letter
+
+        with pd.ExcelWriter(_buf_excel_grille, engine="openpyxl") as _writer:
+            _grille.to_excel(_writer, sheet_name="Grille EDT")
+            df_consult.to_excel(_writer, index=False, sheet_name="Détail séances")
+            _ws = _writer.sheets["Grille EDT"]
+            _ws.freeze_panes = "B2"
+            _ws.sheet_view.showGridLines = False
+            _ws.column_dimensions["A"].width = min(
+                30, max(17, max((len(str(j)) for j in _jours_presents), default=10) + 3)
+            )
+            _bord = Border(
+                left=Side(style="thin", color="CBD5E1"),
+                right=Side(style="thin", color="CBD5E1"),
+                top=Side(style="thin", color="CBD5E1"),
+                bottom=Side(style="thin", color="CBD5E1"),
+            )
+            for _cell in _ws[1]:
+                _cell.fill = PatternFill("solid", fgColor="17365D")
+                _cell.font = Font(color="FFFFFF", bold=True)
+                _cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                _cell.border = _bord
+            for _ri, _jour in enumerate(_jours_presents, start=2):
+                _ws.cell(_ri, 1).fill = PatternFill("solid", fgColor="E2E8F0")
+                _ws.cell(_ri, 1).font = Font(bold=True, color="1E293B")
+                for _ci, _heure in enumerate(_horaires, start=2):
+                    _cell = _ws.cell(_ri, _ci)
+                    _txt = str(_cell.value or "").upper()
+                    if _grille_dore.get((_jour, _heure), False):
+                        _fond = "FFF2CC"
+                        _couleur = "92400E"
+                    elif "TP" in _txt:
+                        _fond, _couleur = "FEE2E2", "7F1D1D"
+                    elif "TD" in _txt:
+                        _fond, _couleur = "DCFCE7", "14532D"
+                    elif "COURS" in _txt:
+                        _fond, _couleur = "DBEAFE", "1E3A8A"
+                    elif _txt.strip():
+                        _fond, _couleur = "F1F5F9", "1E293B"
+                    else:
+                        _fond, _couleur = "FFFFFF", "64748B"
+                    _cell.fill = PatternFill("solid", fgColor=_fond)
+                    _cell.font = Font(color=_couleur, bold=bool(_grille_dore.get((_jour, _heure), False)))
+                    _cell.alignment = Alignment(vertical="top", horizontal="left", wrap_text=True)
+                    _cell.border = _bord
+                    _lignes_cellule = str(_cell.value or "").splitlines() or [""]
+                    _longueur_max = max((len(x) for x in _lignes_cellule), default=12)
+                    _lettre_col = get_column_letter(_ci)
+                    _ws.column_dimensions[_lettre_col].width = max(
+                        _ws.column_dimensions[_lettre_col].width or 0,
+                        min(48, max(24, _longueur_max + 2))
+                    )
+
+                _hauteur = 24
+                for _ci, _heure in enumerate(_horaires, start=2):
+                    _valeur = str(_ws.cell(_ri, _ci).value or "")
+                    _largeur = max(12, int(_ws.column_dimensions[get_column_letter(_ci)].width or 24))
+                    _nb_lignes = sum(
+                        max(1, (len(seg) + _largeur - 1) // _largeur)
+                        for seg in _valeur.split("\\n")
+                    ) if _valeur else 1
+                    _hauteur = max(_hauteur, _nb_lignes * 15 + 12)
+                _ws.row_dimensions[_ri].height = min(400, _hauteur)
+
+            _ws_detail = _writer.sheets["Détail séances"]
+            _ws_detail.freeze_panes = "A2"
+            _ws_detail.auto_filter.ref = _ws_detail.dimensions
+            _ws_detail.sheet_view.showGridLines = False
+            for _cell in _ws_detail[1]:
+                _cell.fill = PatternFill("solid", fgColor="17365D")
+                _cell.font = Font(color="FFFFFF", bold=True)
+                _cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                _cell.border = _bord
+            for _col_cells in _ws_detail.columns:
+                _letter = get_column_letter(_col_cells[0].column)
+                _max_len = max((len(str(c.value or "")) for c in _col_cells), default=12)
+                _ws_detail.column_dimensions[_letter].width = min(55, max(18, _max_len + 2))
+                for _cell in _col_cells[1:]:
+                    _cell.alignment = Alignment(vertical="top", wrap_text=True)
+                    _cell.border = _bord
+                    _txt_detail = str(_cell.value or "")
+                    _largeur_detail = max(12, int(_ws_detail.column_dimensions[_letter].width or 22))
+                    _nb_lignes_detail = sum(
+                        max(1, (len(seg) + _largeur_detail - 1) // _largeur_detail)
+                        for seg in _txt_detail.splitlines()
+                    ) if _txt_detail else 1
+                    _ws_detail.row_dimensions[_cell.row].height = min(
+                        400, max(_ws_detail.row_dimensions[_cell.row].height or 15,
+                                 _nb_lignes_detail * 14 + 8)
+                    )
+
+        _buf_excel_grille.seek(0)
+        st.download_button(
+            "📊 Télécharger l'EDT en grille colorée (Excel)",
+            data=_buf_excel_grille.getvalue(),
+            file_name=f"EDT_Grille_{_safe_dept}_{_safe_promo}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            key="dl_edt_toutes_promotions_grille_excel_v4",
+        )
+    except Exception as _err_excel_grille:
+        st.error(f"Impossible de préparer le fichier Excel : {_err_excel_grille}")
+
+    # ------------------------------------------------------------------
+    # EXPORT HTML : GRILLE AUTONOME, OUVRABLE SUR ORDINATEUR/TÉLÉPHONE
+    # ------------------------------------------------------------------
+    import html as _html_grp
+
+    def _html_escape_edt(_val):
+        return _html_grp.escape(str(_val or ""), quote=True).replace("\n", "<br>")
+
+    _html_entetes = "".join(
+        "<th>" + _html_escape_edt(_h) + "</th>" for _h in _horaires
+    )
+    _html_lignes = []
+    for _jour in _jours_presents:
+        _cellules = []
+        for _heure in _horaires:
+            _contenu = _html_escape_edt(_grille.at[_jour, _heure])
+            _classes = []
+            if _grille_dore.get((_jour, _heure), False):
+                _classes.append("propre")
+            elif "TP" in str(_contenu).upper():
+                _classes.append("tp")
+            elif "TD" in str(_contenu).upper():
+                _classes.append("td")
+            elif "COURS" in str(_contenu).upper():
+                _classes.append("cours")
+            _cellules.append(
+                "<td class='" + " ".join(_classes) + "'>"
+                + (_contenu if _contenu else "<span class='vide'>—</span>")
+                + "</td>"
+            )
+        _html_lignes.append(
+            "<tr><th class='jour'>" + _html_escape_edt(_jour) + "</th>"
+            + "".join(_cellules) + "</tr>"
+        )
+
+    _html_document = """<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emploi du temps — """ + _html_escape_edt(_safe_promo) + """</title>
+<style>
+*{box-sizing:border-box}body{font-family:Arial,sans-serif;margin:18px;color:#1e293b;background:#f8fafc}
+h1{font-size:22px;color:#17365d;margin-bottom:5px}.meta{color:#475569;margin-bottom:16px}
+.wrapper{overflow-x:auto;background:white;border-radius:10px;box-shadow:0 2px 10px #0001}
+table{border-collapse:collapse;width:max-content;min-width:100%;table-layout:auto}
+th,td{border:1px solid #cbd5e1;padding:9px 7px;vertical-align:top;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;font-size:12px;height:auto}
+thead th{background:#17365d;color:white;text-align:center;min-width:150px}.jour{background:#e2e8f0;min-width:110px;white-space:nowrap}
+td{min-width:180px;max-width:420px;background:#f8fafc;line-height:1.35}.cours{background:#dbeafe;color:#1e3a8a}
+.td{background:#dcfce7;color:#14532d}.tp{background:#fee2e2;color:#7f1d1d}
+.propre{background:#fff2cc!important;border:2px solid #d4af37;font-weight:bold;color:#78350f}
+.vide{color:#94a3b8}@media print{body{margin:5mm;background:white}.wrapper{box-shadow:none}table{min-width:0}th,td{font-size:8pt;padding:4px}}
+</style>
+</head>
+<body>
+<h1>Université Djillali Liabès — Faculté de génie électrique</h1>
+<div class="meta">Emploi du temps · Département : """ + _html_escape_edt(_safe_dept) + """ · Promotion : """ + _html_escape_edt(_safe_promo) + """</div>
+<div class="wrapper"><table><thead><tr><th class="jour">Jour / Horaire</th>""" + _html_entetes + """</tr></thead><tbody>""" + "".join(_html_lignes) + """</tbody></table></div>
+</body></html>"""
+
+    st.download_button(
+        "🌐 Télécharger l'EDT en grille (HTML)",
+        data=_html_document.encode("utf-8"),
+        file_name=f"EDT_Grille_{_safe_dept}_{_safe_promo}.html",
+        mime="text/html",
+        use_container_width=True,
+        key="dl_edt_toutes_promotions_grille_html_v4",
+    )
+
+    # ------------------------------------------------------------------
+    # EXPORT PDF : MÊME GRILLE, EN PAYSAGE
+    # ------------------------------------------------------------------
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A3, landscape
+        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.enums import TA_CENTER
+        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+        from reportlab.lib.units import mm
+
+        _buf_pdf = io.BytesIO()
+        _pdf_doc = SimpleDocTemplate(
+            _buf_pdf, pagesize=landscape(A3),
+            rightMargin=8 * mm, leftMargin=8 * mm,
+            topMargin=9 * mm, bottomMargin=9 * mm
+        )
+        _styles = getSampleStyleSheet()
+        _titre_style = ParagraphStyle(
+            "EDTTitre", parent=_styles["Title"], fontSize=15,
+            leading=18, alignment=TA_CENTER, textColor=colors.HexColor("#17365D")
+        )
+        _cell_style = ParagraphStyle(
+            "EDTCell", parent=_styles["BodyText"], fontSize=6.5,
+            leading=8, spaceAfter=1
+        )
+        _head_style = ParagraphStyle(
+            "EDTHead", parent=_styles["BodyText"], fontSize=7,
+            leading=8, textColor=colors.white, alignment=TA_CENTER
+        )
+        _story = [
+            Paragraph("Université Djillali Liabès — Faculté de génie électrique", _titre_style),
+            Spacer(1, 3 * mm),
+            Paragraph(
+                "Emploi du temps · Département : "
+                + _html_escape_edt(_safe_dept)
+                + " · Promotion : " + _html_escape_edt(_safe_promo),
+                _styles["Normal"]
+            ),
+            Spacer(1, 4 * mm)
+        ]
+        _pdf_data = [[Paragraph("Jour / Horaire", _head_style)] + [
+            Paragraph(_html_escape_edt(h), _head_style) for h in _horaires
+        ]]
+        for _jour in _jours_presents:
+            _ligne_pdf = [Paragraph("<b>" + _html_escape_edt(_jour) + "</b>", _cell_style)]
+            for _heure in _horaires:
+                _txt = str(_grille.at[_jour, _heure] or "")
+                _txt_html = _html_escape_edt(_txt).replace("<br>", "<br/>")
+                _ligne_pdf.append(Paragraph(_txt_html if _txt_html else "—", _cell_style))
+            _pdf_data.append(_ligne_pdf)
+
+        _largeur_dispo = landscape(A3)[0] - 16 * mm
+        _largeur_jour = min(28 * mm, max(20 * mm, _largeur_dispo * 0.10))
+        _largeur_heure = (_largeur_dispo - _largeur_jour) / max(1, len(_horaires))
+        _largeurs = [_largeur_jour] + [_largeur_heure] * len(_horaires)
+        # Les Paragraphs adaptent automatiquement la hauteur des cellules au texte.
+        _table_pdf = Table(_pdf_data, colWidths=_largeurs, repeatRows=1, splitByRow=1)
+        _commandes_style = [
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17365D")),
+            ("BACKGROUND", (0, 1), (0, -1), colors.HexColor("#E2E8F0")),
+            ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#CBD5E1")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]
+        for _ri, _jour in enumerate(_jours_presents, start=1):
+            for _ci, _heure in enumerate(_horaires, start=1):
+                if _grille_dore.get((_jour, _heure), False):
+                    _fond = "#FFF2CC"
+                else:
+                    _txt = str(_grille.at[_jour, _heure] or "").upper()
+                    if "TP" in _txt:
+                        _fond = "#FEE2E2"
+                    elif "TD" in _txt:
+                        _fond = "#DCFCE7"
+                    elif "COURS" in _txt:
+                        _fond = "#DBEAFE"
+                    else:
+                        _fond = "#F8FAFC"
+                _commandes_style.append((
+                    "BACKGROUND", (_ci, _ri), (_ci, _ri),
+                    colors.HexColor(_fond)
+                ))
+        _table_pdf.setStyle(TableStyle(_commandes_style))
+        _story.append(_table_pdf)
+        _pdf_doc.build(_story)
+        _buf_pdf.seek(0)
+        st.download_button(
+            "📄 Télécharger l'EDT en grille (PDF)",
+            data=_buf_pdf.getvalue(),
+            file_name=f"EDT_Grille_{_safe_dept}_{_safe_promo}.pdf",
+            mime="application/pdf",
+            use_container_width=True,
+            key="dl_edt_toutes_promotions_grille_pdf_v4",
+        )
+    except Exception as _err_pdf:
+        st.warning(f"Export PDF indisponible : {_err_pdf}")
 
 
 # =============================================================================
