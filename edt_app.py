@@ -28399,9 +28399,7 @@ def afficher_archive_notes_administration():
         valeur = _notes_norm_texte(pub.get("type_evaluation", ""))
         if valeur in {"COURS", "TD", "TP"}:
             return valeur.title()
-        if valeur == "EXAMEN":
-            return "Examen"
-        return "Autre"
+        
 
     # Les compteurs portent sur les publications archivées, et non sur le nombre
     # d'étudiants ou de lignes de notes.
