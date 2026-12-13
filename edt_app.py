@@ -28353,17 +28353,26 @@ def afficher_saisie_publication_notes(user_data, df_edt):
 
     st.divider()
     st.markdown("### 5. Historique des notes publiées")
-    try:
-        historique = _notes_lire_publications_compte(email_auteur, nom_auteur)
-    except Exception as exc:
-        historique = []
-        st.error(f"Impossible de charger l'historique des notes : {exc}")
+    st.caption(
+        "L'historique se actualise automatiquement toutes les 15 secondes. "
+        "Vous pouvez annuler vos propres publications ; elles restent archivées "
+        "et téléchargeables par l'administration."
+    )
 
-    if not historique:
-        st.info("Aucune publication de notes n'est encore associée à votre compte.")
-    else:
+    def _notes_rendre_historique_enseignant():
+        try:
+            historique = _notes_lire_publications_compte(email_auteur, nom_auteur)
+        except Exception as exc:
+            historique = []
+            st.error(f"Impossible de charger l'historique des notes : {exc}")
+
+        if not historique:
+            st.info("Aucune publication de notes n'est encore associée à votre compte.")
+            return
+
         lignes_hist = []
         for publication in historique:
+            statut = str(publication.get("statut", "Publié") or "Publié")
             lignes_hist.append({
                 "Date": str(publication.get("created_at", ""))[:19].replace("T", " "),
                 "Promotion": publication.get("promotion", ""),
@@ -28372,20 +28381,33 @@ def afficher_saisie_publication_notes(user_data, df_edt):
                 "Périmètre": publication.get("sous_groupe") or publication.get("groupe") or "Toute la promotion",
                 "Effectif": publication.get("effectif", 0),
                 "Auteur": publication.get("enseignant_auteur_nom", ""),
-                "Statut": publication.get("statut", ""),
+                "Statut": statut,
             })
         st.dataframe(pd.DataFrame(lignes_hist), use_container_width=True, hide_index=True)
+
         for publication in historique:
             date_pub = str(publication.get("created_at", ""))[:16].replace("T", " ")
+            statut_pub = str(publication.get("statut", "Publié") or "Publié")
             titre_hist = (
                 f"{publication.get('matiere', 'Matière')} · {publication.get('promotion', '')} · "
-                f"{publication.get('type_evaluation', '')} · {date_pub}"
+                f"{publication.get('type_evaluation', '')} · {date_pub} · {statut_pub}"
             )
             with st.expander(titre_hist):
                 st.caption(
                     f"Auteur : {publication.get('enseignant_auteur_nom', '')} · "
                     f"Enseignants concernés : {', '.join(x.get('nom', '') for x in (publication.get('enseignants_concernes') or []) if isinstance(x, dict))}"
                 )
+                if statut_pub.casefold() == "annulée":
+                    st.warning(
+                        "Cette publication a été annulée. Elle est conservée dans l'historique "
+                        "mais ne doit plus être utilisée comme publication active."
+                    )
+                    if publication.get("annulee_le"):
+                        st.caption(
+                            f"Annulée le : {str(publication.get('annulee_le'))[:19].replace('T', ' ')}"
+                            + (f" · Par : {publication.get('annulee_par_nom')}" if publication.get('annulee_par_nom') else "")
+                        )
+
                 notes_pub = publication.get("notes") or []
                 if isinstance(notes_pub, str):
                     try:
@@ -28416,6 +28438,69 @@ def afficher_saisie_publication_notes(user_data, df_edt):
                         )
                     except Exception as exc:
                         st.warning(f"Fichier source non disponible : {exc}")
+
+                auteur_email_pub = str(publication.get("enseignant_auteur_email", "") or "").strip().lower()
+                auteur_nom_pub = _notes_norm_texte(publication.get("enseignant_auteur_nom", ""))
+                compte_est_auteur = (
+                    bool(email_auteur and auteur_email_pub and email_auteur == auteur_email_pub)
+                    or (not auteur_email_pub and bool(nom_auteur) and auteur_nom_pub == _notes_norm_texte(nom_auteur))
+                )
+                if compte_est_auteur and statut_pub.casefold() != "annulée":
+                    st.warning(
+                        "L'annulation désactive cette publication pour tous les enseignants concernés. "
+                        "Elle ne supprime ni les notes ni le fichier original : l'administration les conserve."
+                    )
+                    confirmation = st.checkbox(
+                        "Je confirme l'annulation de cette publication",
+                        key=f"notes_annuler_confirmer_{publication.get('id')}",
+                    )
+                    motif = st.text_input(
+                        "Motif de l'annulation (facultatif)",
+                        key=f"notes_annuler_motif_{publication.get('id')}",
+                    )
+                    if st.button(
+                        "↩️ Annuler cette publication",
+                        key=f"notes_annuler_btn_{publication.get('id')}",
+                        type="secondary",
+                        disabled=not confirmation,
+                    ):
+                        try:
+                            # Vérification supplémentaire côté serveur avant mise à jour.
+                            if not compte_est_auteur:
+                                raise PermissionError("Seul l'auteur peut annuler cette publication.")
+                            maj = {
+                                "statut": "Annulée",
+                                "annulee_le": _datetime_notes.now().astimezone().isoformat(),
+                                "annulee_par_nom": nom_auteur,
+                                "annulee_par_email": email_auteur,
+                                "motif_annulation": motif.strip() or None,
+                            }
+                            requete = client_notes.table(NOTES_EXAMENS_TABLE).update(maj).eq(
+                                "id", str(publication.get("id"))
+                            )
+                            if email_auteur:
+                                requete = requete.eq("enseignant_auteur_email", email_auteur)
+                            else:
+                                requete = requete.eq("enseignant_auteur_nom", publication.get("enseignant_auteur_nom", ""))
+                            resultat_maj = requete.execute()
+                            if not (getattr(resultat_maj, "data", None) or []):
+                                raise RuntimeError(
+                                    "Aucune ligne n'a été modifiée. Vérifiez que vous êtes bien l'auteur de cette publication."
+                                )
+                            st.success(
+                                "Publication annulée. Le changement sera visible automatiquement "
+                                "dans les comptes enseignants concernés au prochain rafraîchissement."
+                            )
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Annulation impossible : {exc}")
+
+    # Streamlit 1.67 prend en charge les fragments périodiques : seul l'historique
+    # est relu toutes les 15 secondes, sans recharger le reste du compte enseignant.
+    if hasattr(st, "fragment"):
+        st.fragment(run_every="15s")(_notes_rendre_historique_enseignant)()
+    else:
+        _notes_rendre_historique_enseignant()
 
 
 
@@ -28558,6 +28643,9 @@ def afficher_archive_notes_administration():
                     "Sous-groupe": pub.get("sous_groupe") or "—",
                     "Type": categorie,
                     "Effectif noté": pub.get("effectif", 0),
+                    "Statut": pub.get("statut", "Publié"),
+                    "Annulée le": str(pub.get("annulee_le", ""))[:19].replace("T", " "),
+                    "Motif d'annulation": pub.get("motif_annulation", "") or "",
                     "Fichier source": ((pub.get("fichier_source") or {}).get("nom", "") if isinstance(pub.get("fichier_source") or {}, dict) else ""),
                     "Référence": pub.get("id", ""),
                 })
@@ -28567,6 +28655,12 @@ def afficher_archive_notes_administration():
                 titre = f"{pub.get('matiere','Matière')} · {pub.get('promotion','')} · {pub.get('enseignant_auteur_nom','')} · {date_pub}"
                 with st.expander(titre):
                     st.write(f"**Type :** {categorie} · **Code :** {pub.get('code_edt','—')} · **Effectif :** {pub.get('effectif',0)}")
+                    st.write(f"**Statut :** {pub.get('statut', 'Publié')}")
+                    if str(pub.get("statut", "")).casefold() == "annulée":
+                        st.warning(
+                            f"Publication annulée le {str(pub.get('annulee_le', ''))[:19].replace('T', ' ')}. "
+                            f"Motif : {pub.get('motif_annulation') or 'Non précisé'}"
+                        )
                     st.write(f"**Portée :** {pub.get('sous_groupe') or pub.get('groupe') or 'Toute la promotion'}")
                     destinataires = pub.get("enseignants_concernes") or []
                     if isinstance(destinataires, str):
