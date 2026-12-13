@@ -28240,6 +28240,177 @@ def afficher_saisie_publication_notes(user_data, df_edt):
 
 
 
+# =============================================================================
+# ADMINISTRATION — ARCHIVE ET HISTORIQUE CENTRALISÉ DES DÉPÔTS DE NOTES
+# Consultation seule : les publications originales ne sont jamais modifiées.
+# =============================================================================
+def _notes_admin_charger_tout_historique():
+    """Charge toutes les publications par pages pour éviter toute troncature."""
+    if not MODE_SUPABASE or supabase is None:
+        raise RuntimeError("La connexion Supabase n'est pas disponible.")
+    resultat, debut, taille = [], 0, 500
+    while True:
+        rep = (supabase.table(NOTES_EXAMENS_TABLE).select("*")
+               .order("created_at", desc=True)
+               .range(debut, debut + taille - 1).execute())
+        page = rep.data or []
+        resultat.extend(page)
+        if len(page) < taille:
+            break
+        debut += taille
+    return resultat
+
+
+def _notes_admin_telecharger_publication(publication, cle):
+    """Télécharge le fichier source original lorsqu'il a été archivé."""
+    meta = publication.get("fichier_source") or {}
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except Exception:
+            meta = {}
+    chemin = meta.get("chemin") if isinstance(meta, dict) else None
+    if not chemin:
+        st.info("Aucun fichier Excel/CSV source n'a été déposé pour cette publication (saisie directe).")
+        return
+    try:
+        contenu = supabase.storage.from_(NOTES_EXAMENS_BUCKET).download(chemin)
+        if hasattr(contenu, "read"):
+            contenu = contenu.read()
+        st.download_button(
+            f"📥 Télécharger le fichier déposé — {meta.get('nom', 'source')}",
+            data=contenu,
+            file_name=meta.get("nom") or f"notes_{publication.get('id','publication')}.xlsx",
+            mime=meta.get("mime") or "application/octet-stream",
+            key=cle,
+            use_container_width=True,
+        )
+    except Exception as exc:
+        st.error(f"Téléchargement du fichier source impossible : {exc}")
+
+
+def afficher_archive_notes_administration():
+    """Vue administrative centralisée des dépôts, fichiers sources et compteurs."""
+    st.markdown("## 🗂️ Historique et archive des dépôts de notes")
+    st.caption("Archive centralisée en lecture seule. Chaque publication est conservée séparément, avec son fichier source lorsqu'il a été téléversé.")
+    if not MODE_SUPABASE or supabase is None:
+        st.error("Connexion Supabase indisponible : l'archive ne peut pas être consultée.")
+        return
+    try:
+        publications = _notes_admin_charger_tout_historique()
+    except Exception as exc:
+        st.error(f"Impossible de charger l'historique des dépôts : {exc}")
+        return
+
+    def _type_pub(pub):
+        valeur = _notes_norm_texte(pub.get("type_evaluation", ""))
+        if valeur in {"COURS", "TD", "TP"}:
+            return valeur.title()
+        if valeur == "EXAMEN":
+            return "Examen"
+        return "Autre"
+
+    # Les compteurs portent sur les publications archivées, et non sur le nombre
+    # d'étudiants ou de lignes de notes.
+    compteurs = {x: sum(1 for p in publications if _type_pub(p) == x) for x in ("Cours", "TD", "TP", "Examen", "Autre")}
+    nb_fichiers = 0
+    for pub in publications:
+        meta = pub.get("fichier_source") or {}
+        if isinstance(meta, str):
+            try: meta = json.loads(meta)
+            except Exception: meta = {}
+        if isinstance(meta, dict) and meta.get("chemin"):
+            nb_fichiers += 1
+
+    colonnes = st.columns(5)
+    for col, categorie in zip(colonnes, ("Cours", "TD", "TP", "Examen", "Fichiers Excel/CSV")):
+        valeur = nb_fichiers if categorie == "Fichiers Excel/CSV" else compteurs[categorie]
+        col.metric(categorie, f"{valeur:,}".replace(",", " "))
+    st.caption(f"{len(publications)} publication(s) archivée(s) · {nb_fichiers} fichier(s) source téléversé(s)")
+
+    if not publications:
+        st.info("Aucun dépôt de notes n'a encore été enregistré.")
+        return
+
+    # Filtres globaux permettant de retrouver précisément un dépôt.
+    f1, f2, f3 = st.columns(3)
+    promotions = ["Toutes"] + sorted({str(p.get("promotion", "")).strip() for p in publications if p.get("promotion")})
+    enseignants = ["Tous"] + sorted({str(p.get("enseignant_auteur_nom", "")).strip() for p in publications if p.get("enseignant_auteur_nom")})
+    matieres = ["Toutes"] + sorted({str(p.get("matiere", "")).strip() for p in publications if p.get("matiere")})
+    with f1: filtre_promo = st.selectbox("Promotion", promotions, key="notes_admin_promo")
+    with f2: filtre_enseignant = st.selectbox("Enseignant déposant", enseignants, key="notes_admin_enseignant")
+    with f3: filtre_matiere = st.selectbox("Matière", matieres, key="notes_admin_matiere")
+    recherche = st.text_input("Recherche complémentaire (code matière, groupe, sous-groupe)", key="notes_admin_recherche")
+
+    filtres = []
+    for pub in publications:
+        if filtre_promo != "Toutes" and str(pub.get("promotion", "")) != filtre_promo: continue
+        if filtre_enseignant != "Tous" and str(pub.get("enseignant_auteur_nom", "")) != filtre_enseignant: continue
+        if filtre_matiere != "Toutes" and str(pub.get("matiere", "")) != filtre_matiere: continue
+        if recherche:
+            texte = " ".join(str(pub.get(k, "") or "") for k in ("code_edt", "groupe", "sous_groupe", "matiere", "promotion"))
+            if _notes_norm_texte(recherche) not in _notes_norm_texte(texte): continue
+        filtres.append(pub)
+
+    st.markdown(f"### Résultat des filtres : **{len(filtres)} dépôt(s)**")
+    onglets = st.tabs([f"📘 Cours ({sum(_type_pub(p)=='Cours' for p in filtres)})", f"📝 TD ({sum(_type_pub(p)=='TD' for p in filtres)})", f"🧪 TP ({sum(_type_pub(p)=='TP' for p in filtres)})", f"📄 Examens ({sum(_type_pub(p)=='Examen' for p in filtres)})", f"📦 Autres ({sum(_type_pub(p)=='Autre' for p in filtres)})"])
+    for onglet, categorie in zip(onglets, ("Cours", "TD", "TP", "Examen", "Autre")):
+        with onglet:
+            groupe = [p for p in filtres if _type_pub(p) == categorie]
+            if not groupe:
+                st.info(f"Aucun dépôt de type {categorie} pour les filtres sélectionnés.")
+                continue
+            lignes = []
+            for pub in groupe:
+                lignes.append({
+                    "Date de dépôt": str(pub.get("created_at", ""))[:19].replace("T", " "),
+                    "Matière": pub.get("matiere", ""),
+                    "Code": pub.get("code_edt", ""),
+                    "Enseignant déposant": pub.get("enseignant_auteur_nom", ""),
+                    "Promotion": pub.get("promotion", ""),
+                    "Groupe": pub.get("groupe") or "—",
+                    "Sous-groupe": pub.get("sous_groupe") or "—",
+                    "Type": categorie,
+                    "Effectif noté": pub.get("effectif", 0),
+                    "Fichier source": ((pub.get("fichier_source") or {}).get("nom", "") if isinstance(pub.get("fichier_source") or {}, dict) else ""),
+                    "Référence": pub.get("id", ""),
+                })
+            st.dataframe(pd.DataFrame(lignes), use_container_width=True, hide_index=True)
+            for i, pub in enumerate(groupe):
+                date_pub = str(pub.get("created_at", ""))[:16].replace("T", " ")
+                titre = f"{pub.get('matiere','Matière')} · {pub.get('promotion','')} · {pub.get('enseignant_auteur_nom','')} · {date_pub}"
+                with st.expander(titre):
+                    st.write(f"**Type :** {categorie} · **Code :** {pub.get('code_edt','—')} · **Effectif :** {pub.get('effectif',0)}")
+                    st.write(f"**Portée :** {pub.get('sous_groupe') or pub.get('groupe') or 'Toute la promotion'}")
+                    destinataires = pub.get("enseignants_concernes") or []
+                    if isinstance(destinataires, str):
+                        try: destinataires = json.loads(destinataires)
+                        except Exception: destinataires = []
+                    noms_dest = [x.get("nom", "") for x in destinataires if isinstance(x, dict)]
+                    st.caption("Enseignants concernés : " + (", ".join(noms_dest) or "Non renseigné"))
+                    notes = pub.get("notes") or []
+                    if isinstance(notes, str):
+                        try: notes = json.loads(notes)
+                        except Exception: notes = []
+                    if notes:
+                        df_notes = pd.DataFrame(notes)
+                        st.dataframe(df_notes, use_container_width=True, hide_index=True)
+                        try:
+                            import io as _io_notes_admin
+                            mem = _io_notes_admin.BytesIO()
+                            with pd.ExcelWriter(mem, engine="xlsxwriter") as writer:
+                                df_notes.to_excel(writer, index=False, sheet_name="Notes")
+                            st.download_button(
+                                "📥 Télécharger les notes publiées (Excel)", mem.getvalue(),
+                                f"Notes_{categorie}_{pub.get('promotion','')}_{pub.get('id','')}.xlsx",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                key=f"notes_admin_export_{pub.get('id')}",
+                            )
+                        except Exception as exc:
+                            st.warning(f"Export Excel des notes indisponible : {exc}")
+                    _notes_admin_telecharger_publication(pub, f"notes_admin_source_{pub.get('id')}_{i}")
+
+
 PFE_OPTION_TOUTES_PROMOTIONS = "Toutes les promotions éligibles"
 PFE_VALEUR_TOUTES_PROMOTIONS = "TOUTES"
 
@@ -29527,6 +29698,7 @@ ADMIN_NAV = {
         ("Demandes de mise à jour EDT", "📝 Demandes de Mise à Jour EDT"),
         ("Suivi de l'assiduité et des absences", "📝 Suivi d'Assiduité"),
         ("Répertoire des matières", "📚 Répertoire des Matières"),
+        ("Historique et archive des dépôts de notes", "🗂️ Archive des notes"),
         ("Lab virtuel — supervision globale", "🧪 Lab virtuel — Supervision Admin"),
     ],
     "Pilotage et scolarité": [
@@ -49062,6 +49234,8 @@ if df is not None:
         afficher_ressources_pedagogiques(user, df, role="enseignant")
     elif portail == "📊 Saisie et publication des notes" and espace_choisi == "Enseignant":
         afficher_saisie_publication_notes(user, df)
+    elif portail == "🗂️ Archive des notes" and espace_choisi == "Administration" and is_admin:
+        afficher_archive_notes_administration()
     elif portail == "🎓 Gestion PFE Enseignant":
         _pfe_rendre_page_enseignant(
             user.get("nom_officiel", ""),
