@@ -27666,8 +27666,16 @@ def _notes_charger_etudiants_officiels():
         nom = str(fiche.get("nom_complet", "") or "").strip()
         if not nom:
             nom = f"{fiche.get('nom', '')} {fiche.get('prenom', '')}".strip()
+        nom_officiel = str(fiche.get("nom", "") or "").strip()
+        prenom_officiel = str(fiche.get("prenom", "") or "").strip()
+        if not nom_officiel or not prenom_officiel:
+            morceaux = nom.split(maxsplit=1)
+            nom_officiel = nom_officiel or (morceaux[0] if morceaux else "")
+            prenom_officiel = prenom_officiel or (morceaux[1] if len(morceaux) > 1 else "")
         resultat.append({
             "matricule": matricule,
+            "nom": nom_officiel,
+            "prenom": prenom_officiel,
             "etudiant": nom,
             "promotion": str(fiche.get("promotion", "") or "").strip(),
             "groupe": str(fiche.get("groupe", "") or "").strip(),
@@ -27928,7 +27936,11 @@ def afficher_saisie_publication_notes(user_data, df_edt):
         if sous_groupe_choisi and _notes_code_sg(fiche.get("sous_groupe")) != _notes_code_sg(sous_groupe_choisi):
             continue
         etudiants_cibles.append(fiche)
-    etudiants_cibles.sort(key=lambda f: f.get("etudiant", "").casefold())
+    etudiants_cibles.sort(key=lambda f: (
+        f.get("nom", "").casefold(),
+        f.get("prenom", "").casefold(),
+        f.get("matricule", "").casefold(),
+    ))
     if not etudiants_cibles:
         st.error("Aucun étudiant ne correspond à ce périmètre. Vérifiez le groupe et le sous-groupe dans le fichier officiel.")
         return
@@ -27954,22 +27966,32 @@ def afficher_saisie_publication_notes(user_data, df_edt):
         key="notes_bareme_v1",
     )
 
+    # Modèle conforme au fichier de référence : identité uniquement préremplie.
+    colonnes_modele_notes = [
+        "Matricule", "Nom", "Prénom", "Note", "Absent",
+        "Absence Justifiée", "Observation", "Section", "Groupe",
+    ]
     lignes_initiales = [
         {
             "Matricule": f["matricule"],
-            "Étudiant": f["etudiant"],
+            "Nom": f.get("nom", ""),
+            "Prénom": f.get("prenom", ""),
             "Note": None,
+            "Absent": "",
+            "Absence Justifiée": "",
             "Observation": "",
+            "Section": "",
+            "Groupe": "",
         }
         for f in etudiants_cibles
     ]
-    df_notes = pd.DataFrame(lignes_initiales)
+    df_notes = pd.DataFrame(lignes_initiales, columns=colonnes_modele_notes)
 
     fichier_notes = st.file_uploader(
         "Téléverser un fichier de notes Excel ou CSV",
         type=["xlsx", "xls", "csv"],
         key="notes_fichier_import_v1",
-        help="Colonnes attendues : Matricule et Note. Le nom de l'étudiant est facultatif. Les lignes sont rapprochées par matricule.",
+        help="Modèle à 9 colonnes : Matricule, Nom, Prénom, Note, Absent, Absence Justifiée, Observation, Section, Groupe. Rapprochement par matricule.",
     )
     if fichier_notes is not None:
         try:
@@ -27983,33 +28005,56 @@ def afficher_saisie_publication_notes(user_data, df_edt):
                 except Exception:
                     df_import = pd.read_csv(io.BytesIO(octets_notes), dtype=str, encoding="latin-1")
             else:
-                df_import = pd.read_excel(io.BytesIO(octets_notes), dtype=str)
+                # Le modèle de référence place les en-têtes sur la deuxième ligne
+                # (la première ligne est volontairement vide). Détecter ce cas tout
+                # en gardant la compatibilité avec les anciens fichiers à en-tête ligne 1.
+                apercu_excel = pd.read_excel(io.BytesIO(octets_notes), header=None, nrows=2, dtype=str)
+                def _ligne_contient_matricule(ligne):
+                    return any(
+                        _notes_norm_texte(v) in {"matricule", "matetudiant", "matriculeetudiant"}
+                        for v in ligne.tolist()
+                    )
+                ligne_entete = 1 if len(apercu_excel.index) > 1 and _ligne_contient_matricule(apercu_excel.iloc[1]) else 0
+                df_import = pd.read_excel(io.BytesIO(octets_notes), header=ligne_entete, dtype=str)
             df_import.columns = [str(c).strip() for c in df_import.columns]
             c_mat_import = _notes_colonne(df_import, ["Matricule", "Mat. Etudiant", "Matricule étudiant", "Matricule etudiant"])
             c_note_import = _notes_colonne(df_import, ["Note", "Note / 20", "Moyenne", "Résultat", "Resultat"])
+            c_absent_import = _notes_colonne(df_import, ["Absent", "Absence"])
+            c_justifiee_import = _notes_colonne(df_import, ["Absence Justifiée", "Absence justifiee", "Absence justifiée"])
             c_obs_import = _notes_colonne(df_import, ["Observation", "Remarque", "Commentaire"])
-            if not c_mat_import or not c_note_import:
-                st.error("Le fichier doit contenir au minimum les colonnes Matricule et Note.")
+            c_section_import = _notes_colonne(df_import, ["Section"])
+            c_groupe_import = _notes_colonne(df_import, ["Groupe"])
+            if not c_mat_import:
+                st.error("Le fichier doit contenir au minimum la colonne Matricule. Utilisez le modèle Excel proposé par la plateforme.")
             else:
                 map_import = {}
                 doublons_import = set()
                 for _, ligne in df_import.iterrows():
-                    mat = re.sub(r"\s+", "", str(ligne.get(c_mat_import, "") or "")).upper()
+                    mat = re.sub(r"\\s+", "", str(ligne.get(c_mat_import, "") or "")).upper()
                     if not mat:
                         continue
                     if mat in map_import:
                         doublons_import.add(mat)
+                    valeur_note = pd.to_numeric(ligne.get(c_note_import), errors="coerce") if c_note_import else pd.NA
                     map_import[mat] = {
-                        "note": pd.to_numeric(ligne.get(c_note_import), errors="coerce"),
-                        "observation": str(ligne.get(c_obs_import, "") or "").strip() if c_obs_import else "",
+                        "note": valeur_note,
+                        "absent": "" if not c_absent_import or pd.isna(ligne.get(c_absent_import)) else str(ligne.get(c_absent_import)).strip(),
+                        "absence_justifiee": "" if not c_justifiee_import or pd.isna(ligne.get(c_justifiee_import)) else str(ligne.get(c_justifiee_import)).strip(),
+                        "observation": "" if not c_obs_import or pd.isna(ligne.get(c_obs_import)) else str(ligne.get(c_obs_import)).strip(),
+                        "section": "" if not c_section_import or pd.isna(ligne.get(c_section_import)) else str(ligne.get(c_section_import)).strip(),
+                        "groupe": "" if not c_groupe_import or pd.isna(ligne.get(c_groupe_import)) else str(ligne.get(c_groupe_import)).strip(),
                     }
                 if doublons_import:
                     st.warning(f"{len(doublons_import)} matricule(s) apparaissent plusieurs fois dans le fichier. La dernière ligne sera utilisée.")
                 for idx, ligne in df_notes.iterrows():
-                    mat = re.sub(r"\s+", "", str(ligne["Matricule"])).upper()
+                    mat = re.sub(r"\\s+", "", str(ligne["Matricule"])).upper()
                     if mat in map_import:
                         df_notes.at[idx, "Note"] = map_import[mat]["note"]
+                        df_notes.at[idx, "Absent"] = map_import[mat]["absent"]
+                        df_notes.at[idx, "Absence Justifiée"] = map_import[mat]["absence_justifiee"]
                         df_notes.at[idx, "Observation"] = map_import[mat]["observation"]
+                        df_notes.at[idx, "Section"] = map_import[mat]["section"]
+                        df_notes.at[idx, "Groupe"] = map_import[mat]["groupe"]
                 nb_correspondances = sum(
                     1 for mat in map_import
                     if mat in {re.sub(r"\s+", "", str(x)).upper() for x in df_notes["Matricule"]}
@@ -28022,42 +28067,59 @@ def afficher_saisie_publication_notes(user_data, df_edt):
             st.error(f"Lecture du fichier impossible : {exc}")
             return
 
-    st.caption("Vous pouvez compléter ou corriger les notes directement dans le tableau après import.")
+    st.caption(
+        "Le tableau reprend la structure du modèle fourni. Seuls Matricule, Nom et Prénom "
+        "sont préremplis ; les colonnes de notes, absences et observations restent vides."
+    )
     df_edite = st.data_editor(
         df_notes,
         use_container_width=True,
         hide_index=True,
         num_rows="fixed",
-        disabled=["Matricule", "Étudiant"],
+        disabled=["Matricule", "Nom", "Prénom"],
         column_config={
             "Matricule": st.column_config.TextColumn("Matricule"),
-            "Étudiant": st.column_config.TextColumn("Nom et prénom"),
+            "Nom": st.column_config.TextColumn("Nom"),
+            "Prénom": st.column_config.TextColumn("Prénom"),
             "Note": st.column_config.NumberColumn(
-                "Note",
-                min_value=0.0,
-                max_value=float(bareme),
-                step=0.25,
-                format="%.2f",
+                "Note", min_value=0.0, max_value=float(bareme),
+                step=0.25, format="%.2f",
             ),
+            "Absent": st.column_config.TextColumn("Absent", help="Saisir X ou Oui si l'étudiant est absent."),
+            "Absence Justifiée": st.column_config.TextColumn("Absence Justifiée", help="Saisir X ou Oui si l'absence est justifiée."),
             "Observation": st.column_config.TextColumn("Observation"),
+            "Section": st.column_config.TextColumn("Section"),
+            "Groupe": st.column_config.TextColumn("Groupe"),
         },
         key="notes_tableau_saisie_v1",
     )
 
-    modele = pd.DataFrame([
-        {"Matricule": f["matricule"], "Étudiant": f["etudiant"], "Note": "", "Observation": ""}
-        for f in etudiants_cibles
-    ])
+    # Gabarit Excel identique à l'exemple : première ligne vide, en-têtes ligne 2,
+    # identité étudiante seulement en colonnes A, B et C.
     modele_buffer = io.BytesIO()
     with pd.ExcelWriter(modele_buffer, engine="openpyxl") as writer:
-        modele.to_excel(writer, index=False, sheet_name="Notes")
-        ws_modele = writer.sheets["Notes"]
-        ws_modele.freeze_panes = "A2"
-        ws_modele.auto_filter.ref = ws_modele.dimensions
-        for col, largeur in {"A": 22, "B": 42, "C": 14, "D": 35}.items():
+        pd.DataFrame().to_excel(writer, index=False, header=False, sheet_name="noteDataTable1")
+        ws_modele = writer.sheets["noteDataTable1"]
+        entetes_modele = [
+            "Matricule", "Nom   ", "Prénom", "Note", "Absent",
+            "Absence Justifiée", "Observation", "Section", "Groupe",
+        ]
+        for col_idx, entete in enumerate(entetes_modele, start=1):
+            ws_modele.cell(row=2, column=col_idx, value=entete)
+        for row_idx, fiche in enumerate(etudiants_cibles, start=3):
+            ws_modele.cell(row=row_idx, column=1, value=fiche.get("matricule", ""))
+            ws_modele.cell(row=row_idx, column=2, value=fiche.get("nom", ""))
+            ws_modele.cell(row=row_idx, column=3, value=fiche.get("prenom", ""))
+            # Les colonnes D à I sont volontairement laissées vides.
+        for col, largeur in {
+            "A": 16.43, "B": 27.0, "C": 36.29, "D": 5.71, "E": 8.0,
+            "F": 18.43, "G": 18.14, "H": 8.43, "I": 18.0,
+        }.items():
             ws_modele.column_dimensions[col].width = largeur
+        ws_modele.freeze_panes = "A3"
+        ws_modele.sheet_view.showGridLines = True
     st.download_button(
-        "📥 Télécharger le modèle Excel de cette liste",
+        "📥 Télécharger le modèle Excel officiel (9 colonnes)",
         data=modele_buffer.getvalue(),
         file_name=f"Modele_Notes_{promotion}_{type_evaluation}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -28093,23 +28155,38 @@ def afficher_saisie_publication_notes(user_data, df_edt):
         }
         for _, ligne in df_edite.iterrows():
             matricule = str(ligne.get("Matricule", "") or "").strip()
-            cle_mat = re.sub(r"\s+", "", matricule).upper()
+            cle_mat = re.sub(r"\\s+", "", matricule).upper()
             note = pd.to_numeric(ligne.get("Note"), errors="coerce")
+            def _cellule_texte(valeur):
+                return "" if pd.isna(valeur) else str(valeur).strip()
+            absent = _cellule_texte(ligne.get("Absent", ""))
+            absence_justifiee = _cellule_texte(ligne.get("Absence Justifiée", ""))
+            marque_absent = absent.casefold() in {"x", "oui", "o", "yes", "1", "absent"}
+            nom = _cellule_texte(ligne.get("Nom", ""))
+            prenom = _cellule_texte(ligne.get("Prénom", ""))
+            identite = f"{nom} {prenom}".strip() or matricule
             if cle_mat not in matricules_cibles:
                 erreurs.append(f"Matricule non autorisé : {matricule}")
                 continue
-            if pd.isna(note):
-                erreurs.append(f"Note manquante pour {ligne.get('Étudiant', matricule)}")
+            if pd.isna(note) and not marque_absent:
+                erreurs.append(f"Note manquante ou absence non indiquée pour {identite}")
                 continue
-            if float(note) < 0 or float(note) > float(bareme):
-                erreurs.append(f"Note hors barème pour {ligne.get('Étudiant', matricule)}")
+            if not pd.isna(note) and (float(note) < 0 or float(note) > float(bareme)):
+                erreurs.append(f"Note hors barème pour {identite}")
                 continue
             notes_finales.append({
                 "matricule": matricule,
-                "etudiant": str(ligne.get("Étudiant", "") or "").strip(),
-                "note": round(float(note), 2),
-                "observation": str(ligne.get("Observation", "") or "").strip(),
+                "nom": nom,
+                "prenom": prenom,
+                "etudiant": identite,
+                "note": None if pd.isna(note) else round(float(note), 2),
+                "absent": absent,
+                "absence_justifiee": absence_justifiee,
+                "observation": _cellule_texte(ligne.get("Observation", "")),
+                "section": _cellule_texte(ligne.get("Section", "")),
+                "groupe": _cellule_texte(ligne.get("Groupe", "")),
             })
+
         if erreurs:
             st.error("Publication bloquée :\n\n" + "\n".join(f"- {e}" for e in erreurs[:20]))
         elif len(notes_finales) != len(etudiants_cibles):
