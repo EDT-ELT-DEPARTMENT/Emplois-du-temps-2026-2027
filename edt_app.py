@@ -28403,7 +28403,7 @@ def afficher_archive_notes_administration():
 
     # Les compteurs portent sur les publications archivées, et non sur le nombre
     # d'étudiants ou de lignes de notes.
-    compteurs = {x: sum(1 for p in publications if _type_pub(p) == x) for x in ("Cours", "TD", "TP", "Examen", "Autre")}
+    compteurs = {x: sum(1 for p in publications if _type_pub(p) == x) for x in ("Cours", "TD", "TP", "Autre")}
     nb_fichiers = 0
     for pub in publications:
         meta = pub.get("fichier_source") or {}
@@ -28414,7 +28414,7 @@ def afficher_archive_notes_administration():
             nb_fichiers += 1
 
     colonnes = st.columns(5)
-    for col, categorie in zip(colonnes, ("Cours", "TD", "TP", "Examen", "Fichiers Excel/CSV")):
+    for col, categorie in zip(colonnes, ("Cours", "TD", "TP", "Fichiers Excel/CSV")):
         valeur = nb_fichiers if categorie == "Fichiers Excel/CSV" else compteurs[categorie]
         col.metric(categorie, f"{valeur:,}".replace(",", " "))
     st.caption(f"{len(publications)} publication(s) archivée(s) · {nb_fichiers} fichier(s) source téléversé(s)")
