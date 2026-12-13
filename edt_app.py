@@ -27672,10 +27672,21 @@ def _notes_charger_etudiants_officiels():
             morceaux = nom.split(maxsplit=1)
             nom_officiel = nom_officiel or (morceaux[0] if morceaux else "")
             prenom_officiel = prenom_officiel or (morceaux[1] if len(morceaux) > 1 else "")
+        # Les formes arabes proviennent du même référentiel officiel que les formes latines.
+        # On ne réalise aucune translittération/traduction automatique : si l'arabe est absent,
+        # on conserve simplement le nom ou prénom latin.
+        nom_arabe = str(fiche.get("nom_arabe", "") or "").strip()
+        prenom_arabe = str(fiche.get("prenom_arabe", "") or "").strip()
+        nom_affichage = f"{nom_officiel} / {nom_arabe}" if nom_arabe else nom_officiel
+        prenom_affichage = f"{prenom_officiel} / {prenom_arabe}" if prenom_arabe else prenom_officiel
         resultat.append({
             "matricule": matricule,
             "nom": nom_officiel,
             "prenom": prenom_officiel,
+            "nom_arabe": nom_arabe,
+            "prenom_arabe": prenom_arabe,
+            "nom_affichage": nom_affichage,
+            "prenom_affichage": prenom_affichage,
             "etudiant": nom,
             "promotion": str(fiche.get("promotion", "") or "").strip(),
             "groupe": str(fiche.get("groupe", "") or "").strip(),
@@ -27974,8 +27985,8 @@ def afficher_saisie_publication_notes(user_data, df_edt):
     lignes_initiales = [
         {
             "Matricule": f["matricule"],
-            "Nom": f.get("nom", ""),
-            "Prénom": f.get("prenom", ""),
+            "Nom": f.get("nom_affichage", f.get("nom", "")),
+            "Prénom": f.get("prenom_affichage", f.get("prenom", "")),
             "Note": None,
             "Absent": "",
             "Absence Justifiée": "",
@@ -28098,6 +28109,7 @@ def afficher_saisie_publication_notes(user_data, df_edt):
     # identité étudiante seulement en colonnes A, B et C.
     modele_buffer = io.BytesIO()
     with pd.ExcelWriter(modele_buffer, engine="openpyxl") as writer:
+        from openpyxl.styles import Alignment as _NotesAlignment
         pd.DataFrame().to_excel(writer, index=False, header=False, sheet_name="noteDataTable1")
         ws_modele = writer.sheets["noteDataTable1"]
         entetes_modele = [
@@ -28108,9 +28120,13 @@ def afficher_saisie_publication_notes(user_data, df_edt):
             ws_modele.cell(row=2, column=col_idx, value=entete)
         for row_idx, fiche in enumerate(etudiants_cibles, start=3):
             ws_modele.cell(row=row_idx, column=1, value=fiche.get("matricule", ""))
-            ws_modele.cell(row=row_idx, column=2, value=fiche.get("nom", ""))
-            ws_modele.cell(row=row_idx, column=3, value=fiche.get("prenom", ""))
+            ws_modele.cell(row=row_idx, column=2, value=fiche.get("nom_affichage", fiche.get("nom", "")))
+            ws_modele.cell(row=row_idx, column=3, value=fiche.get("prenom_affichage", fiche.get("prenom", "")))
             # Les colonnes D à I sont volontairement laissées vides.
+            for col_idx in (2, 3):
+                ws_modele.cell(row=row_idx, column=col_idx).alignment = _NotesAlignment(
+                    horizontal="center", vertical="center", wrap_text=True
+                )
         for col, largeur in {
             "A": 16.43, "B": 27.0, "C": 36.29, "D": 5.71, "E": 8.0,
             "F": 18.43, "G": 18.14, "H": 8.43, "I": 18.0,
