@@ -27564,6 +27564,682 @@ def afficher_ressources_pedagogiques(user_data, df_edt, role="enseignant", previ
                     st.write(pub.get("contenu"))
                 _pedagogie_afficher_fichiers(pub, "etu")
 
+
+
+# =============================================================================
+# NOTES D'EXAMENS / COURS / TD / TP — SAISIE, IMPORT ET PUBLICATION
+# Les publications sont append-only : chaque envoi crée une nouvelle version.
+# Les anciennes publications et tous les historiques de la plateforme restent
+# intacts. Les données sont conservées dans Supabase (JSONB + métadonnées).
+# =============================================================================
+NOTES_EXAMENS_TABLE = "notes_examens"
+NOTES_EXAMENS_BUCKET = "elt-ressources-pedagogiques"
+NOTES_EXAMENS_MAX_FILE_MB = 20
+
+
+def _notes_norm_texte(valeur):
+    """Normalisation stable des noms, promotions et groupes pour les comparaisons."""
+    valeur = unicodedata.normalize("NFKD", str(valeur or "").strip().upper())
+    valeur = "".join(c for c in valeur if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", valeur).strip()
+
+
+def _notes_colonne(df_source, candidats):
+    """Retourne le nom réel d'une colonne à partir de plusieurs libellés possibles."""
+    if df_source is None or not isinstance(df_source, pd.DataFrame):
+        return None
+    index = {_notes_norm_texte(c): c for c in df_source.columns}
+    for candidat in candidats:
+        cle = _notes_norm_texte(candidat)
+        if cle in index:
+            return index[cle]
+    return None
+
+
+def _notes_liste_enseignants(df_contacts, df_edt, nom_connecte, email_connecte):
+    """
+    Construit le répertoire depuis le fichier officiel du personnel.
+    Seuls les enseignants identifiés comme PERMANENT ou VACATAIRE sont proposés.
+    Le compte connecté est conservé dans la liste même si sa fiche est incomplète.
+    """
+    resultat = {}
+    if isinstance(df_contacts, pd.DataFrame) and not df_contacts.empty:
+        c_nom = _notes_colonne(df_contacts, ["NOM", "Nom"])
+        c_pre = _notes_colonne(df_contacts, ["PRÉNOM", "PRENOM", "Prénom"])
+        c_qualite = _notes_colonne(df_contacts, ["Qualité", "Qualite", "Statut"])
+        c_email = _notes_colonne(df_contacts, ["Email", "E-mail", "Courriel"])
+        if c_nom and c_pre and c_qualite:
+            for _, ligne in df_contacts.iterrows():
+                nom = str(ligne.get(c_nom, "") or "").strip()
+                prenom = str(ligne.get(c_pre, "") or "").strip()
+                qualite = str(ligne.get(c_qualite, "") or "").strip()
+                email = str(ligne.get(c_email, "") or "").strip().lower() if c_email else ""
+                qualite_n = _notes_norm_texte(qualite)
+                if not nom or nom.casefold() in {"nan", "none"}:
+                    continue
+                if not any(x in qualite_n for x in ("PERMANENT", "VACATAIRE")):
+                    continue
+                nom_complet = f"{nom} {prenom}".strip()
+                resultat[_notes_norm_texte(nom_complet)] = {
+                    "nom": nom_complet,
+                    "email": email if "@" in email else "",
+                    "qualite": qualite,
+                }
+
+    cle_connecte = _notes_norm_texte(nom_connecte)
+    if cle_connecte and cle_connecte not in resultat:
+        resultat[cle_connecte] = {
+            "nom": str(nom_connecte).strip(),
+            "email": str(email_connecte or "").strip().lower(),
+            "qualite": "Compte connecté",
+        }
+    elif cle_connecte:
+        if email_connecte and not resultat[cle_connecte].get("email"):
+            resultat[cle_connecte]["email"] = str(email_connecte).strip().lower()
+    return sorted(resultat.values(), key=lambda x: x["nom"].casefold())
+
+
+def _notes_charger_etudiants_officiels():
+    """Charge les fiches étudiantes officielles via le référentiel déjà utilisé par la plateforme."""
+    fiches_source = _pfe_charger_etudiants_officiels()
+    if isinstance(fiches_source, dict):
+        fiches = list(fiches_source.values())
+    elif isinstance(fiches_source, list):
+        fiches = fiches_source
+    else:
+        fiches = []
+    resultat = []
+    matricules_vus = set()
+    for fiche in fiches:
+        if not isinstance(fiche, dict):
+            continue
+        conge = str(fiche.get("conge_academique", fiche.get("conge", "")) or "").strip().casefold()
+        if conge in {"oui", "o", "yes", "true", "1"}:
+            continue
+        matricule = str(fiche.get("matricule", "") or "").strip()
+        if not matricule:
+            continue
+        cle = re.sub(r"\s+", "", matricule).upper()
+        if cle in matricules_vus:
+            continue
+        matricules_vus.add(cle)
+        nom = str(fiche.get("nom_complet", "") or "").strip()
+        if not nom:
+            nom = f"{fiche.get('nom', '')} {fiche.get('prenom', '')}".strip()
+        resultat.append({
+            "matricule": matricule,
+            "etudiant": nom,
+            "promotion": str(fiche.get("promotion", "") or "").strip(),
+            "groupe": str(fiche.get("groupe", "") or "").strip(),
+            "sous_groupe": str(fiche.get("sous_groupe", "") or "").strip(),
+        })
+    return resultat
+
+
+def _notes_lire_publications_compte(email_enseignant, nom_enseignant):
+    """Lit l'historique des publications liées au compte sans modifier les enregistrements."""
+    if not MODE_SUPABASE or supabase is None:
+        raise RuntimeError("La connexion Supabase n'est pas disponible.")
+    toutes_publications = []
+    debut = 0
+    taille_page = 500
+    while True:
+        rep = (
+            supabase.table(NOTES_EXAMENS_TABLE)
+            .select("*")
+            .order("created_at", desc=True)
+            .range(debut, debut + taille_page - 1)
+            .execute()
+        )
+        page = rep.data or []
+        toutes_publications.extend(page)
+        if len(page) < taille_page:
+            break
+        debut += taille_page
+
+    email_cible = str(email_enseignant or "").strip().lower()
+    nom_cible = _notes_norm_texte(nom_enseignant)
+    visibles = []
+    for publication in toutes_publications:
+        auteur_email = str(publication.get("enseignant_auteur_email", "") or "").strip().lower()
+        auteur_nom = _notes_norm_texte(publication.get("enseignant_auteur_nom", ""))
+        lie = bool(email_cible and auteur_email == email_cible) or (nom_cible and auteur_nom == nom_cible)
+        concernes = publication.get("enseignants_concernes") or []
+        if isinstance(concernes, str):
+            try:
+                concernes = json.loads(concernes)
+            except Exception:
+                concernes = []
+        for enseignant in concernes:
+            if not isinstance(enseignant, dict):
+                continue
+            ens_email = str(enseignant.get("email", "") or "").strip().lower()
+            ens_nom = _notes_norm_texte(enseignant.get("nom", ""))
+            if (email_cible and ens_email == email_cible) or (nom_cible and ens_nom == nom_cible):
+                lie = True
+                break
+        if lie:
+            visibles.append(publication)
+    return visibles
+
+
+def afficher_saisie_publication_notes(user_data, df_edt):
+    """
+    Espace enseignant pour saisir/importer et publier les notes.
+    La matière doit correspondre à une affectation EDT de l'enseignant connecté
+    ou d'un collègue explicitement sélectionné dans le répertoire du personnel.
+    """
+    import uuid as _uuid_notes
+    from pathlib import Path as _Path_notes
+    from datetime import datetime as _datetime_notes
+
+    st.markdown("## 📊 Saisie et publication des notes")
+    st.caption(
+        "Les matières sont chargées depuis l'emploi du temps. Les étudiants sont "
+        "issus du fichier officiel et filtrés par promotion, groupe et sous-groupe. "
+        "Chaque publication est conservée dans l'historique."
+    )
+
+    if not MODE_SUPABASE or supabase is None:
+        st.error("La publication des notes exige une connexion Supabase active. Aucun enregistrement local temporaire ne sera présenté comme publié.")
+        return
+
+    nom_auteur = str(user_data.get("nom_officiel", "") or "").strip()
+    email_auteur = str(user_data.get("email", "") or "").strip().lower()
+    if not nom_auteur:
+        st.error("Le compte enseignant ne contient pas de nom officiel.")
+        return
+    if not isinstance(df_edt, pd.DataFrame) or df_edt.empty:
+        st.error("Les données EDT ne sont pas disponibles.")
+        return
+    colonnes_requises = ["Enseignants", "Enseignements", "Promotion"]
+    manquantes = [c for c in colonnes_requises if c not in df_edt.columns]
+    if manquantes:
+        st.error("Colonnes EDT manquantes : " + ", ".join(manquantes))
+        return
+
+    repertoire = _notes_liste_enseignants(
+        df_contacts if isinstance(df_contacts, pd.DataFrame) else pd.DataFrame(),
+        df_edt,
+        nom_auteur,
+        email_auteur,
+    )
+    enseignants_par_nom = {x["nom"]: x for x in repertoire}
+    noms_disponibles = list(enseignants_par_nom.keys())
+    auteur_canonique = next(
+        (x["nom"] for x in repertoire if _notes_norm_texte(x["nom"]) == _notes_norm_texte(nom_auteur)),
+        nom_auteur,
+    )
+
+    st.markdown("### 1. Enseignant(s) concerné(s)")
+    st.info(
+        "Votre compte reste enregistré comme auteur de la publication. "
+        "Vous pouvez ajouter un ou plusieurs collègues permanents ou vacataires "
+        "pour lesquels vous déposez les notes."
+    )
+    selection_enseignants = st.multiselect(
+        "Enseignant(s) concerné(s) — sélection multiple",
+        options=noms_disponibles,
+        default=[auteur_canonique] if auteur_canonique in noms_disponibles else [],
+        key="notes_enseignants_concernes_v1",
+        placeholder="Rechercher un enseignant permanent ou vacataire…",
+    )
+    enseignants_concernes_noms = list(selection_enseignants)
+    if auteur_canonique not in enseignants_concernes_noms:
+        enseignants_concernes_noms.insert(0, auteur_canonique)
+    enseignants_concernes = [
+        {
+            "nom": enseignants_par_nom.get(n, {}).get("nom", n),
+            "email": enseignants_par_nom.get(n, {}).get("email", ""),
+            "qualite": enseignants_par_nom.get(n, {}).get("qualite", ""),
+        }
+        for n in enseignants_concernes_noms
+    ]
+
+    df_source = df_edt.copy()
+    masque_affectations = pd.Series(False, index=df_source.index)
+    for nom_enseignant_cible in enseignants_concernes_noms:
+        masque_affectations = masque_affectations | _masque_enseignant(
+            df_source["Enseignants"], nom_enseignant_cible
+        )
+    df_affectations = df_source[masque_affectations].copy()
+
+    if df_affectations.empty:
+        st.warning("Aucune matière EDT n'est associée aux enseignants sélectionnés.")
+        return
+
+    promotions = sorted({
+        str(v).strip() for v in df_affectations["Promotion"].dropna()
+        if str(v).strip() and str(v).strip().casefold() not in {"nan", "none", "non défini", "non defini"}
+    }, key=str.casefold)
+    if not promotions:
+        st.warning("Aucune promotion n'est associée aux affectations sélectionnées.")
+        return
+
+    st.markdown("### 2. Matière et périmètre des étudiants")
+    promotion = st.selectbox("Promotion", promotions, key="notes_promotion_v1")
+    df_promo = df_affectations[
+        df_affectations["Promotion"].fillna("").astype(str).str.strip() == promotion
+    ].copy()
+    c_code = _notes_colonne(df_promo, ["Code", "Type", "Nature"])
+    if c_code:
+        df_promo["__notes_code"] = df_promo[c_code].fillna("").astype(str).str.strip()
+    else:
+        df_promo["__notes_code"] = ""
+
+    c_matiere = _notes_colonne(df_promo, ["Enseignements", "Enseignement", "Matière", "Matiere"])
+    matieres = []
+    if c_matiere:
+        for _, ligne in df_promo.iterrows():
+            matiere = str(ligne.get(c_matiere, "") or "").strip()
+            code = str(ligne.get("__notes_code", "") or "").strip()
+            if matiere and matiere.casefold() not in {"nan", "none", "non défini", "non defini"}:
+                cle = (matiere, code)
+                if cle not in matieres:
+                    matieres.append(cle)
+    matieres.sort(key=lambda x: (x[0].casefold(), x[1].casefold()))
+    if not matieres:
+        st.warning("Aucune matière n'est disponible pour cette promotion.")
+        return
+
+    labels_matieres = [
+        f"{matiere} — {code}" if code else matiere
+        for matiere, code in matieres
+    ]
+    correspondance_matieres = {labels_matieres[i]: matieres[i] for i in range(len(matieres))}
+    matiere_label = st.selectbox("Matière / enseignement", labels_matieres, key="notes_matiere_v1")
+    matiere, code_edt = correspondance_matieres[matiere_label]
+    df_matiere = df_promo[
+        df_promo[c_matiere].fillna("").astype(str).str.strip() == matiere
+    ].copy()
+    if code_edt:
+        df_matiere = df_matiere[df_matiere["__notes_code"] == code_edt]
+
+    # Vérification de l'affectation : au moins un enseignant concerné doit être présent.
+    c_ens = _notes_colonne(df_matiere, ["Enseignants", "Enseignant"])
+    enseignants_affectes = sorted({
+        str(v).strip() for v in df_matiere[c_ens].dropna()
+        if str(v).strip()
+    }) if c_ens else []
+    if not enseignants_affectes:
+        st.error("Aucun enseignant affecté n'est identifié pour cette matière.")
+        return
+
+    type_evaluation = st.selectbox(
+        "Nature de la note",
+        ["Examen", "Cours", "TD", "TP"],
+        key="notes_type_evaluation_v1",
+        help="Choisissez la catégorie de notes à publier. La matière et son code restent issus de l'EDT.",
+    )
+
+    fiches = _notes_charger_etudiants_officiels()
+    fiches_promo = [
+        f for f in fiches
+        if _notes_norm_texte(f.get("promotion")) == _notes_norm_texte(promotion)
+    ]
+    if not fiches_promo:
+        st.error(f"Aucun étudiant officiel trouvé pour la promotion {promotion}.")
+        return
+
+    groupes = sorted({
+        str(f.get("groupe", "")).strip() for f in fiches_promo
+        if str(f.get("groupe", "")).strip() and str(f.get("groupe", "")).strip().casefold() not in {"nan", "none"}
+    }, key=str.casefold)
+    sous_groupes = sorted({
+        str(f.get("sous_groupe", "")).strip() for f in fiches_promo
+        if str(f.get("sous_groupe", "")).strip() and str(f.get("sous_groupe", "")).strip().casefold() not in {"nan", "none"}
+    }, key=str.casefold)
+
+    portee = st.radio(
+        "Périmètre de publication",
+        ["Toute la promotion", "Un groupe", "Un sous-groupe"],
+        horizontal=True,
+        key="notes_portee_v1",
+    )
+    groupe_choisi = ""
+    sous_groupe_choisi = ""
+    if portee == "Un groupe":
+        if not groupes:
+            st.error("Aucun groupe n'est renseigné dans le fichier officiel des étudiants.")
+            return
+        groupe_choisi = st.selectbox("Groupe", groupes, key="notes_groupe_v1")
+    elif portee == "Un sous-groupe":
+        if not sous_groupes:
+            st.error("Aucun sous-groupe n'est renseigné dans le fichier officiel des étudiants.")
+            return
+        sous_groupe_choisi = st.selectbox("Sous-groupe", sous_groupes, key="notes_sous_groupe_v1")
+        # Conserver le groupe parent lorsque le code SG permet de l'identifier.
+        m_sg = re.search(r"SG\s*[-_. ]?\s*(\d+)", sous_groupe_choisi, flags=re.I)
+        if m_sg and len(m_sg.group(1)) >= 2:
+            groupe_choisi = "G" + str(int(m_sg.group(1)[0]))
+
+    def _notes_code_groupe(v):
+        m = re.search(r"(?:G(?:ROUPE)?\s*[-_. ]?\s*)(\d+)", str(v or ""), flags=re.I)
+        return "G" + str(int(m.group(1))) if m else _notes_norm_texte(v)
+
+    def _notes_code_sg(v):
+        m = re.search(r"SG\s*[-_. ]?\s*(\d+)", str(v or ""), flags=re.I)
+        return "SG" + str(int(m.group(1))) if m else _notes_norm_texte(v)
+
+    etudiants_cibles = []
+    for fiche in fiches_promo:
+        if groupe_choisi and _notes_code_groupe(fiche.get("groupe")) != _notes_code_groupe(groupe_choisi):
+            continue
+        if sous_groupe_choisi and _notes_code_sg(fiche.get("sous_groupe")) != _notes_code_sg(sous_groupe_choisi):
+            continue
+        etudiants_cibles.append(fiche)
+    etudiants_cibles.sort(key=lambda f: f.get("etudiant", "").casefold())
+    if not etudiants_cibles:
+        st.error("Aucun étudiant ne correspond à ce périmètre. Vérifiez le groupe et le sous-groupe dans le fichier officiel.")
+        return
+
+    libelle_portee = (
+        f"Sous-groupe {sous_groupe_choisi}" if sous_groupe_choisi
+        else f"Groupe {groupe_choisi}" if groupe_choisi
+        else "Toute la promotion"
+    )
+    st.success(
+        f"**{len(etudiants_cibles)} étudiant(s)** correspondant à "
+        f"**{promotion} — {libelle_portee}**."
+    )
+    st.caption("Les étudiants en congé académique sont exclus du périmètre.")
+
+    st.markdown("### 3. Saisie ou téléversement des notes")
+    bareme = st.number_input(
+        "Note maximale",
+        min_value=1.0,
+        max_value=100.0,
+        value=20.0,
+        step=1.0,
+        key="notes_bareme_v1",
+    )
+
+    lignes_initiales = [
+        {
+            "Matricule": f["matricule"],
+            "Étudiant": f["etudiant"],
+            "Note": None,
+            "Observation": "",
+        }
+        for f in etudiants_cibles
+    ]
+    df_notes = pd.DataFrame(lignes_initiales)
+
+    fichier_notes = st.file_uploader(
+        "Téléverser un fichier de notes Excel ou CSV",
+        type=["xlsx", "xls", "csv"],
+        key="notes_fichier_import_v1",
+        help="Colonnes attendues : Matricule et Note. Le nom de l'étudiant est facultatif. Les lignes sont rapprochées par matricule.",
+    )
+    if fichier_notes is not None:
+        try:
+            octets_notes = fichier_notes.getvalue()
+            if len(octets_notes) > NOTES_EXAMENS_MAX_FILE_MB * 1024 * 1024:
+                st.error(f"Le fichier dépasse {NOTES_EXAMENS_MAX_FILE_MB} Mo.")
+                return
+            if str(fichier_notes.name).lower().endswith(".csv"):
+                try:
+                    df_import = pd.read_csv(io.BytesIO(octets_notes), dtype=str, sep=None, engine="python")
+                except Exception:
+                    df_import = pd.read_csv(io.BytesIO(octets_notes), dtype=str, encoding="latin-1")
+            else:
+                df_import = pd.read_excel(io.BytesIO(octets_notes), dtype=str)
+            df_import.columns = [str(c).strip() for c in df_import.columns]
+            c_mat_import = _notes_colonne(df_import, ["Matricule", "Mat. Etudiant", "Matricule étudiant", "Matricule etudiant"])
+            c_note_import = _notes_colonne(df_import, ["Note", "Note / 20", "Moyenne", "Résultat", "Resultat"])
+            c_obs_import = _notes_colonne(df_import, ["Observation", "Remarque", "Commentaire"])
+            if not c_mat_import or not c_note_import:
+                st.error("Le fichier doit contenir au minimum les colonnes Matricule et Note.")
+            else:
+                map_import = {}
+                doublons_import = set()
+                for _, ligne in df_import.iterrows():
+                    mat = re.sub(r"\s+", "", str(ligne.get(c_mat_import, "") or "")).upper()
+                    if not mat:
+                        continue
+                    if mat in map_import:
+                        doublons_import.add(mat)
+                    map_import[mat] = {
+                        "note": pd.to_numeric(ligne.get(c_note_import), errors="coerce"),
+                        "observation": str(ligne.get(c_obs_import, "") or "").strip() if c_obs_import else "",
+                    }
+                if doublons_import:
+                    st.warning(f"{len(doublons_import)} matricule(s) apparaissent plusieurs fois dans le fichier. La dernière ligne sera utilisée.")
+                for idx, ligne in df_notes.iterrows():
+                    mat = re.sub(r"\s+", "", str(ligne["Matricule"])).upper()
+                    if mat in map_import:
+                        df_notes.at[idx, "Note"] = map_import[mat]["note"]
+                        df_notes.at[idx, "Observation"] = map_import[mat]["observation"]
+                nb_correspondances = sum(
+                    1 for mat in map_import
+                    if mat in {re.sub(r"\s+", "", str(x)).upper() for x in df_notes["Matricule"]}
+                )
+                nb_inconnus = max(0, len(map_import) - nb_correspondances)
+                st.success(f"{nb_correspondances} étudiant(s) rapproché(s) par matricule.")
+                if nb_inconnus:
+                    st.warning(f"{nb_inconnus} matricule(s) du fichier ne correspondent pas à cette promotion / ce groupe / sous-groupe et seront ignorés.")
+        except Exception as exc:
+            st.error(f"Lecture du fichier impossible : {exc}")
+            return
+
+    st.caption("Vous pouvez compléter ou corriger les notes directement dans le tableau après import.")
+    df_edite = st.data_editor(
+        df_notes,
+        use_container_width=True,
+        hide_index=True,
+        num_rows="fixed",
+        disabled=["Matricule", "Étudiant"],
+        column_config={
+            "Matricule": st.column_config.TextColumn("Matricule"),
+            "Étudiant": st.column_config.TextColumn("Nom et prénom"),
+            "Note": st.column_config.NumberColumn(
+                "Note",
+                min_value=0.0,
+                max_value=float(bareme),
+                step=0.25,
+                format="%.2f",
+            ),
+            "Observation": st.column_config.TextColumn("Observation"),
+        },
+        key="notes_tableau_saisie_v1",
+    )
+
+    modele = pd.DataFrame([
+        {"Matricule": f["matricule"], "Étudiant": f["etudiant"], "Note": "", "Observation": ""}
+        for f in etudiants_cibles
+    ])
+    modele_buffer = io.BytesIO()
+    with pd.ExcelWriter(modele_buffer, engine="openpyxl") as writer:
+        modele.to_excel(writer, index=False, sheet_name="Notes")
+        ws_modele = writer.sheets["Notes"]
+        ws_modele.freeze_panes = "A2"
+        ws_modele.auto_filter.ref = ws_modele.dimensions
+        for col, largeur in {"A": 22, "B": 42, "C": 14, "D": 35}.items():
+            ws_modele.column_dimensions[col].width = largeur
+    st.download_button(
+        "📥 Télécharger le modèle Excel de cette liste",
+        data=modele_buffer.getvalue(),
+        file_name=f"Modele_Notes_{promotion}_{type_evaluation}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="notes_modele_excel_v1",
+    )
+
+    notes_non_vides = pd.to_numeric(df_edite["Note"], errors="coerce")
+    nb_notes = int(notes_non_vides.notna().sum())
+    st.metric("Notes renseignées", f"{nb_notes} / {len(df_edite)}")
+
+    st.markdown("### 4. Publication")
+    commentaire_publication = st.text_area(
+        "Commentaire facultatif",
+        placeholder="Ex. Session normale — examen de janvier 2027.",
+        key="notes_commentaire_publication_v1",
+    )
+    confirmer_publication = st.checkbox(
+        "Je confirme avoir vérifié les matricules, les étudiants et les notes.",
+        key="notes_confirmation_publication_v1",
+    )
+    if st.button(
+        "📤 Publier et archiver cette version des notes",
+        type="primary",
+        use_container_width=True,
+        disabled=not confirmer_publication,
+        key="notes_publier_btn_v1",
+    ):
+        erreurs = []
+        notes_finales = []
+        matricules_cibles = {
+            re.sub(r"\s+", "", str(f["matricule"])).upper()
+            for f in etudiants_cibles
+        }
+        for _, ligne in df_edite.iterrows():
+            matricule = str(ligne.get("Matricule", "") or "").strip()
+            cle_mat = re.sub(r"\s+", "", matricule).upper()
+            note = pd.to_numeric(ligne.get("Note"), errors="coerce")
+            if cle_mat not in matricules_cibles:
+                erreurs.append(f"Matricule non autorisé : {matricule}")
+                continue
+            if pd.isna(note):
+                erreurs.append(f"Note manquante pour {ligne.get('Étudiant', matricule)}")
+                continue
+            if float(note) < 0 or float(note) > float(bareme):
+                erreurs.append(f"Note hors barème pour {ligne.get('Étudiant', matricule)}")
+                continue
+            notes_finales.append({
+                "matricule": matricule,
+                "etudiant": str(ligne.get("Étudiant", "") or "").strip(),
+                "note": round(float(note), 2),
+                "observation": str(ligne.get("Observation", "") or "").strip(),
+            })
+        if erreurs:
+            st.error("Publication bloquée :\n\n" + "\n".join(f"- {e}" for e in erreurs[:20]))
+        elif len(notes_finales) != len(etudiants_cibles):
+            st.error("Le nombre de notes validées ne correspond pas à l'effectif ciblé. Publication annulée.")
+        else:
+            publication_id = str(_uuid_notes.uuid4())
+            source_meta = None
+            chemin_source = None
+            try:
+                # Conservation facultative du fichier d'origine dans le bucket privé existant.
+                if fichier_notes is not None:
+                    extension = _Path_notes(fichier_notes.name).suffix.lower()
+                    chemin_source = f"notes_examens/{publication_id}/source{extension}"
+                    supabase.storage.from_(NOTES_EXAMENS_BUCKET).upload(
+                        chemin_source,
+                        fichier_notes.getvalue(),
+                        file_options={
+                            "content-type": fichier_notes.type or "application/octet-stream",
+                            "upsert": "false",
+                        },
+                    )
+                    source_meta = {
+                        "nom": _Path_notes(fichier_notes.name).name,
+                        "chemin": chemin_source,
+                        "taille": int(fichier_notes.size),
+                        "mime": fichier_notes.type or "application/octet-stream",
+                    }
+
+                maintenant = _datetime_notes.now().astimezone().isoformat()
+                payload_notes = {
+                    "id": publication_id,
+                    "annee_universitaire": "2026-2027",
+                    "enseignant_auteur_nom": nom_auteur,
+                    "enseignant_auteur_email": email_auteur,
+                    "enseignants_concernes": enseignants_concernes,
+                    "enseignants_affectes_edt": enseignants_affectes,
+                    "promotion": promotion,
+                    "matiere": matiere,
+                    "code_edt": code_edt,
+                    "type_evaluation": type_evaluation,
+                    "bareme": float(bareme),
+                    "portee": portee,
+                    "groupe": groupe_choisi or None,
+                    "sous_groupe": sous_groupe_choisi or None,
+                    "effectif": len(notes_finales),
+                    "notes": notes_finales,
+                    "commentaire": commentaire_publication.strip(),
+                    "fichier_source": source_meta,
+                    "statut": "Publié",
+                    "created_at": maintenant,
+                }
+                supabase.table(NOTES_EXAMENS_TABLE).insert(payload_notes).execute()
+                st.success(
+                    f"Publication enregistrée : {len(notes_finales)} note(s) — "
+                    f"{matiere} — {promotion} — {libelle_portee}. "
+                    f"Référence : {publication_id}"
+                )
+                st.session_state["notes_derniere_publication"] = publication_id
+                st.rerun()
+            except Exception as exc:
+                if chemin_source:
+                    try:
+                        supabase.storage.from_(NOTES_EXAMENS_BUCKET).remove([chemin_source])
+                    except Exception:
+                        pass
+                st.error(
+                    "La publication n'a pas été enregistrée. Vérifiez que la migration SQL "
+                    f"de la table {NOTES_EXAMENS_TABLE} a été exécutée. Détail : {exc}"
+                )
+
+    st.divider()
+    st.markdown("### 5. Historique des notes publiées")
+    try:
+        historique = _notes_lire_publications_compte(email_auteur, nom_auteur)
+    except Exception as exc:
+        historique = []
+        st.error(f"Impossible de charger l'historique des notes : {exc}")
+
+    if not historique:
+        st.info("Aucune publication de notes n'est encore associée à votre compte.")
+    else:
+        lignes_hist = []
+        for publication in historique:
+            lignes_hist.append({
+                "Date": str(publication.get("created_at", ""))[:19].replace("T", " "),
+                "Promotion": publication.get("promotion", ""),
+                "Matière": publication.get("matiere", ""),
+                "Nature": publication.get("type_evaluation", ""),
+                "Périmètre": publication.get("sous_groupe") or publication.get("groupe") or "Toute la promotion",
+                "Effectif": publication.get("effectif", 0),
+                "Auteur": publication.get("enseignant_auteur_nom", ""),
+                "Statut": publication.get("statut", ""),
+            })
+        st.dataframe(pd.DataFrame(lignes_hist), use_container_width=True, hide_index=True)
+        for publication in historique:
+            date_pub = str(publication.get("created_at", ""))[:16].replace("T", " ")
+            titre_hist = (
+                f"{publication.get('matiere', 'Matière')} · {publication.get('promotion', '')} · "
+                f"{publication.get('type_evaluation', '')} · {date_pub}"
+            )
+            with st.expander(titre_hist):
+                st.caption(
+                    f"Auteur : {publication.get('enseignant_auteur_nom', '')} · "
+                    f"Enseignants concernés : {', '.join(x.get('nom', '') for x in (publication.get('enseignants_concernes') or []) if isinstance(x, dict))}"
+                )
+                notes_pub = publication.get("notes") or []
+                if isinstance(notes_pub, str):
+                    try:
+                        notes_pub = json.loads(notes_pub)
+                    except Exception:
+                        notes_pub = []
+                st.dataframe(pd.DataFrame(notes_pub), use_container_width=True, hide_index=True)
+                fichier_source = publication.get("fichier_source") or {}
+                if isinstance(fichier_source, dict) and fichier_source.get("chemin"):
+                    try:
+                        contenu_source = supabase.storage.from_(NOTES_EXAMENS_BUCKET).download(fichier_source["chemin"])
+                        if hasattr(contenu_source, "read"):
+                            contenu_source = contenu_source.read()
+                        st.download_button(
+                            f"📥 Télécharger le fichier source : {fichier_source.get('nom', 'Notes')}",
+                            data=contenu_source,
+                            file_name=fichier_source.get("nom", "Notes"),
+                            mime=fichier_source.get("mime", "application/octet-stream"),
+                            key=f"notes_hist_source_{publication.get('id')}",
+                        )
+                    except Exception as exc:
+                        st.warning(f"Fichier source non disponible : {exc}")
+
+
+
 PFE_OPTION_TOUTES_PROMOTIONS = "Toutes les promotions éligibles"
 PFE_VALEUR_TOUTES_PROMOTIONS = "TOUTES"
 
@@ -28876,6 +29552,7 @@ TEACHER_NAV = {
     ],
     "Ressources pédagogiques": [
         ("Dépôt des cours, TD, TP et annonces", "📚 Ressources pédagogiques"),
+        ("Saisie et publication des notes", "📊 Saisie et publication des notes"),
         ("Répertoire des matières", "📚 Répertoire des Matières"),
     ],
 }
@@ -48383,6 +49060,8 @@ if df is not None:
             )
     elif portail == "📚 Ressources pédagogiques" and espace_choisi == "Enseignant":
         afficher_ressources_pedagogiques(user, df, role="enseignant")
+    elif portail == "📊 Saisie et publication des notes" and espace_choisi == "Enseignant":
+        afficher_saisie_publication_notes(user, df)
     elif portail == "🎓 Gestion PFE Enseignant":
         _pfe_rendre_page_enseignant(
             user.get("nom_officiel", ""),
