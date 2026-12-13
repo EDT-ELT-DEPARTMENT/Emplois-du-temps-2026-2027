@@ -27673,6 +27673,56 @@ def _notes_colonne(df_source, candidats):
     return None
 
 
+def _notes_nature_depuis_enseignement(enseignement):
+    """Déduit Cours/TD/TP du préfixe de la colonne EDT « Enseignements »."""
+    valeur = _notes_norm_texte(enseignement)
+    # Les variantes avec espace, tiret, deux-points ou underscore sont acceptées.
+    correspondance = re.match(r"^(COURS|TD|TP)(?:\s*[-–—_:]\s*|\s+|$)", valeur)
+    if not correspondance:
+        return ""
+    return correspondance.group(1).title()
+
+
+def _notes_supprimer_publication(client_notes, publication, email_demandeur="", nom_demandeur="", admin=False):
+    """Suppression définitive d'une publication, avec contrôle d'auteur hors administration."""
+    publication_id = str(publication.get("id", "") or "").strip()
+    if not publication_id:
+        raise ValueError("Identifiant de publication absent.")
+    auteur_email = str(publication.get("enseignant_auteur_email", "") or "").strip().lower()
+    auteur_nom = _notes_norm_texte(publication.get("enseignant_auteur_nom", ""))
+    demandeur_email = str(email_demandeur or "").strip().lower()
+    demandeur_nom = _notes_norm_texte(nom_demandeur)
+    est_auteur = bool(demandeur_email and auteur_email and demandeur_email == auteur_email)
+    if not auteur_email:
+        est_auteur = bool(demandeur_nom and auteur_nom == demandeur_nom)
+    if not admin and not est_auteur:
+        raise PermissionError("Seul l'enseignant auteur peut supprimer cette publication.")
+
+    # Supprimer d'abord l'enregistrement en appliquant le filtre d'auteur côté serveur.
+    requete = client_notes.table(NOTES_EXAMENS_TABLE).delete().eq("id", publication_id)
+    if not admin:
+        if demandeur_email:
+            requete = requete.eq("enseignant_auteur_email", demandeur_email)
+        else:
+            requete = requete.eq("enseignant_auteur_nom", publication.get("enseignant_auteur_nom", ""))
+    requete.execute()
+
+    # Le fichier source privé est supprimé s'il existe. L'absence du fichier ne
+    # rétablit pas la publication déjà supprimée.
+    meta = publication.get("fichier_source") or {}
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except Exception:
+            meta = {}
+    chemin = meta.get("chemin") if isinstance(meta, dict) else None
+    if chemin:
+        try:
+            client_notes.storage.from_(NOTES_EXAMENS_BUCKET).remove([chemin])
+        except Exception:
+            pass
+
+
 def _notes_liste_enseignants(df_contacts, df_edt, nom_connecte, email_connecte):
     """
     Construit le répertoire depuis le fichier officiel du personnel.
@@ -27965,12 +28015,21 @@ def afficher_saisie_publication_notes(user_data, df_edt):
         st.error("Aucun enseignant affecté n'est identifié pour cette matière.")
         return
 
-    type_evaluation = st.selectbox(
-        "Nature de la note",
-        ["Cours", "TD", "TP"],
-        key="notes_type_evaluation_v1",
-        help="Choisissez uniquement Cours, TD ou TP. La matière et son code restent issus de l'EDT.",
-    )
+    # La nature est imposée par le libellé exact de la colonne « Enseignements ».
+    # On ne laisse plus l'enseignant choisir une nature différente de l'EDT.
+    type_evaluation = _notes_nature_depuis_enseignement(matiere)
+    if not type_evaluation:
+        st.error(
+            f"Nature indéterminée pour « {matiere} ». Le libellé de la colonne "
+            "Enseignements doit commencer par Cours-, TD- ou TP-. "
+            "Aucune publication ne peut être créée pour cette ligne EDT."
+        )
+        st.dataframe(
+            pd.DataFrame([{"Enseignement EDT": matiere, "Nature reconnue": "Non déterminée"}]),
+            use_container_width=True, hide_index=True,
+        )
+        return
+    st.info(f"**Nature de note déterminée automatiquement : {type_evaluation}** · Source : colonne « Enseignements » du fichier EDT.")
 
     fiches = _notes_charger_etudiants_officiels()
     fiches_promo = [
@@ -28355,8 +28414,8 @@ def afficher_saisie_publication_notes(user_data, df_edt):
     st.markdown("### 5. Historique des notes publiées")
     st.caption(
         "L'historique se actualise automatiquement toutes les 15 secondes. "
-        "Vous pouvez annuler vos propres publications ; elles restent archivées "
-        "et téléchargeables par l'administration."
+        "Vous pouvez annuler vos publications (conservation en archive) ou les supprimer "
+        "définitivement après confirmation."
     )
 
     def _notes_rendre_historique_enseignant():
@@ -28377,20 +28436,21 @@ def afficher_saisie_publication_notes(user_data, df_edt):
                 "Date": str(publication.get("created_at", ""))[:19].replace("T", " "),
                 "Promotion": publication.get("promotion", ""),
                 "Matière": publication.get("matiere", ""),
-                "Nature": publication.get("type_evaluation", ""),
+                "Nature": _notes_nature_depuis_enseignement(publication.get("matiere", "")) or publication.get("type_evaluation", ""),
                 "Périmètre": publication.get("sous_groupe") or publication.get("groupe") or "Toute la promotion",
                 "Effectif": publication.get("effectif", 0),
                 "Auteur": publication.get("enseignant_auteur_nom", ""),
                 "Statut": statut,
             })
-        st.dataframe(pd.DataFrame(lignes_hist), use_container_width=True, hide_index=True)
+        df_historique_enseignant = pd.DataFrame(lignes_hist)
+        st.table(df_historique_enseignant)
 
         for publication in historique:
             date_pub = str(publication.get("created_at", ""))[:16].replace("T", " ")
             statut_pub = str(publication.get("statut", "Publié") or "Publié")
             titre_hist = (
                 f"{publication.get('matiere', 'Matière')} · {publication.get('promotion', '')} · "
-                f"{publication.get('type_evaluation', '')} · {date_pub} · {statut_pub}"
+                f"{_notes_nature_depuis_enseignement(publication.get('matiere', '')) or publication.get('type_evaluation', '')} · {date_pub} · {statut_pub}"
             )
             with st.expander(titre_hist):
                 st.caption(
@@ -28415,7 +28475,10 @@ def afficher_saisie_publication_notes(user_data, df_edt):
                     except Exception:
                         notes_pub = []
                 df_notes_historique = _notes_dataframe_modele(notes_pub)
-                st.dataframe(df_notes_historique, use_container_width=True, hide_index=True)
+                if df_notes_historique.empty:
+                    st.info("Cette publication ne contient aucune ligne de note exploitable.")
+                else:
+                    st.table(df_notes_historique)
                 st.download_button(
                     "📥 Télécharger les notes publiées (Excel — ordre du modèle)",
                     data=_notes_excel_modele(notes_pub, "Notes"),
@@ -28495,6 +28558,35 @@ def afficher_saisie_publication_notes(user_data, df_edt):
                         except Exception as exc:
                             st.error(f"Annulation impossible : {exc}")
 
+                # Suppression définitive distincte de l'annulation, réservée à l'auteur.
+                if compte_est_auteur:
+                    st.divider()
+                    st.warning(
+                        "La suppression définitive retire cette publication de l'historique "
+                        "enseignant et de l'archive administrative, ainsi que son fichier source."
+                    )
+                    confirmer_suppression = st.checkbox(
+                        "Je confirme la suppression définitive de cette publication",
+                        key=f"notes_supprimer_confirmer_{publication.get('id')}",
+                    )
+                    if st.button(
+                        "🗑️ Supprimer définitivement cette publication",
+                        key=f"notes_supprimer_btn_{publication.get('id')}",
+                        type="secondary",
+                        disabled=not confirmer_suppression,
+                    ):
+                        try:
+                            _notes_supprimer_publication(
+                                client_notes, publication,
+                                email_demandeur=email_auteur,
+                                nom_demandeur=nom_auteur,
+                                admin=False,
+                            )
+                            st.success("Publication supprimée de l'historique et de l'archive.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Suppression impossible : {exc}")
+
     # Streamlit 1.67 prend en charge les fragments périodiques : seul l'historique
     # est relu toutes les 15 secondes, sans recharger le reste du compte enseignant.
     if hasattr(st, "fragment"):
@@ -28556,7 +28648,7 @@ def _notes_admin_telecharger_publication(publication, cle):
 def afficher_archive_notes_administration():
     """Vue administrative centralisée des dépôts, fichiers sources et compteurs."""
     st.markdown("## 🗂️ Historique et archive des dépôts de notes")
-    st.caption("Archive centralisée en lecture seule. Chaque publication est conservée séparément, avec son fichier source lorsqu'il a été téléversé.")
+    st.caption("Archive centralisée des publications, notes et fichiers sources. L'administration peut consulter et supprimer définitivement un dépôt après confirmation.")
     try:
         _notes_client_supabase_admin()
     except Exception as exc:
@@ -28569,6 +28661,10 @@ def afficher_archive_notes_administration():
         return
 
     def _type_pub(pub):
+        # Priorité au préfixe de l'enseignement EDT, y compris pour les anciennes publications.
+        nature_edt = _notes_nature_depuis_enseignement(pub.get("matiere", ""))
+        if nature_edt:
+            return nature_edt
         valeur = _notes_norm_texte(pub.get("type_evaluation", ""))
         if valeur in {"COURS", "TD", "TP"}:
             return valeur.title()
@@ -28649,7 +28745,8 @@ def afficher_archive_notes_administration():
                     "Fichier source": ((pub.get("fichier_source") or {}).get("nom", "") if isinstance(pub.get("fichier_source") or {}, dict) else ""),
                     "Référence": pub.get("id", ""),
                 })
-            st.dataframe(pd.DataFrame(lignes), use_container_width=True, hide_index=True)
+            df_table_admin = pd.DataFrame(lignes)
+            st.table(df_table_admin)
             for i, pub in enumerate(groupe):
                 date_pub = str(pub.get("created_at", ""))[:16].replace("T", " ")
                 titre = f"{pub.get('matiere','Matière')} · {pub.get('promotion','')} · {pub.get('enseignant_auteur_nom','')} · {date_pub}"
@@ -28674,7 +28771,7 @@ def afficher_archive_notes_administration():
                         except Exception: notes = []
                     if notes:
                         df_notes = _notes_dataframe_modele(notes)
-                        st.dataframe(df_notes, use_container_width=True, hide_index=True)
+                        st.table(df_notes)
                         try:
                             st.download_button(
                                 "📥 Télécharger les notes publiées (Excel — ordre du modèle)",
@@ -28686,6 +28783,28 @@ def afficher_archive_notes_administration():
                         except Exception as exc:
                             st.warning(f"Export Excel des notes indisponible : {exc}")
                     _notes_admin_telecharger_publication(pub, f"notes_admin_source_{pub.get('id')}_{i}")
+                    st.divider()
+                    st.warning(
+                        "La suppression définitive retire le dépôt de Supabase et son fichier source "
+                        "du stockage privé. Cette opération n'est pas réversible."
+                    )
+                    confirmer_suppression_admin = st.checkbox(
+                        "Je confirme la suppression définitive de ce dépôt",
+                        key=f"notes_admin_supprimer_confirmer_{pub.get('id')}",
+                    )
+                    if st.button(
+                        "🗑️ Supprimer définitivement ce dépôt",
+                        key=f"notes_admin_supprimer_btn_{pub.get('id')}",
+                        disabled=not confirmer_suppression_admin,
+                        type="secondary",
+                    ):
+                        try:
+                            client_admin_notes = _notes_client_supabase_admin()
+                            _notes_supprimer_publication(client_admin_notes, pub, admin=True)
+                            st.success("Dépôt supprimé définitivement.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Suppression administrative impossible : {exc}")
 
 
 PFE_OPTION_TOUTES_PROMOTIONS = "Toutes les promotions éligibles"
