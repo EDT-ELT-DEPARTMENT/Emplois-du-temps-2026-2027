@@ -27886,7 +27886,7 @@ def afficher_saisie_publication_notes(user_data, df_edt):
 
     type_evaluation = st.selectbox(
         "Nature de la note",
-        ["Examen", "Cours", "TD", "TP"],
+        ["Cours", "TD", "TP"],
         key="notes_type_evaluation_v1",
         help="Choisissez la catégorie de notes à publier. La matière et son code restent issus de l'EDT.",
     )
