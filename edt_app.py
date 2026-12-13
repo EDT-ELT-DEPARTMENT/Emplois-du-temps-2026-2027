@@ -27577,6 +27577,31 @@ NOTES_EXAMENS_BUCKET = "elt-ressources-pedagogiques"
 NOTES_EXAMENS_MAX_FILE_MB = 20
 
 
+def _notes_client_supabase_admin():
+    """Client serveur dédié aux notes, obligatoirement authentifié en service_role.
+
+    Ne jamais utiliser la clé anon/authentifiée pour écrire dans notes_examens :
+    la table est protégée par RLS et les opérations de ce module sont serveur.
+    """
+    if create_client is None:
+        raise RuntimeError("Le client Python Supabase n'est pas installé ou disponible.")
+    try:
+        url = str(st.secrets.get("SUPABASE_URL", "") or "").strip()
+        cle_service = str(st.secrets.get("SUPABASE_SERVICE_ROLE_KEY", "") or "").strip()
+    except Exception as exc:
+        raise RuntimeError(f"Impossible de lire les secrets Supabase Streamlit : {exc}")
+    if not url or not cle_service:
+        raise RuntimeError(
+            "Secret SUPABASE_SERVICE_ROLE_KEY manquant dans les Secrets Streamlit. "
+            "Ajoutez la clé service_role du projet Supabase (côté serveur uniquement). "
+            "La clé anon SUPABASE_KEY ne permet pas de publier avec la politique RLS actuelle."
+        )
+    try:
+        return create_client(url, cle_service)
+    except Exception as exc:
+        raise RuntimeError(f"Connexion Supabase avec la clé service_role impossible : {exc}")
+
+
 def _notes_norm_texte(valeur):
     """Normalisation stable des noms, promotions et groupes pour les comparaisons."""
     valeur = unicodedata.normalize("NFKD", str(valeur or "").strip().upper())
@@ -27697,14 +27722,13 @@ def _notes_charger_etudiants_officiels():
 
 def _notes_lire_publications_compte(email_enseignant, nom_enseignant):
     """Lit l'historique des publications liées au compte sans modifier les enregistrements."""
-    if not MODE_SUPABASE or supabase is None:
-        raise RuntimeError("La connexion Supabase n'est pas disponible.")
+    client_notes = _notes_client_supabase_admin()
     toutes_publications = []
     debut = 0
     taille_page = 500
     while True:
         rep = (
-            supabase.table(NOTES_EXAMENS_TABLE)
+            client_notes.table(NOTES_EXAMENS_TABLE)
             .select("*")
             .order("created_at", desc=True)
             .range(debut, debut + taille_page - 1)
@@ -27759,8 +27783,13 @@ def afficher_saisie_publication_notes(user_data, df_edt):
         "Chaque publication est conservée dans l'historique."
     )
 
-    if not MODE_SUPABASE or supabase is None:
-        st.error("La publication des notes exige une connexion Supabase active. Aucun enregistrement local temporaire ne sera présenté comme publié.")
+    try:
+        client_notes = _notes_client_supabase_admin()
+    except Exception as exc:
+        st.error(
+            "Publication indisponible : configurez SUPABASE_SERVICE_ROLE_KEY dans "
+            f"les Secrets Streamlit. Détail : {exc}"
+        )
         return
 
     nom_auteur = str(user_data.get("nom_officiel", "") or "").strip()
@@ -28216,7 +28245,7 @@ def afficher_saisie_publication_notes(user_data, df_edt):
                 if fichier_notes is not None:
                     extension = _Path_notes(fichier_notes.name).suffix.lower()
                     chemin_source = f"notes_examens/{publication_id}/source{extension}"
-                    supabase.storage.from_(NOTES_EXAMENS_BUCKET).upload(
+                    client_notes.storage.from_(NOTES_EXAMENS_BUCKET).upload(
                         chemin_source,
                         fichier_notes.getvalue(),
                         file_options={
@@ -28254,7 +28283,7 @@ def afficher_saisie_publication_notes(user_data, df_edt):
                     "statut": "Publié",
                     "created_at": maintenant,
                 }
-                supabase.table(NOTES_EXAMENS_TABLE).insert(payload_notes).execute()
+                client_notes.table(NOTES_EXAMENS_TABLE).insert(payload_notes).execute()
                 st.success(
                     f"Publication enregistrée : {len(notes_finales)} note(s) — "
                     f"{matiere} — {promotion} — {libelle_portee}. "
@@ -28265,7 +28294,7 @@ def afficher_saisie_publication_notes(user_data, df_edt):
             except Exception as exc:
                 if chemin_source:
                     try:
-                        supabase.storage.from_(NOTES_EXAMENS_BUCKET).remove([chemin_source])
+                        client_notes.storage.from_(NOTES_EXAMENS_BUCKET).remove([chemin_source])
                     except Exception:
                         pass
                 st.error(
@@ -28318,7 +28347,7 @@ def afficher_saisie_publication_notes(user_data, df_edt):
                 fichier_source = publication.get("fichier_source") or {}
                 if isinstance(fichier_source, dict) and fichier_source.get("chemin"):
                     try:
-                        contenu_source = supabase.storage.from_(NOTES_EXAMENS_BUCKET).download(fichier_source["chemin"])
+                        contenu_source = client_notes.storage.from_(NOTES_EXAMENS_BUCKET).download(fichier_source["chemin"])
                         if hasattr(contenu_source, "read"):
                             contenu_source = contenu_source.read()
                         st.download_button(
@@ -28339,11 +28368,10 @@ def afficher_saisie_publication_notes(user_data, df_edt):
 # =============================================================================
 def _notes_admin_charger_tout_historique():
     """Charge toutes les publications par pages pour éviter toute troncature."""
-    if not MODE_SUPABASE or supabase is None:
-        raise RuntimeError("La connexion Supabase n'est pas disponible.")
+    client_notes = _notes_client_supabase_admin()
     resultat, debut, taille = [], 0, 500
     while True:
-        rep = (supabase.table(NOTES_EXAMENS_TABLE).select("*")
+        rep = (client_notes.table(NOTES_EXAMENS_TABLE).select("*")
                .order("created_at", desc=True)
                .range(debut, debut + taille - 1).execute())
         page = rep.data or []
@@ -28367,7 +28395,8 @@ def _notes_admin_telecharger_publication(publication, cle):
         st.info("Aucun fichier Excel/CSV source n'a été déposé pour cette publication (saisie directe).")
         return
     try:
-        contenu = supabase.storage.from_(NOTES_EXAMENS_BUCKET).download(chemin)
+        client_notes = _notes_client_supabase_admin()
+        contenu = client_notes.storage.from_(NOTES_EXAMENS_BUCKET).download(chemin)
         if hasattr(contenu, "read"):
             contenu = contenu.read()
         st.download_button(
@@ -28386,8 +28415,10 @@ def afficher_archive_notes_administration():
     """Vue administrative centralisée des dépôts, fichiers sources et compteurs."""
     st.markdown("## 🗂️ Historique et archive des dépôts de notes")
     st.caption("Archive centralisée en lecture seule. Chaque publication est conservée séparément, avec son fichier source lorsqu'il a été téléversé.")
-    if not MODE_SUPABASE or supabase is None:
-        st.error("Connexion Supabase indisponible : l'archive ne peut pas être consultée.")
+    try:
+        _notes_client_supabase_admin()
+    except Exception as exc:
+        st.error(f"Archive indisponible : configurez SUPABASE_SERVICE_ROLE_KEY dans les Secrets Streamlit. Détail : {exc}")
         return
     try:
         publications = _notes_admin_charger_tout_historique()
