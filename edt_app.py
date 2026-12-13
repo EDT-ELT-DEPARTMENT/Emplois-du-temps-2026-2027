@@ -27888,7 +27888,7 @@ def afficher_saisie_publication_notes(user_data, df_edt):
         "Nature de la note",
         ["Cours", "TD", "TP"],
         key="notes_type_evaluation_v1",
-        help="Choisissez la catégorie de notes à publier. La matière et son code restent issus de l'EDT.",
+        help="Choisissez uniquement Cours, TD ou TP. La matière et son code restent issus de l'EDT.",
     )
 
     fiches = _notes_charger_etudiants_officiels()
@@ -28399,11 +28399,13 @@ def afficher_archive_notes_administration():
         valeur = _notes_norm_texte(pub.get("type_evaluation", ""))
         if valeur in {"COURS", "TD", "TP"}:
             return valeur.title()
-        
+        # Les anciennes publications de type Examen/Autre restent conservées
+        # et téléchargeables dans l'archive historique, sans être proposées
+        # comme nature de note pour les nouveaux dépôts.
+        return "Archives antérieures"
 
-    # Les compteurs portent sur les publications archivées, et non sur le nombre
-    # d'étudiants ou de lignes de notes.
-    compteurs = {x: sum(1 for p in publications if _type_pub(p) == x) for x in ("Cours", "TD", "TP", "Autre")}
+    # Les compteurs des catégories actives portent uniquement sur Cours, TD et TP.
+    compteurs = {x: sum(1 for p in publications if _type_pub(p) == x) for x in ("Cours", "TD", "TP", "Archives antérieures")}
     nb_fichiers = 0
     for pub in publications:
         meta = pub.get("fichier_source") or {}
@@ -28413,7 +28415,7 @@ def afficher_archive_notes_administration():
         if isinstance(meta, dict) and meta.get("chemin"):
             nb_fichiers += 1
 
-    colonnes = st.columns(5)
+    colonnes = st.columns(4)
     for col, categorie in zip(colonnes, ("Cours", "TD", "TP", "Fichiers Excel/CSV")):
         valeur = nb_fichiers if categorie == "Fichiers Excel/CSV" else compteurs[categorie]
         col.metric(categorie, f"{valeur:,}".replace(",", " "))
@@ -28444,12 +28446,17 @@ def afficher_archive_notes_administration():
         filtres.append(pub)
 
     st.markdown(f"### Résultat des filtres : **{len(filtres)} dépôt(s)**")
-    onglets = st.tabs([f"📘 Cours ({sum(_type_pub(p)=='Cours' for p in filtres)})", f"📝 TD ({sum(_type_pub(p)=='TD' for p in filtres)})", f"🧪 TP ({sum(_type_pub(p)=='TP' for p in filtres)})", f"📄 Examens ({sum(_type_pub(p)=='Examen' for p in filtres)})", f"📦 Autres ({sum(_type_pub(p)=='Autre' for p in filtres)})"])
-    for onglet, categorie in zip(onglets, ("Cours", "TD", "TP", "Examen", "Autre")):
+    onglets = st.tabs([
+        f"📘 Cours ({sum(_type_pub(p)=='Cours' for p in filtres)})",
+        f"📝 TD ({sum(_type_pub(p)=='TD' for p in filtres)})",
+        f"🧪 TP ({sum(_type_pub(p)=='TP' for p in filtres)})",
+        f"🗄️ Archives antérieures ({sum(_type_pub(p)=='Archives antérieures' for p in filtres)})",
+    ])
+    for onglet, categorie in zip(onglets, ("Cours", "TD", "TP", "Archives antérieures")):
         with onglet:
             groupe = [p for p in filtres if _type_pub(p) == categorie]
             if not groupe:
-                st.info(f"Aucun dépôt de type {categorie} pour les filtres sélectionnés.")
+                st.info(f"Aucun dépôt dans la catégorie {categorie} pour les filtres sélectionnés.")
                 continue
             lignes = []
             for pub in groupe:
