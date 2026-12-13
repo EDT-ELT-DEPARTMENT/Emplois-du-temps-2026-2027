@@ -27576,6 +27576,58 @@ NOTES_EXAMENS_TABLE = "notes_examens"
 NOTES_EXAMENS_BUCKET = "elt-ressources-pedagogiques"
 NOTES_EXAMENS_MAX_FILE_MB = 20
 
+# Ordre unique des colonnes pour tous les affichages et exports de notes.
+NOTES_COLONNES_MODELE = [
+    "Matricule", "Nom", "Prénom", "Note", "Absent",
+    "Absence Justifiée", "Observation", "Section", "Groupe",
+]
+
+
+def _notes_dataframe_modele(notes):
+    """Convertit les notes JSON (anciennes ou nouvelles) dans l'ordre officiel du modèle."""
+    if isinstance(notes, str):
+        try:
+            notes = json.loads(notes)
+        except Exception:
+            notes = []
+    lignes = []
+    for note in notes or []:
+        if not isinstance(note, dict):
+            continue
+        lignes.append({
+            "Matricule": note.get("Matricule", note.get("matricule", "")),
+            "Nom": note.get("Nom", note.get("nom", "")),
+            "Prénom": note.get("Prénom", note.get("prenom", "")),
+            "Note": note.get("Note", note.get("note")),
+            "Absent": note.get("Absent", note.get("absent", "")),
+            "Absence Justifiée": note.get("Absence Justifiée", note.get("absence_justifiee", "")),
+            "Observation": note.get("Observation", note.get("observation", "")),
+            "Section": note.get("Section", note.get("section", "")),
+            "Groupe": note.get("Groupe", note.get("groupe", "")),
+        })
+    return pd.DataFrame(lignes, columns=NOTES_COLONNES_MODELE)
+
+
+def _notes_excel_modele(notes, nom_feuille="Notes"):
+    """Produit un Excel des notes avec exactement les 9 colonnes du modèle, dans le même ordre."""
+    tampon = io.BytesIO()
+    df_export = _notes_dataframe_modele(notes)
+    with pd.ExcelWriter(tampon, engine="openpyxl") as writer:
+        df_export.to_excel(writer, index=False, sheet_name=nom_feuille[:31])
+        ws = writer.sheets[nom_feuille[:31]]
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+        from openpyxl.styles import Alignment
+        for cellule in ws[1]:
+            cellule.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        largeurs = {"A": 18, "B": 30, "C": 36, "D": 12, "E": 14, "F": 22, "G": 28, "H": 14, "I": 20}
+        for col, largeur in largeurs.items():
+            ws.column_dimensions[col].width = largeur
+        for ligne in ws.iter_rows(min_row=2):
+            for cellule in ligne:
+                cellule.alignment = Alignment(vertical="center", wrap_text=True)
+    return tampon.getvalue()
+
 
 def _notes_client_supabase_admin():
     """Client serveur dédié aux notes, obligatoirement authentifié en service_role.
@@ -28007,10 +28059,7 @@ def afficher_saisie_publication_notes(user_data, df_edt):
     )
 
     # Modèle conforme au fichier de référence : identité uniquement préremplie.
-    colonnes_modele_notes = [
-        "Matricule", "Nom", "Prénom", "Note", "Absent",
-        "Absence Justifiée", "Observation", "Section", "Groupe",
-    ]
+    colonnes_modele_notes = list(NOTES_COLONNES_MODELE)
     lignes_initiales = [
         {
             "Matricule": f["matricule"],
@@ -28343,7 +28392,15 @@ def afficher_saisie_publication_notes(user_data, df_edt):
                         notes_pub = json.loads(notes_pub)
                     except Exception:
                         notes_pub = []
-                st.dataframe(pd.DataFrame(notes_pub), use_container_width=True, hide_index=True)
+                df_notes_historique = _notes_dataframe_modele(notes_pub)
+                st.dataframe(df_notes_historique, use_container_width=True, hide_index=True)
+                st.download_button(
+                    "📥 Télécharger les notes publiées (Excel — ordre du modèle)",
+                    data=_notes_excel_modele(notes_pub, "Notes"),
+                    file_name=f"Notes_{publication.get('promotion','')}_{publication.get('id','')}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"notes_hist_export_{publication.get('id')}",
+                )
                 fichier_source = publication.get("fichier_source") or {}
                 if isinstance(fichier_source, dict) and fichier_source.get("chemin"):
                     try:
@@ -28522,15 +28579,12 @@ def afficher_archive_notes_administration():
                         try: notes = json.loads(notes)
                         except Exception: notes = []
                     if notes:
-                        df_notes = pd.DataFrame(notes)
+                        df_notes = _notes_dataframe_modele(notes)
                         st.dataframe(df_notes, use_container_width=True, hide_index=True)
                         try:
-                            import io as _io_notes_admin
-                            mem = _io_notes_admin.BytesIO()
-                            with pd.ExcelWriter(mem, engine="xlsxwriter") as writer:
-                                df_notes.to_excel(writer, index=False, sheet_name="Notes")
                             st.download_button(
-                                "📥 Télécharger les notes publiées (Excel)", mem.getvalue(),
+                                "📥 Télécharger les notes publiées (Excel — ordre du modèle)",
+                                _notes_excel_modele(notes, "Notes"),
                                 f"Notes_{categorie}_{pub.get('promotion','')}_{pub.get('id','')}.xlsx",
                                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                 key=f"notes_admin_export_{pub.get('id')}",
