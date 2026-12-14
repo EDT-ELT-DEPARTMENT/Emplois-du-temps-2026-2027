@@ -33592,6 +33592,7 @@ def _pe_locaux_suffisants(params, locaux, date_iso, creneau, promos_creneau):
         return True, ""
     pris = {code for iso, heure, code in locaux["occupes"]
             if iso == date_iso and _pe_chevauche(heure, creneau)}
+    pris |= _pe_codes_exclus(params, _au_plage(creneau))
     libres = sorted((cap for l, cap in locaux["caps"].items() if _au_code_local(l) not in pris), reverse=True)
     gid = _pe_groupes_jumeles(params)
     besoins = {}
@@ -35431,6 +35432,16 @@ def _pe_est_salle_ou_amphi(lieu):
     return bool(re.fullmatch(r"(?:[A-Z]S|AMPHI[A-Z]*|A)\d{1,2}", _au_code_local(lieu).upper()))
 
 
+def _pe_codes_exclus(params, plage):
+    """Codes des lieux interdits sur un horaire (minutes) qui recoupe un créneau exclu."""
+    codes = set()
+    for creneau, lieux in (params.get("lieux_exclus") or {}).items():
+        x = _au_plage(creneau)
+        if plage and x and plage[0] < x[1] and x[0] < plage[1]:
+            codes.update(_au_code_local(l) for l in lieux)
+    return codes
+
+
 def _pe_interdit_ensemble(params, p, q):
     """True si les promotions p et q ne doivent pas composer en même temps."""
     mode = params.get("simultane_mode", "aucune")
@@ -35495,6 +35506,29 @@ def _pe_ui_architecture(store, params, promos, df_edt, dept, dtag):
             params.setdefault("lieux_selection", {})[cle] = list(choix)
             _pe_sauver(store)
             st.success("Lieux enregistrés : ils seront utilisés pour la génération des plannings.")
+
+        st.markdown("**🚫 Lieux exclus sur certains créneaux**")
+        exclus = params.setdefault("lieux_exclus", {})
+        e1, e2 = st.columns(2)
+        ex_c = e1.multiselect("🕒 Créneaux concernés", slots, key=f"pe_ex_c_{dtag}")
+        ex_l = e2.multiselect("📍 Amphis / salles à exclure", choix, key=f"pe_ex_l_{dtag}")
+        if st.button("🚫 Exclure", key=f"pe_ex_add_{dtag}", disabled=not (ex_c and ex_l)):
+            for c in ex_c:
+                exclus[c] = sorted(set(exclus.get(c, [])) | set(ex_l), key=_pe_cle_nat)
+            _pe_sauver(store)
+        paires = [(c, l) for c in exclus for l in exclus[c]]
+        if paires:
+            st.dataframe(pd.DataFrame(paires, columns=["Créneau", "Lieu exclu"]),
+                         hide_index=True, use_container_width=True)
+            suppr = st.multiselect("Réautoriser", paires, format_func=lambda x: f"{x[1]} — {x[0]}",
+                                   key=f"pe_ex_del_{dtag}_{len(paires)}")
+            if st.button("↩️ Réautoriser la sélection", key=f"pe_ex_rm_{dtag}", disabled=not suppr):
+                for c, l in suppr:
+                    exclus[c].remove(l)
+                    if not exclus[c]:
+                        del exclus[c]
+                _pe_sauver(store)
+                st.rerun()
 
     with st.expander("③ Créneaux horaires de chaque promotion", expanded=False):
         mapping = params.setdefault("creneaux_par_promo", {})
@@ -36161,6 +36195,13 @@ def run_programmation_examens():
             for p in promos if (_cfg_aff.get(_pe_norm(p)) or {}).get("lieux")]
     if _aff:
         st.dataframe(pd.DataFrame(_aff), hide_index=True, use_container_width=True)
+    _viol = sorted({f"{e['promo']} : {l} ({e['creneau']})"
+                    for _k, e in _pe_actives(store) if _pe_est_programme(e) and e["promo"] in promos
+                    for l in (_cfg_aff.get(_pe_norm(e["promo"])) or {}).get("lieux", [])
+                    if _au_code_local(l) in _pe_codes_exclus(params, _au_plage(e["creneau"]))})
+    if _viol:
+        st.warning("Lieux exclus encore affectés (cochez « Remplacer les lieux déjà configurés » "
+                   "puis relancez) :\n" + "\n".join("- " + v for v in _viol[:15]))
     if portee is not None:
         if not _pe_historique_ajouter(store, "Avant répartition automatique (" +
                                       (portee[0] if len(portee) == 1 else "toutes les promotions") + ")"):
@@ -36978,6 +37019,16 @@ def _au_locaux_pris_par_autres(cfg_dept, slots_par_promo, promo_key, gid=None):
     pris = {}
     mes = slots_par_promo.get(promo_key, [])
     gid = gid or {}
+    params = _pe_store()["params"]
+    interdits = set().union(*[_pe_codes_exclus(params, m[2]) for m in mes])
+    if interdits:
+        connus = [l for sel in (params.get("lieux_selection") or {}).values() for l in sel]
+        connus += [l for lst in (params.get("lieux_exclus") or {}).values() for l in lst]
+        connus += [l for c in cfg_dept.values() for l in (c or {}).get("lieux", [])]
+        connus += [f"Amphi {i:02d}" for i in range(1, 13)] + [f"AS{i:02d}" for i in range(1, 21)]
+        for l in connus:
+            if _au_code_local(l) in interdits:
+                pris[l] = ["Exclu sur ce créneau"]
     for pk, c in cfg_dept.items():
         if pk == promo_key or (promo_key in gid and gid.get(pk) == gid[promo_key]):
             continue
