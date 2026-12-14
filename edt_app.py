@@ -33789,6 +33789,7 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
                 if _pe_verifier(store, params, m, d, s, dispos_set, slots_unite):
                     continue
                 cout = di * 0.01 + si * 0.001
+                cout += 1000 * sum(len(_pe_pref_ecart(params, n, d, s)) for n in noms_charge)
                 partage = 0
                 if locaux:
                     _promos_u = {ep[k]["promo"] for k in m}
@@ -35440,6 +35441,71 @@ def _pe_codes_exclus(params, plage):
         if plage and x and plage[0] < x[1] and x[0] < plage[1]:
             codes.update(_au_code_local(l) for l in lieux)
     return codes
+
+
+def _pe_pref_ecart(params, cle, iso, heure, local=None):
+    """Liste des préférences de l'enseignant non respectées (vide = affectation permise)."""
+    pref = (params.get("prefs_surv") or {}).get(cle)
+    if not pref:
+        return []
+    ecarts = []
+    d0, d1 = _pe_date(params.get("date_debut")), _pe_date(iso)
+    if pref.get("semaine") and d0 and d1 and (d1 - d0).days // 7 + 1 != pref["semaine"]:
+        ecarts.append("semaine")
+    if iso in pref.get("exclues", []):
+        ecarts.append("date exclue")
+    if pref.get("dj") and _pe_demi_journee(heure) != pref["dj"]:
+        ecarts.append("demi-journée")
+    if local and pref.get("type", "tous") != "tous" \
+            and _au_local_est_amphi(local) != (pref["type"] == "amphis"):
+        ecarts.append("type de lieu")
+    return ecarts
+
+
+def _au_ui_prefs(personnel):
+    store = _pe_store()
+    params = store["params"]
+    prefs = params.setdefault("prefs_surv", {})
+    semaines = {0: "Indifférent", 1: "1re semaine", 2: "2e semaine"}
+    types = {"tous": "Amphis et salles", "amphis": "Amphis uniquement", "salles": "Salles uniquement"}
+    djs = {"": "Matin ou après-midi", "matin": "Matin uniquement", "soir": "Après-midi uniquement"}
+    with st.expander("🎯 Préférences de surveillance par enseignant", expanded=False):
+        st.caption("Semaine 1 = les 7 premiers jours de la période d'examens, semaine 2 = les 7 suivants.")
+        if not personnel:
+            st.info("Aucun enseignant disponible.")
+            return
+        cle = st.selectbox("👤 Enseignant", sorted(personnel, key=lambda c: _pe_norm(personnel[c]["nom"])),
+                           format_func=lambda c: personnel[c]["nom"], key="au_pref_ens")
+        actuel = prefs.get(cle, {})
+        charges = [f"{e['matiere']} ({e['promo']})" for _k, e in _pe_actives(store)
+                   if cle in {_pe_norm(n) for n in _pe_noms_enseignants(e.get("charge", ""))}]
+        st.caption("📚 Chargé de : " + (" | ".join(charges) or "aucune matière"))
+        c1, c2, c3 = st.columns(3)
+        sem = c1.selectbox("📅 Semaine", list(semaines), index=list(semaines).index(actuel.get("semaine", 0)),
+                           format_func=semaines.get, key=f"au_pref_sem_{cle}")
+        typ = c2.selectbox("🏛️ Lieux", list(types), index=list(types).index(actuel.get("type", "tous")),
+                           format_func=types.get, key=f"au_pref_type_{cle}")
+        dj = c3.selectbox("🕒 Demi-journée", list(djs), index=list(djs).index(actuel.get("dj", "")),
+                          format_func=djs.get, key=f"au_pref_dj_{cle}")
+        dates = sorted(set(_pe_jours_disponibles(params)) | set(actuel.get("exclues", [])))
+        excl = st.multiselect("🚫 Dates exclues", dates, default=actuel.get("exclues", []),
+                              format_func=_pe_label_date, key=f"au_pref_ex_{cle}")
+        b1, b2 = st.columns(2)
+        if b1.button("💾 Enregistrer", key="au_pref_save", type="primary"):
+            prefs[cle] = {"nom": personnel[cle]["nom"], "semaine": sem, "type": typ, "dj": dj, "exclues": excl}
+            _pe_sauver(store)
+            st.success("Préférences enregistrées.")
+        if b2.button("🗑️ Supprimer la règle", key="au_pref_del", disabled=cle not in prefs):
+            prefs.pop(cle, None)
+            for suffixe in ("sem", "type", "dj", "ex"):
+                st.session_state.pop(f"au_pref_{suffixe}_{cle}", None)
+            _pe_sauver(store)
+            st.rerun()
+        if prefs:
+            st.dataframe(pd.DataFrame([{
+                "Enseignant": v["nom"], "Semaine": semaines[v["semaine"]], "Lieux": types[v["type"]],
+                "Demi-journée": djs[v["dj"]], "Dates exclues": ", ".join(map(_pe_label_date, v["exclues"]))}
+                for v in prefs.values()]), hide_index=True, use_container_width=True)
 
 
 def _pe_interdit_ensemble(params, p, q):
@@ -37246,6 +37312,8 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
         for cle, p in personnel.items():
             if p["statut"] != statut or cle in exclus or cle in deja:
                 continue
+            if _pe_pref_ecart(_pe_store()["params"], cle, _surv_info_date(jour)[0], u["heure"], local):
+                continue
             if compteur.get(cle, 0) >= quota_par_nom.get(cle, 0):
                 continue
             if not _est_libre(occupation_prof[cle], jour, plage):
@@ -37327,7 +37395,7 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
                 if permanent is None:
                     erreurs.append({
                         "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": local,
-                        "Problème": "Aucun Permanent disponible (quota, exclusion, chevauchement, examen dont il "
+                        "Problème": "Aucun Permanent disponible (préférences, quota, exclusion, chevauchement, examen dont il "
                                     "est chargé ou règle des séances consécutives)",
                     })
                     continue
@@ -37337,7 +37405,7 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
                 if vacataire is None:
                     erreurs.append({
                         "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": local,
-                        "Problème": "Aucun Vacataire disponible (quota, exclusion, chevauchement, examen dont il "
+                        "Problème": "Aucun Vacataire disponible (préférences, quota, exclusion, chevauchement, examen dont il "
                                     "est chargé ou règle des séances consécutives)",
                     })
                     continue
@@ -39772,6 +39840,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
     # ── 4. Quotas et exclusions ───────────────────────────────────────────
     st.subheader("4. 👥 Quotas et exclusions du personnel")
     quota_par_nom, exclus = _au_ui_quotas(permanents, vacataires)
+    _au_ui_prefs(personnel)
 
     # ── Génération en un clic ─────────────────────────────────────────────
     st.divider()
@@ -46597,7 +46666,7 @@ if df is not None:
                     if permanent is None:
                         erreurs.append({
                             "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure,
-                            "Lieu": local["lieu"], "Problème": "Aucun Permanent disponible (quota, exclusion, chevauchement, examen dont il est chargé ou règle des séances consécutives)"
+                            "Lieu": local["lieu"], "Problème": "Aucun Permanent disponible (préférences, quota, exclusion, chevauchement, examen dont il est chargé ou règle des séances consécutives)"
                         })
                         continue
                     cle_perm = permanent[3]
@@ -46605,7 +46674,7 @@ if df is not None:
                     if vacataire is None:
                         erreurs.append({
                             "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure,
-                            "Lieu": local["lieu"], "Problème": "Aucun Vacataire disponible (quota, exclusion, chevauchement, examen dont il est chargé ou règle des séances consécutives)"
+                            "Lieu": local["lieu"], "Problème": "Aucun Vacataire disponible (préférences, quota, exclusion, chevauchement, examen dont il est chargé ou règle des séances consécutives)"
                         })
                         continue
                     cle_vac = vacataire[3]
