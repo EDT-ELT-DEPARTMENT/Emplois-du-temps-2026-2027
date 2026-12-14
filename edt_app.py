@@ -35452,6 +35452,86 @@ def _pe_interdit_ensemble(params, p, q):
     return mode == "toutes" or any(p in g and q in g for g in params.get("simultane_groupes") or [])
 
 
+def _pe_auto_creneaux(store, params, promos, slots, cle, nb):
+    """Choisit les créneaux de chaque promotion selon les effectifs, les capacités et la règle ④."""
+    sel = (params.get("lieux_selection") or {}).get(cle) or []
+    if not sel:
+        return 0, ["Enregistrez d'abord vos lieux et capacités à l'étape ②."]
+    eff = _pe_effectifs_promos(promos)
+    if not any(eff.values()):
+        return 0, ["Effectifs introuvables : vérifiez la liste des étudiants."]
+    cap = {}
+    for c in slots:
+        interdits = _pe_codes_exclus(params, _au_plage(c))
+        cap[c] = sum(_au_capacite_local(l, 30) for l in sel if _au_code_local(l) not in interdits)
+    # Promotions qui composent ensemble (matière commune ou jumelage)
+    ensembles = [{store["epreuves"][m]["promo"] for m in _pe_membres(store, k)} for k, _e in _pe_actives(store)]
+    ensembles += [set(g) for g in params.get("jumelages_creneaux") or []]
+    blocs = [[p for p in b if p in promos] for b in _pe_dj_blocs(store, params, promos)]
+
+    def _besoin(bloc):
+        return max([sum(eff.get(p, 0) for p in u) for u in ensembles if u & set(bloc)]
+                   + [eff.get(p, 0) for p in bloc])
+
+    imposees = params.get("demi_journees_imposees") or {}
+    charge = {c: [] for c in slots}
+    choix, msgs = {}, []
+    for bloc in sorted((b for b in blocs if b), key=lambda b: (-_besoin(b), _pe_cle_nat(b[0]))):
+        noms = ", ".join(bloc)
+        if not _besoin(bloc):
+            msgs.append(f"{noms} : aucun étudiant, réglage inchangé.")
+            continue
+        candidats = list(slots)
+        if _pe_dj_active(params):
+            for p in bloc:
+                v = imposees.get(p)
+                dj = v if v in _PE_DJ_LIBELLES else (_pe_dj_de(params, p) if v else "")
+                if dj:
+                    candidats = [c for c in candidats if _pe_demi_journee(c) == dj]
+        pris = []
+        while candidats and len(pris) < nb:
+            def _score(c):
+                autres = [q for q in promos if q in choix
+                          and any(_pe_chevauche(c, x) for x in choix[q])]
+                conflits = sum(_pe_interdit_ensemble(params, p, q) for p in bloc for q in autres)
+                # Les promotions séparées par la règle ④ ne composent jamais ensemble : places non cumulées.
+                simultanes = sum(eff.get(q, 0) for q in autres
+                                 if not any(_pe_interdit_ensemble(params, p, q) for p in bloc))
+                total = _besoin(bloc) + simultanes
+                return (_besoin(bloc) > cap[c], total > cap[c], conflits,
+                        total / max(cap[c], 1), slots.index(c))
+            meilleur = min(candidats, key=_score)
+            sc = _score(meilleur)
+            if pris and (sc[0] or sc[1]):
+                break
+            pris.append(meilleur)
+            candidats.remove(meilleur)
+            if _pe_dj_active(params):
+                candidats = [c for c in candidats if _pe_demi_journee(c) == _pe_demi_journee(meilleur)]
+            if len(pris) == 1:
+                if sc[0]:
+                    msgs.append(f"{noms} : {_besoin(bloc)} étudiants pour {cap[meilleur]} places, ajoutez des lieux.")
+                elif sc[1]:
+                    msgs.append(f"{noms} : créneau {meilleur} chargé, placement à des dates différentes nécessaire.")
+                if sc[2]:
+                    msgs.append(f"{noms} : partage {meilleur} avec une promotion à séparer (dates différentes imposées).")
+        if not pris:
+            msgs.append(f"{noms} : aucun créneau compatible avec la demi-journée imposée.")
+        for p in bloc:
+            if pris:
+                choix[p] = pris
+    if choix:
+        mapping = params.setdefault("creneaux_par_promo", {})
+        params.setdefault("historique_creneaux", []).append(
+            {"date": datetime.now().isoformat(timespec="seconds"), "config": _pe_copy.deepcopy(mapping)})
+        for p, liste in choix.items():
+            mapping[p] = list(liste)
+            if _pe_dj_active(params):
+                params.setdefault("demi_journees", {})[p] = _pe_demi_journee(liste[0])
+        _pe_sauver(store)
+    return len(choix), msgs
+
+
 def _pe_ui_architecture(store, params, promos, df_edt, dept, dtag):
     cle = _pe_norm(dept) or "TOUS"
     slots = _pe_creneaux(params)
@@ -35532,13 +35612,23 @@ def _pe_ui_architecture(store, params, promos, df_edt, dept, dtag):
 
     with st.expander("③ Créneaux horaires de chaque promotion", expanded=False):
         mapping = params.setdefault("creneaux_par_promo", {})
+        nb = st.selectbox("Nombre de créneaux à attribuer par promotion", list(range(1, len(slots) + 1)),
+                          format_func=lambda n: f"{n:02d}", key=f"pe_auto_nb_{dtag}")
+        if st.button("🤖 Sélectionner automatiquement les créneaux", key=f"pe_auto_cren_{dtag}", type="primary"):
+            n, msgs = _pe_auto_creneaux(store, params, promos, slots, cle, nb)
+            st.session_state[f"pe_auto_msgs_{dtag}"] = (n, msgs)
+        if f"pe_auto_msgs_{dtag}" in st.session_state:
+            n, msgs = st.session_state[f"pe_auto_msgs_{dtag}"]
+            st.success(f"{n} promotion(s) configurée(s) automatiquement.")
+            if msgs:
+                st.warning("\n".join("- " + m for m in msgs))
         lignes = []
         for p in promos:
             autor = _pe_creneaux_autorises(params, p, slots) or slots
             lignes.append({"Promotion": p, **{c: c in autor for c in slots}})
         grille = st.data_editor(pd.DataFrame(lignes), hide_index=True, use_container_width=True,
                                 disabled=["Promotion"],
-                                key=f"pe_grille_{dtag}_{hashlib.md5(('|'.join(slots + promos)).encode()).hexdigest()[:8]}")
+                                key=f"pe_grille_{dtag}_{hashlib.md5(('|'.join(slots + promos) + str(sorted(mapping.items()))).encode()).hexdigest()[:8]}")
         if st.button("💾 Enregistrer les créneaux par promotion", key=f"pe_grille_save_{dtag}"):
             sans = []
             for r in grille.to_dict("records"):
