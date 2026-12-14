@@ -35426,6 +35426,11 @@ def _pe_lieux_caps():
         return {}
 
 
+def _pe_est_salle_ou_amphi(lieu):
+    """Uniquement les salles (AS01, BS02…) et les amphis (Amphi 01, A01…) : ni labo, ni CC, ni autres."""
+    return bool(re.fullmatch(r"(?:[A-Z]S|AMPHI[A-Z]*|A)\d{1,2}", _au_code_local(lieu).upper()))
+
+
 def _pe_interdit_ensemble(params, p, q):
     """True si les promotions p et q ne doivent pas composer en même temps."""
     mode = params.get("simultane_mode", "aucune")
@@ -35448,16 +35453,17 @@ def _pe_ui_architecture(store, params, promos, df_edt, dept, dtag):
         depts = {}
         if c_l:
             for _, r in df_edt.iterrows():
-                lieu = _pe_txt(r.get(c_l))
-                if lieu:
+                for lieu in re.split(r"\s*[/,;+]\s*", _pe_txt(r.get(c_l))):
+                    if not _pe_est_salle_ou_amphi(lieu):
+                        continue
                     depts.setdefault(lieu, (_pe_txt(r.get(c_d)) if c_d else "") or "Sans département")
         saved = (params.get("lieux_selection") or {}).get(cle, [])
         for lieu in saved:
             depts.setdefault(lieu, _pe_lieux_caps().get(_au_code_local(lieu), {}).get("dept", "Sans département"))
+        depts = {l: d for l, d in depts.items() if _pe_est_salle_ou_amphi(l)}
         opts = sorted(depts, key=lambda l: (depts[l], _pe_cle_nat(l)))
         wkey = f"pe_lieux_{dtag}"
-        if wkey not in st.session_state:
-            st.session_state[wkey] = [l for l in saved if l in depts]
+        st.session_state[wkey] = [l for l in st.session_state.get(wkey, saved) if l in depts]
         d_add = st.multiselect("🏛️ Ajouter tous les lieux d'un département", sorted(set(depts.values())),
                                key=f"pe_lieux_dep_{dtag}")
         a1, a2, a3 = st.columns(3)
