@@ -33251,6 +33251,12 @@ def _pe_verifier(store, params, membres, date_iso, creneau, dispos=None, slots=N
             if _pe_chevauche(e["creneau"], creneau):
                 erreurs.append(f"{promo} : chevauchement avec « {e['matiere']} » "
                                f"({e['creneau']}) le {_pe_label_date(date_iso)}.")
+        for kk, e in actives:
+            if (kk not in mset and e.get("date") == date_iso and e.get("creneau")
+                    and _pe_interdit_ensemble(params, promo, e["promo"])
+                    and _pe_chevauche(e["creneau"], creneau)):
+                erreurs.append(f"{promo} et {e['promo']} ne doivent pas être programmées le même jour "
+                               f"au même créneau ({_pe_label_date(date_iso)}, {creneau}).")
     return erreurs
 
 
@@ -33731,19 +33737,10 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
         # continuent de s'appliquer. Pour une matière commune, le créneau préféré
         # choisi par l'administrateur est essayé en premier, matin ou après-midi,
         # puis les autres créneaux généraux sont utilisés en secours.
-        est_commune = len(m) > 1
         dj_unite = {_pe_dj_de(params, ep[k]["promo"]) for k in m} if dj_active else {""}
-        if est_commune:
-            slot_commun_defaut = _pe_txt(params.get("creneau_commun_defaut", ""))
-            slots_unite = ([slot_commun_defaut] if slot_commun_defaut in slots else [])
-            slots_unite.extend(slot for slot in slots if slot not in slots_unite)
-        else:
-            autorisations = []
-            for k in m:
-                promo_m = ep[k]["promo"]
-                choix = creneaux_par_promo.get(promo_m)
-                autorisations.append(set(choix) if choix else set(slots))
-            slots_unite = [slot for slot in slots if all(slot in choix for choix in autorisations)]
+        # Matières communes incluses : créneau autorisé pour TOUTES les promotions liées.
+        slots_unite = [slot for slot in slots
+                       if all(slot in _pe_creneaux_autorises(params, ep[k]["promo"], slots) for k in m)]
 
         if dj_active:
             # Créneaux autorisés de CHAQUE promotion (communes comprises) et demi-journée affectée.
@@ -35421,6 +35418,170 @@ def _pe_flash(type_msg, message):
     st.session_state.setdefault("pe_flash", []).append((type_msg, message))
 
 
+def _pe_lieux_caps():
+    """{code du lieu: {nom, type, cap, dept}} défini par l'administrateur."""
+    try:
+        return _pe_store()["params"].get("lieux_caps") or {}
+    except Exception:
+        return {}
+
+
+def _pe_interdit_ensemble(params, p, q):
+    """True si les promotions p et q ne doivent pas composer en même temps."""
+    mode = params.get("simultane_mode", "aucune")
+    if p == q or mode == "aucune":
+        return False
+    if any(p in g and q in g for g in params.get("jumelages_creneaux") or []):
+        return False
+    return mode == "toutes" or any(p in g and q in g for g in params.get("simultane_groupes") or [])
+
+
+def _pe_ui_architecture(store, params, promos, df_edt, dept, dtag):
+    cle = _pe_norm(dept) or "TOUS"
+    slots = _pe_creneaux(params)
+    st.info("Ordre de génération : ① Période et créneaux → ② Lieux et capacités → ③ Créneaux par promotion "
+            "→ ④ Règles de non-simultanéité → ⑤ Affectation automatique.")
+
+    with st.expander("② Lieux d'examen (par département) et capacités maximales", expanded=False):
+        c_l = _au_col(df_edt, ["Lieu", "Salle", "Local", "Locaux"])
+        c_d = _au_col(df_edt, ["Département", "Departement", "Dépt"])
+        depts = {}
+        if c_l:
+            for _, r in df_edt.iterrows():
+                lieu = _pe_txt(r.get(c_l))
+                if lieu:
+                    depts.setdefault(lieu, (_pe_txt(r.get(c_d)) if c_d else "") or "Sans département")
+        saved = (params.get("lieux_selection") or {}).get(cle, [])
+        for lieu in saved:
+            depts.setdefault(lieu, _pe_lieux_caps().get(_au_code_local(lieu), {}).get("dept", "Sans département"))
+        opts = sorted(depts, key=lambda l: (depts[l], _pe_cle_nat(l)))
+        wkey = f"pe_lieux_{dtag}"
+        if wkey not in st.session_state:
+            st.session_state[wkey] = [l for l in saved if l in depts]
+        d_add = st.multiselect("🏛️ Ajouter tous les lieux d'un département", sorted(set(depts.values())),
+                               key=f"pe_lieux_dep_{dtag}")
+        a1, a2, a3 = st.columns(3)
+        if a1.button("➕ Ajouter ces départements", key=f"pe_l_add_{dtag}", disabled=not d_add):
+            st.session_state[wkey] = list(dict.fromkeys(st.session_state[wkey] + [l for l in opts if depts[l] in d_add]))
+        if a2.button("✅ Tous les lieux", key=f"pe_l_all_{dtag}"):
+            st.session_state[wkey] = list(opts)
+        if a3.button("🧹 Vider", key=f"pe_l_none_{dtag}"):
+            st.session_state[wkey] = []
+        choix = st.multiselect("📍 Lieux sélectionnés", opts, format_func=lambda l: f"{depts[l]} — {l}", key=wkey)
+        lignes = []
+        for l in sorted(choix, key=lambda l: (depts[l], _pe_cle_nat(l))):
+            amphi = _au_local_est_amphi(l)
+            lignes.append({"Département": depts[l], "Lieu": l, "Type": "Amphi" if amphi else "Salle",
+                           "Capacité max": _au_capacite_local(l, 30)})
+        if lignes:
+            table = st.data_editor(
+                pd.DataFrame(lignes), hide_index=True, use_container_width=True,
+                disabled=["Département", "Lieu"], key=f"pe_l_tab_{dtag}_{hashlib.md5('|'.join(choix).encode()).hexdigest()[:8]}",
+                column_config={"Type": st.column_config.SelectboxColumn(options=["Amphi", "Salle"], required=True),
+                               "Capacité max": st.column_config.NumberColumn(min_value=1, max_value=1000, step=1, required=True)})
+            st.caption(f"{len(table)} lieu(x) — {int(table['Capacité max'].sum())} places au total.")
+        if st.button("💾 Enregistrer les lieux et capacités", key=f"pe_l_save_{dtag}", type="primary"):
+            caps = params.setdefault("lieux_caps", {})
+            if lignes:
+                for r in table.to_dict("records"):
+                    caps[_au_code_local(r["Lieu"])] = {"nom": r["Lieu"], "type": r["Type"],
+                                                       "cap": int(r["Capacité max"]), "dept": r["Département"]}
+            params.setdefault("lieux_selection", {})[cle] = list(choix)
+            _pe_sauver(store)
+            st.success("Lieux enregistrés : ils seront utilisés pour la génération des plannings.")
+
+    with st.expander("③ Créneaux horaires de chaque promotion", expanded=False):
+        mapping = params.setdefault("creneaux_par_promo", {})
+        lignes = []
+        for p in promos:
+            autor = _pe_creneaux_autorises(params, p, slots) or slots
+            lignes.append({"Promotion": p, **{c: c in autor for c in slots}})
+        grille = st.data_editor(pd.DataFrame(lignes), hide_index=True, use_container_width=True,
+                                disabled=["Promotion"],
+                                key=f"pe_grille_{dtag}_{hashlib.md5(('|'.join(slots + promos)).encode()).hexdigest()[:8]}")
+        if st.button("💾 Enregistrer les créneaux par promotion", key=f"pe_grille_save_{dtag}"):
+            sans = []
+            for r in grille.to_dict("records"):
+                sel = [c for c in slots if r[c]]
+                if not sel:
+                    sans.append(r["Promotion"])
+                elif len(sel) == len(slots):
+                    mapping.pop(r["Promotion"], None)
+                else:
+                    mapping[r["Promotion"]] = sel
+            _pe_sauver(store)
+            if sans:
+                st.warning("Aucune case cochée (réglage précédent conservé) : " + ", ".join(sans))
+            st.success("Créneaux enregistrés.")
+
+    with st.expander("④ Promotions à ne pas programmer au même créneau et à la même date", expanded=False):
+        modes = {"aucune": "Aucune restriction", "groupes": "Entre les promotions des groupes ci-dessous",
+                 "toutes": "Jamais deux promotions en même temps (sauf matières communes et jumelages)"}
+        actuel = params.get("simultane_mode", "aucune")
+        mode = st.selectbox("Règle", list(modes), index=list(modes).index(actuel), format_func=modes.get,
+                            key="pe_simul_mode")
+        if mode != actuel:
+            params["simultane_mode"] = mode
+            _pe_sauver(store)
+        if mode == "groupes":
+            groupes = params.setdefault("simultane_groupes", [])
+            g = st.multiselect("Promotions à séparer (au moins 2)", promos, key=f"pe_simul_g_{dtag}")
+            if st.button("➕ Ajouter ce groupe", key=f"pe_simul_add_{dtag}", disabled=len(g) < 2):
+                groupes.append(list(g))
+                _pe_sauver(store)
+            if groupes:
+                noms = [f"{i + 1}. " + " ≠ ".join(x) for i, x in enumerate(groupes)]
+                st.dataframe(pd.DataFrame({"Groupe": noms}), hide_index=True, use_container_width=True)
+                suppr = st.multiselect("Supprimer des groupes", noms, key=f"pe_simul_del_{len(noms)}")
+                if st.button("🗑️ Supprimer", key="pe_simul_rm", disabled=not suppr):
+                    params["simultane_groupes"] = [x for n, x in zip(noms, groupes) if n not in suppr]
+                    _pe_sauver(store)
+                    st.rerun()
+        acts = [(k, e) for k, e in _pe_actives(store) if _pe_est_programme(e) and e["promo"] in promos]
+        conflits = [f"{_pe_label_date(a['date'])} : {a['promo']} ({a['matiere']}) / {b['promo']} ({b['matiere']})"
+                    for i, (k, a) in enumerate(acts) for kk, b in acts[i + 1:]
+                    if a["date"] == b["date"] and kk not in _pe_membres(store, k)
+                    and _pe_interdit_ensemble(params, a["promo"], b["promo"])
+                    and _pe_chevauche(a["creneau"], b["creneau"])]
+        if conflits:
+            st.warning(f"{len(conflits)} conflit(s) dans la programmation actuelle. Relancez la répartition "
+                       "sans conserver les examens, ou corrigez à la main :\n" + "\n".join("- " + c for c in conflits[:10]))
+
+
+def _pe_affecter_lieux(store, params, df_edt, dept, dept_label, cibles, remplacer):
+    """⑤ Affecte les lieux sélectionnés aux promotions, selon leurs créneaux programmés."""
+    try:
+        cle = _pe_norm(dept) or "TOUS"
+        if not (params.get("lieux_selection") or {}).get(cle):
+            return "warning", "Lieux non affectés : enregistrez d'abord vos lieux à l'étape ②."
+        amphis, salles = _au_lieux_departement(df_edt, dept, dept_label)
+        slots_pp = {}
+        for _k, e in _pe_actives(store):
+            if _pe_est_programme(e):
+                slots_pp.setdefault(_pe_norm(e["promo"]), []).append(
+                    (e["date"], _pe_norm(e["creneau"]), _au_plage(e["creneau"])))
+        cibles = [p for p in cibles if _pe_norm(p) in slots_pp]
+        etu = _etu_standard(_au_lire_excel(FILE_ETUDIANTS))
+        etu_pp = {_pe_norm(p): _etu_promo(etu, p) for p in cibles}
+        cfg = _au_cfg_dept(dept or "")
+        nouvelles, msgs = _au_proposer_configuration(
+            cibles, etu_pp, cfg, slots_pp, amphis, salles, None, 30, remplacer,
+            _au_jumelages_lire(dept or ""))
+        anciennes = {k: cfg[k] for k in nouvelles if k in cfg}
+        if anciennes:   # historique : les anciennes affectations sont conservées
+            params.setdefault("historique_lieux", []).append(
+                {"date": datetime.now().isoformat(timespec="seconds"), "dept": cle,
+                 "config": _pe_copy.deepcopy(anciennes)})
+            _pe_sauver(store)
+        cfg.update(nouvelles)
+        if nouvelles:
+            _au_cfg_sauver()
+        return "success", (f"Lieux affectés à {len(nouvelles)} promotion(s)."
+                           + "".join("\n- " + m for m in msgs))
+    except Exception as exc:
+        return "error", f"Affectation des lieux impossible : {exc}"
+
+
 def run_programmation_examens():
     """Page de programmation des examens par promotion (administration)."""
     st.header("🗓️ Programmation des examens par promotion")
@@ -35453,7 +35614,7 @@ def run_programmation_examens():
     slots = _pe_creneaux(params)
 
     # ── 1. Paramètres de départ ───────────────────────────────────────────
-    with st.expander("⚙️ Paramètres de la période d'examens (jours, créneaux, règles)",
+    with st.expander("① Paramètres de la période d'examens (jours, créneaux, règles)",
                      expanded=(not dispos or not slots)):
         c1, c2 = st.columns(2)
         d0_def = _pe_date(params.get("date_debut")) or _pe_date("2027-01-07")
@@ -35490,100 +35651,21 @@ def run_programmation_examens():
             default=[x for x in params.get("dates_exclues", []) if x in toutes_dates],
             format_func=_pe_label_date, key=f"pe_p_dex_{pver}_{nd0}_{nd1}"
         )
-        ncren_txt = st.text_area(
-            "🕒 Créneaux horaires (un par ligne, ex. 08h30 - 10h00)",
-            value="\n".join(params.get("creneaux", [])), height=120, key=f"pe_p_cren_{pver}"
-        )
-
-        # Créneaux de préférence/autorisation par promotion pour la répartition automatique.
-        st.markdown("**🎯 Créneaux horaires par défaut selon la promotion**")
-        st.caption(
-            "Sélectionnez une ou plusieurs promotions, puis les créneaux que la répartition automatique "
-            "devra utiliser pour elles. Les promotions sans personnalisation utilisent tous les créneaux "
-            "généraux. Pour une matière commune, un créneau doit être autorisé pour toutes les promotions liées."
-        )
-        _cren_lignes_ui = [_pe_txt(x) for x in ncren_txt.splitlines() if _pe_txt(x)]
-        _cren_opts_ui = _pe_creneaux({"creneaux": _cren_lignes_ui})
-        st.markdown("**🔗 Créneau par défaut des matières communes**")
-        st.caption(
-            "Vous choisissez librement l'horaire préféré des matières communes, le matin ou l'après-midi. "
-            "La répartition automatique essaie d'abord ce créneau, puis les autres créneaux disponibles. "
-            "Lorsque la règle de la demi-journée unique est active, seuls les créneaux de la demi-journée "
-            "des promotions concernées sont acceptés."
-        )
-        _commun_defaut_actuel = _pe_txt(params.get("creneau_commun_defaut", ""))
-        if _cren_opts_ui:
-            _idx_commun = _cren_opts_ui.index(_commun_defaut_actuel) if _commun_defaut_actuel in _cren_opts_ui else 0
-            _creneau_commun_ui = st.selectbox(
-                "🕒 Horaire préféré pour toutes les matières communes",
-                _cren_opts_ui,
-                index=_idx_commun,
-                key=f"pe_p_creneau_commun_{pver}_{hashlib.md5('|'.join(_cren_opts_ui).encode('utf-8')).hexdigest()[:8]}",
-            )
-        else:
-            _creneau_commun_ui = ""
-            st.warning("Aucun créneau horaire n'est défini. Ajoutez au moins un créneau dans la liste générale.")
-        _info_cren = _pe_promotions_info(df_edt)
-        _dept_cren = st.session_state.get("pe_dept_sel")
-        _promos_cren = sorted(
-            {i["label"] for i in _info_cren.values()
-             if not _dept_cren or i["proprio"] in ("", _dept_cren)},
-            key=_pe_cle_nat
-        )
-        _mapping_cren = params.setdefault("creneaux_par_promo", {})
-        if _promos_cren and _cren_opts_ui:
-            _csel1, _csel2 = st.columns(2)
-            _promos_cren_sel = _csel1.multiselect(
-                "🎓 Promotions concernées", _promos_cren,
-                key=f"pe_p_cren_promos_{pver}_{len(_mapping_cren)}"
-            )
-            _cren_sel = _csel2.multiselect(
-                "🕒 Créneaux à appliquer", _cren_opts_ui,
-                key=f"pe_p_cren_slots_{pver}_{len(_mapping_cren)}"
-            )
-            _cc1, _cc2 = st.columns(2)
-            if _cc1.button(
-                "✅ Appliquer les créneaux aux promotions sélectionnées",
-                key=f"pe_p_cren_apply_{pver}",
-                disabled=not _promos_cren_sel or not _cren_sel,
-                use_container_width=True,
-            ):
-                for _promo_cren in _promos_cren_sel:
-                    _mapping_cren[_promo_cren] = list(_cren_sel)
-                _pe_sauver(store)
-                st.session_state["pe_params_ver"] = pver + 1
-                st.session_state["pe_ver"] = ver + 1
-                _pe_flash("success", "Créneaux par défaut enregistrés pour : " + ", ".join(_promos_cren_sel))
-                st.rerun()
-            _promos_ret_cren = _cc2.multiselect(
-                "↩️ Promotions à rétablir (tous les créneaux)",
-                sorted(_mapping_cren, key=_pe_cle_nat),
-                key=f"pe_p_cren_reset_sel_{pver}_{len(_mapping_cren)}"
-            )
-            if st.button(
-                "↩️ Rétablir tous les créneaux pour les promotions sélectionnées",
-                key=f"pe_p_cren_reset_{pver}",
-                disabled=not _promos_ret_cren,
-                use_container_width=True,
-            ):
-                for _promo_cren in _promos_ret_cren:
-                    _mapping_cren.pop(_promo_cren, None)
-                _pe_sauver(store)
-                st.session_state["pe_params_ver"] = pver + 1
-                st.session_state["pe_ver"] = ver + 1
-                _pe_flash("success", "Tous les créneaux rétablis pour : " + ", ".join(_promos_ret_cren))
-                st.rerun()
-        elif not _cren_opts_ui:
-            st.info("Définissez d'abord au moins un créneau horaire valide ci-dessus.")
-        if _mapping_cren:
-            _lignes_mapping_cren = []
-            for _promo_cren, _slots_cren in sorted(_mapping_cren.items(), key=lambda kv: _pe_cle_nat(kv[0])):
-                _slots_valides = [c for c in _slots_cren if c in _cren_opts_ui]
-                _lignes_mapping_cren.append({
-                    "Promotion": _promo_cren,
-                    "Créneaux par défaut": " | ".join(_slots_valides) if _slots_valides else "Aucun créneau valide dans la configuration actuelle",
-                })
-            st.dataframe(pd.DataFrame(_lignes_mapping_cren), hide_index=True, use_container_width=True)
+        _std = ["08h00 - 09h30", "08h30 - 10h00", "08h30 - 10h30", "10h15 - 11h45", "10h30 - 12h00",
+                "11h00 - 13h00", "13h00 - 14h30", "13h30 - 15h30", "14h45 - 16h15", "15h00 - 16h30", "16h00 - 18h00"]
+        _act = _pe_creneaux(params)
+        _opts = sorted(set(_std + _act), key=lambda c: _pe_plage(c) or (9999, 9999))
+        _nb = st.selectbox("🔢 Nombre de créneaux horaires par jour", [1, 2, 3, 4],
+                           index=min(max(len(_act), 1), 4) - 1, format_func=lambda n: f"{n:02d}",
+                           key=f"pe_p_nbcren_{pver}")
+        _defs = (_act + [c for c in ["08h30 - 10h30", "11h00 - 13h00", "13h30 - 15h30", "16h00 - 18h00"]
+                         if c not in _act])[:4]
+        _choisis = [col.selectbox(f"🕒 Créneau {i + 1:02d}", _opts, index=_opts.index(_defs[i]),
+                                  key=f"pe_p_cren_{i}_{pver}") for i, col in enumerate(st.columns(_nb))]
+        if len(set(_choisis)) < len(_choisis):
+            st.warning("Un même créneau est choisi plusieurs fois : il ne sera compté qu'une fois.")
+        ncren_txt = "\n".join(dict.fromkeys(_choisis))
+        st.caption("Cliquez sur « Enregistrer les paramètres » pour appliquer les créneaux.")
 
         c3, c4 = st.columns(2)
         nmax = c3.number_input("🔢 Maximum d'examens par jour et par promotion (valeur par défaut)", min_value=1, max_value=6,
@@ -35635,7 +35717,7 @@ def run_programmation_examens():
                     "date_debut": nd0.isoformat(), "date_fin": nd1.isoformat(),
                     "jours_exclus": list(njours_excl), "dates_exclues": list(ndates_excl),
                     "creneaux": lignes_cren, "max_par_jour": int(nmax), "inclure_td_tp": bool(ninclure),
-                    "creneau_commun_defaut": _pe_txt(_creneau_commun_ui),
+                    "creneau_commun_defaut": "",
                 })
                 _pe_sauver(store)
                 _pe_flash("success", "Paramètres enregistrés. Les examens déjà programmés sont conservés ; "
@@ -35685,6 +35767,7 @@ def run_programmation_examens():
     st.session_state["pe_actifs"] = _pe_calculer_actifs(store, mpp, dept)
 
     promos = sorted(mpp.keys(), key=_pe_cle_nat)
+    _pe_ui_architecture(store, params, promos, df_edt, dept, dtag)
     stats = _pe_stats(store)
 
     # ── 2. Compteurs globaux ───────────────────────────────────────────────
@@ -36059,6 +36142,19 @@ def run_programmation_examens():
         _pe_flash("success", f"Programmation de {promo} réinitialisée.")
         st.session_state["pe_ver"] = ver + 1
         st.rerun()
+    st.markdown("**⑤ Affectation automatique des créneaux et des lieux**")
+    _toutes = "Toutes les promotions"
+    _cible = st.selectbox("🎓 Promotion à affecter", [_toutes] + list(promos), key="pe_auto_cible")
+    _remplacer = st.checkbox("Remplacer les lieux déjà configurés", value=False, key="pe_auto_remplacer")
+    _avec_lieux = st.button("🪄 Affecter créneaux + lieux", type="primary", use_container_width=True,
+                            key="pe_auto_lieux")
+    if _avec_lieux:
+        portee = list(promos) if _cible == _toutes else [_cible]
+    _cfg_aff = _au_cfg_dept(dept or "")
+    _aff = [{"Promotion": p, "Lieux affectés": ", ".join(_cfg_aff[_pe_norm(p)].get("lieux", []))}
+            for p in promos if (_cfg_aff.get(_pe_norm(p)) or {}).get("lieux")]
+    if _aff:
+        st.dataframe(pd.DataFrame(_aff), hide_index=True, use_container_width=True)
     if portee is not None:
         if not _pe_historique_ajouter(store, "Avant répartition automatique (" +
                                       (portee[0] if len(portee) == 1 else "toutes les promotions") + ")"):
@@ -36081,6 +36177,9 @@ def run_programmation_examens():
             if res["non_resolues"]:
                 lignes_nr = "\n".join(f"- **{x['Promotion']}** — {x['Matière']} : {x['Raison']}" for x in res["non_resolues"][:15])
                 _pe_flash("warning", f"{len(res['non_resolues'])} matière(s) n'ont pas pu être placées :\n{lignes_nr}")
+        if _avec_lieux and not res.get("erreur"):
+            _pe_flash(*_pe_affecter_lieux(store, params, df_edt, dept,
+                                          labels_dept.get(dept, dept) if dept else "", portee, _remplacer))
         st.session_state["pe_ver"] = ver + 1
         st.rerun()
 
@@ -36509,6 +36608,8 @@ def _au_code_local(valeur):
 
 def _au_local_autorise(valeur):
     """Locaux d'examen autorisés : salles AS01–AS20 et amphis Amphi 01–12 (anciens codes A01–A12 acceptés)."""
+    if _au_code_local(valeur) in _pe_lieux_caps():
+        return True
     code = _au_code_local(valeur)
     est_salle = bool(re.fullmatch(r"AS0?(?:[1-9]|1[0-9]|20)", code))
     est_amphi = bool(re.fullmatch(r"(?:AMPHI|A)0?(?:[1-9]|1[0-2])", code))
@@ -36516,6 +36617,9 @@ def _au_local_autorise(valeur):
 
 
 def _au_local_est_amphi(valeur):
+    _c = _pe_lieux_caps().get(_au_code_local(valeur))
+    if _c:
+        return _c.get("type") == "Amphi"
     return bool(re.fullmatch(r"(?:AMPHI|A)0?(?:[1-9]|1[0-2])", _au_code_local(valeur)))
 
 
@@ -36533,6 +36637,9 @@ _AU_CAPACITES_AMPHI = {
 
 def _au_capacite_local(valeur, cap_salle=None):
     """Capacité nominale d'un local : capacité fixe par amphi, valeur paramétrée pour les salles."""
+    _c = _pe_lieux_caps().get(_au_code_local(valeur))
+    if _c:
+        return max(1, int(_c.get("cap", 30)))
     if _au_local_est_amphi(valeur):
         code = _au_code_local(valeur)
         m = re.search(r"(?:AMPHI|A)0?(\d{1,2})$", code)
@@ -36784,6 +36891,13 @@ def _au_responsables(df_edt_exam, dept=None, dept_label=""):
 
 def _au_lieux_departement(df_edt_exam, dept=None, dept_label="", tous_departements=False):
     """(amphis, salles) autorisés présents dans DATA (Amphi 01–12, AS01–AS20)."""
+    try:
+        sel = (_pe_store()["params"].get("lieux_selection") or {}).get(_pe_norm(dept) or "TOUS")
+    except Exception:
+        sel = None
+    if sel and not tous_departements:
+        amphis = [l for l in sel if _au_local_est_amphi(l)]
+        return amphis, [l for l in sel if l not in amphis]
     c_lieu = _au_col(df_edt_exam, ["Lieu", "Salle", "Local", "Locaux"])
     c_dept = _au_col(df_edt_exam, ["Département", "Departement", "Dépt"])
     if df_edt_exam is None or df_edt_exam.empty or not c_lieu:
