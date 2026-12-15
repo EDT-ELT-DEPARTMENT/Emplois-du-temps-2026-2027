@@ -37224,6 +37224,30 @@ def _au_portee_conserves(historique, dept_tag, unites_cible, promos_gen_keys):
 # ─────────────────────────────────────────────────────────────────────────────
 # MOTEUR D'AFFECTATION DES BINÔMES (mêmes règles que le mode manuel)
 # ─────────────────────────────────────────────────────────────────────────────
+def _au_doublons_surveillance(lignes):
+    """Erreurs : un surveillant affecté à deux locaux au même créneau (ou créneaux qui se chevauchent) le même jour."""
+    par_nom, vus, erreurs = defaultdict(list), set(), []
+    for r in lignes:
+        jour = _surv_info_date(r.get("Date", ""))[0] or _pe_norm(r.get("Date", ""))
+        for n in _au_noms_surveillants(r):
+            cle = (_pe_norm(n), jour, _pe_norm(r.get("Heure", "")), _pe_norm(r.get("Lieu", "")))
+            if cle in vus:
+                continue
+            vus.add(cle)
+            par_nom[(_pe_norm(n), jour)].append((_au_plage(r.get("Heure", "")), r, n))
+    for (_c, jour), lst in par_nom.items():
+        for a in range(len(lst)):
+            for b in range(a + 1, len(lst)):
+                pa, pb = lst[a][0], lst[b][0]
+                if pa is None or pb is None or (pa[0] < pb[1] and pb[0] < pa[1]):
+                    r = lst[b][1]
+                    erreurs.append({"Matière": r.get("Matière", ""), "Promotion": r.get("Promotion", ""),
+                                    "Date": r.get("Date", ""), "Heure": r.get("Heure", ""), "Lieu": r.get("Lieu", ""),
+                                    "Problème": f"{lst[b][2]} est déjà affecté(e) à {lst[a][1].get('Lieu', '')} "
+                                                f"({lst[a][1].get('Heure', '')}) sur ce créneau"})
+    return erreurs
+
+
 def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota_par_nom, exclus,
                           responsables, resp_par_matiere, conserves, dept_tag, regles=None, jumelages=None):
     """Génère, en une passe, tous les binômes de toutes les promotions et matières.
@@ -37250,7 +37274,7 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
     # Anciennes affectations : elles occupent déjà enseignants et locaux et consomment les quotas.
     deja_compte = set()
     for r in conserves:
-        jour_r = _pe_norm(r.get("Date", ""))
+        jour_r = _surv_info_date(r.get("Date", ""))[0] or _pe_norm(r.get("Date", ""))
         plage_r = _au_plage(r.get("Heure", ""))
         for nom_n in _au_noms_surveillants(r):
             cle_n = _pe_norm(nom_n)
@@ -37266,7 +37290,7 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
             {"jour": jour_r, "plage": plage_r, "matiere": r.get("Matière", ""), "promo": r.get("Promotion", "")})
 
     def _est_libre(occupations, jour, plage):
-        jk = _pe_norm(jour)
+        jk = _surv_info_date(jour)[0] or _pe_norm(jour)
         if plage is None:
             return not any(x["jour"] == jk for x in occupations)
         for x in occupations:
@@ -37301,7 +37325,7 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
 
     # Un chargé de matière ne surveille pas un AUTRE examen pendant son propre examen.
     for u in tous_unites:
-        jk = _pe_norm(u["date"])
+        jk = _surv_info_date(u["date"])[0] or _pe_norm(u["date"])
         if not jk or not _pe_txt(u["heure"]):
             continue
         id_ex = (u["base"], jk, _pe_norm(u["heure"]))
@@ -37314,29 +37338,33 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
 
     def _choisir_profils(statut, jour, plage, responsable=None, deja=(), exam_id=None):
         candidats = []
-        jk = _pe_norm(jour)
+        jk = _surv_info_date(jour)[0] or _pe_norm(jour)
+        chefs = {_pe_norm(x) for x in ([responsable] if isinstance(responsable, str) else (responsable or [])) if x}
         for cle, p in personnel.items():
             if p["statut"] != statut or cle in exclus or cle in deja:
                 continue
-            if _pe_pref_ecart(_pe_store()["params"], cle, _surv_info_date(jour)[0], u["heure"], local):
+            # Chargé de matière sur SON examen : prioritaire, ni quota ni préférences ni plafond journalier
+            # ne l'écartent (seuls un chevauchement réel ou une exclusion le dispensent).
+            chef = cle in chefs
+            if not chef and _pe_pref_ecart(_pe_store()["params"], cle, jk, u["heure"], local):
                 continue
-            if compteur.get(cle, 0) >= quota_par_nom.get(cle, 0):
+            if not chef and compteur.get(cle, 0) >= quota_par_nom.get(cle, 0):
                 continue
             if not _est_libre(occupation_prof[cle], jour, plage):
                 continue
             if not _est_libre([x for x in occupation_charge[cle] if x["id"] != exam_id], jour, plage):
                 continue
             du_jour = [x for x in occupation_prof[cle] if x["jour"] == jk]
-            if len(du_jour) >= 3:
+            if not chef and len(du_jour) >= 3:
                 continue
-            if len(du_jour) >= 2 and plage is not None:
+            if not chef and len(du_jour) >= 2 and plage is not None:
                 collee = any(
                     x.get("plage") and max(x["plage"][0] - plage[1], plage[0] - x["plage"][1]) <= 30
                     for x in du_jour
                 )
                 if collee:
                     continue
-            priorite = 0 if responsable and cle == _pe_norm(responsable) else 1
+            priorite = 0 if chef else 1
             candidats.append((priorite, compteur.get(cle, 0), p["nom"], cle))
         candidats.sort()
         return candidats[0] if candidats else None
@@ -37350,7 +37378,7 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
 
     for u in unites_a_generer:
         jour, heure, plage = u["date"], u["heure"], u["plage"]
-        jk = _pe_norm(jour)
+        jk = _surv_info_date(jour)[0] or _pe_norm(jour)
         id_exam = (u["base"], jk, _pe_norm(heure))
         promos_u = list(u["promos"])
         effectif_total = sum(plans[_pe_norm(p)]["effectif"] for p in promos_u
@@ -37370,6 +37398,7 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
                 })
                 continue
             responsable_cours = _responsable_cours(pk, u["base"])
+            chefs_exam = [n for n in _charges_de(pk, u["base"])] or ([responsable_cours] if responsable_cours else [])
             autres_promos = [p for p in promos_u if _pe_norm(p) != pk]
             for local in plan["locaux"]:
                 mats = plan["par_local"].get(local, [])
@@ -37397,7 +37426,7 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
                         "Problème": "Local déjà réservé sur ce créneau (autre examen ou ancienne affectation)",
                     })
                     continue
-                permanent = _choisir_profils("Permanent", jour, plage, responsable_cours, exam_id=id_exam)
+                permanent = _choisir_profils("Permanent", jour, plage, chefs_exam, exam_id=id_exam)
                 if permanent is None:
                     erreurs.append({
                         "Matière": matiere, "Promotion": promo, "Date": jour, "Heure": heure, "Lieu": local,
@@ -37406,7 +37435,7 @@ def _au_moteur_generation(unites_a_generer, tous_unites, plans, personnel, quota
                     })
                     continue
                 cle_perm = permanent[3]
-                vacataire = _choisir_profils("Vacataire", jour, plage, responsable_cours,
+                vacataire = _choisir_profils("Vacataire", jour, plage, chefs_exam,
                                              deja={cle_perm}, exam_id=id_exam)
                 if vacataire is None:
                     erreurs.append({
@@ -39889,6 +39918,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
             planning, erreurs, _cpt = _au_moteur_generation(
                 unites_cible, unites, plans, personnel, quota_par_nom, exclus,
                 responsables, resp_par_matiere, conserves, dept_tag, regles, jumelages)
+            erreurs = list(erreurs) + _au_doublons_surveillance(conserves + planning)
             _hist_surv_sauver(conserves + planning)
             # Une nouvelle génération n'est jamais visible automatiquement : la publication reste manuelle.
             _hist_surv_publication_sauver(False)
