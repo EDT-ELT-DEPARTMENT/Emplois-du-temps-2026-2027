@@ -1242,6 +1242,15 @@ try {
 MODE_SUPABASE = False
 supabase = None
 
+def _creer_client_sb(url, key):
+    """create_client avec timeout court (8 s) pour ne jamais bloquer la page si Supabase est lent/injoignable."""
+    try:
+        from supabase.lib.client_options import ClientOptions as _CO
+        return create_client(url, key, options=_CO(postgrest_client_timeout=8))
+    except Exception:
+        return create_client(url, key)
+
+
 if create_client:
     try:
         SUPABASE_URL = st.secrets.get("SUPABASE_URL", "")
@@ -1385,7 +1394,7 @@ def _client_persistant_postes_superieurs():
         url = st.secrets.get("SUPABASE_URL", "")
         cle_service = st.secrets.get("SUPABASE_SERVICE_ROLE_KEY", "")
         if url and cle_service and create_client:
-            return create_client(url, cle_service)
+            return _creer_client_sb(url, cle_service)
     except Exception:
         pass
     return globals().get("supabase") or globals().get("supabase_edt")
@@ -10944,7 +10953,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
     try:
         URL = st.secrets["SUPABASE_URL"]
         KEY = st.secrets["SUPABASE_KEY"]
-        supabase_edt = create_client(URL, KEY)
+        supabase_edt = _creer_client_sb(URL, KEY)
     except Exception as e:
         st.error(f"Erreur connexion Supabase : {e}")
         supabase_edt = None
@@ -25341,7 +25350,7 @@ def _lab_db():
     key = st.secrets.get("SUPABASE_SERVICE_ROLE_KEY", "")
     if not url or not key or not create_client:
         raise RuntimeError("Configurez SUPABASE_URL et SUPABASE_SERVICE_ROLE_KEY dans les Secrets Streamlit. La clé anon ne suffit pas avec RLS activé.")
-    return create_client(url, key)
+    return _creer_client_sb(url, key)
 
 def _lab_secret():
     return str(st.secrets.get("LAB_TOKEN_SECRET", st.secrets.get("SUPABASE_SERVICE_ROLE_KEY", "")))
@@ -26418,7 +26427,7 @@ is_admin = user.get("role") == "admin"
 # --- CONNEXION BASE DE DONNÉES ---
 URL = st.secrets["SUPABASE_URL"]
 KEY = st.secrets["SUPABASE_KEY"]
-supabase = create_client(URL, KEY)
+supabase = _creer_client_sb(URL, KEY)
 
 def hash_pw(password):
     return hashlib.sha256(str.encode(password)).hexdigest()
@@ -27685,7 +27694,7 @@ def _notes_client_supabase_admin():
             "La clé anon SUPABASE_KEY ne permet pas de publier avec la politique RLS actuelle."
         )
     try:
-        return create_client(url, cle_service)
+        return _creer_client_sb(url, cle_service)
     except Exception as exc:
         raise RuntimeError(f"Connexion Supabase avec la clé service_role impossible : {exc}")
 
