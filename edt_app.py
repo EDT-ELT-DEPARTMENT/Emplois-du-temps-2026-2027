@@ -25136,19 +25136,50 @@ def normalize(s):
 
 # --- ÉTAPE 2 : CHARGEMENT DEPUIS LA BASE DE DONNÉES (SUPABASE) ---
 def charger_donnees_supabase():
-    try:
-        reponse = supabase.table("edt_data").select("*").execute()
-        if reponse.data:
-            df_temp = pd.DataFrame(reponse.data)
-            df_temp['h_norm'] = df_temp['Horaire'].apply(normalize)
-            df_temp['j_norm'] = df_temp['Jours'].apply(normalize)
-            return df_temp
-        else:
+    """Charge edt_data avec 3 tentatives, puis retombe sur la dernière copie valide
+    (mémoire de session ou fichier local) si Supabase est indisponible (ex. erreur 522)."""
+    import time as _time
+    import tempfile as _tmp
+    _cache_fichier = os.path.join(_tmp.gettempdir(), "edt_data_cache.pkl")
+    derniere_erreur = None
+    for _essai in range(3):
+        try:
+            reponse = supabase.table("edt_data").select("*").execute()
+            if reponse.data:
+                df_temp = pd.DataFrame(reponse.data)
+                df_temp['h_norm'] = df_temp['Horaire'].apply(normalize)
+                df_temp['j_norm'] = df_temp['Jours'].apply(normalize)
+                st.session_state["_edt_data_cache"] = df_temp
+                try:
+                    df_temp.to_pickle(_cache_fichier)
+                except Exception:
+                    pass
+                return df_temp
             colonnes = ['Enseignements', 'Code', 'Enseignants', 'Horaire', 'Jours', 'Lieu', 'Promotion']
             return pd.DataFrame(columns=colonnes)
-    except Exception as e:
-        st.error(f"Erreur lors du chargement Supabase : {e}")
-        return None
+        except Exception as e:
+            derniere_erreur = e
+            _time.sleep(1.5 * (_essai + 1))
+
+    # Supabase injoignable : on utilise la dernière copie connue
+    copie = st.session_state.get("_edt_data_cache")
+    if copie is None:
+        try:
+            copie = pd.read_pickle(_cache_fichier)
+        except Exception:
+            copie = None
+    if copie is not None:
+        st.warning("⚠️ Base de données momentanément injoignable (Supabase). "
+                   "Affichage de la dernière version enregistrée — les modifications peuvent ne pas être sauvegardées.")
+        return copie
+
+    st.error("🔌 La base de données Supabase ne répond pas pour le moment (erreur de connexion / timeout). "
+             "Ce n'est pas un problème de l'application : réessayez dans quelques minutes.")
+    if st.button("🔄 Réessayer maintenant", key="btn_retry_supabase"):
+        st.rerun()
+    with st.expander("Détails techniques"):
+        st.code(str(derniere_erreur)[:500])
+    st.stop()
 
 # Initialisation du DataFrame principal
 df = charger_donnees_supabase()
