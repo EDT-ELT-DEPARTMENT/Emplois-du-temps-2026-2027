@@ -33838,7 +33838,8 @@ def _pe_repartir(store, params, promos, conserver=True, effectifs=None, regles_c
                 if noms_charge:
                     for _kk, e in actives:
                         if e["date"] == d and _pe_chevauche(e["creneau"], s):
-                            if noms_charge & {_pe_norm(n) for n in _pe_noms_enseignants(e["charge"])}:
+                            if (noms_charge & {_pe_norm(n) for n in _pe_noms_enseignants(e["charge"])}
+                                    and not any(_pe_exception_charge(params, ep[k], e) for k in m)):
                                 cout += 50
                 if meilleur is None or cout < meilleur[0]:
                     meilleur = (cout, d, s, partage)
@@ -33963,8 +33964,15 @@ def _pe_controle(store, params, locaux=None):
                 continue
             if not _pe_chevauche(e1["creneau"], e2["creneau"]):
                 continue
-            # Même chargé de matière sur deux épreuves simultanées : pas une anomalie. Il est surveillant
-            # principal d'une des promotions, les autres reçoivent un autre enseignant (moteur de surveillance).
+            communs = ({_pe_norm(n) for n in _pe_noms_enseignants(e1["charge"])}
+                       & {_pe_norm(n) for n in _pe_noms_enseignants(e2["charge"])})
+            # Exception demandée par le chargé (panneau ④ bis) : pas un chevauchement.
+            if communs and not _pe_exception_charge(params, e1, e2):
+                issues.append({"Promotion": f"{e1['promo']} / {e2['promo']}",
+                               "Problème": "Chargé de matière en double",
+                               "Détail": f"« {e1['matiere']} » et « {e2['matiere']} » ont le même chargé "
+                                         f"le {_pe_label_date(e1['date'])} ({e1['creneau']} / {e2['creneau']}). "
+                                         "Déclarez une exception au panneau ④ bis si c'est voulu."})
     if _pe_dj_active(params):
         for promo, lst in par_promo.items():
             if len({_pe_demi_journee(e["creneau"]) for e in lst}) > 1:
@@ -35503,6 +35511,18 @@ def _au_ui_prefs(personnel, page="surv"):
                 for v in prefs.values()]), hide_index=True, use_container_width=True)
 
 
+def _pe_exception_charge(params, e1, e2):
+    """True si le chargé commun a demandé (panneau ④ bis) que ces deux matières puissent coïncider."""
+    if e1["promo"] == e2["promo"]:
+        return False
+    communs = ({_pe_norm(n) for n in _pe_noms_enseignants(e1.get("charge", ""))}
+               & {_pe_norm(n) for n in _pe_noms_enseignants(e2.get("charge", ""))})
+    k1, k2 = f"{e1['matiere']} — {e1['promo']}", f"{e2['matiere']} — {e2['promo']}"
+    exc = params.get("exceptions_charge") or {}
+    return any(k1 in (exc.get(c) or {}).get("matieres", []) and k2 in (exc.get(c) or {}).get("matieres", [])
+               for c in communs)
+
+
 def _pe_interdit_ensemble(params, p, q):
     """True si les promotions p et q ne doivent pas composer en même temps."""
     mode = params.get("simultane_mode", "aucune")
@@ -35670,6 +35690,41 @@ def _pe_ui_architecture(store, params, promos, df_edt, dept, dtag):
                         del exclus[c]
                 _pe_sauver(store)
                 st.rerun()
+
+    with st.expander("④ bis · Exception : deux matières du même chargé au même créneau", expanded=False):
+        st.caption("Par défaut, un même chargé de matière ne peut pas avoir deux épreuves en même temps. "
+                   "Déclarez ici l'exception demandée par l'enseignant : ses matières (même d'intitulés "
+                   "différents, dans des promotions différentes) pourront coïncider. Il sera surveillant principal "
+                   "d'une seule, un autre enseignant surveillera les autres.")
+        exc = params.setdefault("exceptions_charge", {})
+        par_ens = {}
+        for _k, e in _pe_actives(store):
+            if e["promo"] in promos:
+                for n in _pe_noms_enseignants(e.get("charge", "")):
+                    par_ens.setdefault(_pe_norm(n), {"nom": n, "m": set()})["m"].add(f"{e['matiere']} — {e['promo']}")
+        multi = {c: v for c, v in par_ens.items() if len({x.rsplit(" — ", 1)[1] for x in v["m"]}) >= 2}
+        if not multi:
+            st.info("Aucun enseignant n'est chargé de matières dans au moins deux promotions.")
+        else:
+            c_e = st.selectbox("👤 Enseignant chargé de matière", sorted(multi, key=lambda c: multi[c]["nom"]),
+                               format_func=lambda c: multi[c]["nom"], key=f"pe_exc_ens_{dtag}")
+            dispo = sorted(multi[c_e]["m"])
+            choisies = st.multiselect("Matières pouvant être programmées au même créneau", dispo,
+                                      default=[x for x in (exc.get(c_e) or {}).get("matieres", []) if x in dispo],
+                                      key=f"pe_exc_mat_{dtag}_{c_e}")
+            x1, x2 = st.columns(2)
+            if x1.button("💾 Enregistrer l'exception", key=f"pe_exc_save_{dtag}", type="primary",
+                         disabled=len({x.rsplit(' — ', 1)[1] for x in choisies}) < 2):
+                exc[c_e] = {"nom": multi[c_e]["nom"], "matieres": choisies}
+                _pe_sauver(store)
+                st.success("Exception enregistrée.")
+            if x2.button("🗑️ Retirer", key=f"pe_exc_del_{dtag}", disabled=c_e not in exc):
+                exc.pop(c_e, None)
+                _pe_sauver(store)
+                st.rerun()
+        if exc:
+            st.dataframe(pd.DataFrame([{"Enseignant": v["nom"], "Matières": " | ".join(v["matieres"])}
+                                       for v in exc.values()]), hide_index=True, use_container_width=True)
 
     with st.expander("③ Créneaux horaires de chaque promotion", expanded=False):
         mapping = params.setdefault("creneaux_par_promo", {})
@@ -37752,6 +37807,31 @@ def _au_noms_surveillants(ligne):
     return noms
 
 
+def _au_etiq_surv(statut, rang, fonction=""):
+    """Perm-Surv01, Vac-Surv02, Perm-Surv03… : préfixe selon le statut, numéro selon le rang dans le local."""
+    perm = str(statut).lower().startswith("perm") or (str(statut) in ("", "—") and "Responsable" in str(fonction))
+    return f"{'Perm' if perm else 'Vac'}-Surv{rang:02d}"
+
+
+def _au_etiquettes_surv(ligne, personnel=None):
+    return {_au_etiq_surv(m["statut"], i, m["fonction"]): m["nom"]
+            for i, m in enumerate(_au_equipe_ligne(ligne, personnel), 1)}
+
+
+def _au_renommer_surveillants(df):
+    """Export : remplace « Permanent responsable du lieu / Vacataire co-surveillant » par Perm-Surv01, Vac-Surv02…"""
+    anciennes = [c for c in ("Permanent responsable du lieu", "Vacataire co-surveillant") if c in df.columns]
+    if df is None or df.empty or not anciennes:
+        return df
+    lignes = [_au_etiquettes_surv(r) for _, r in df.iterrows()]
+    noms = sorted({k for d in lignes for k in d}, key=lambda k: (k[-2:], k))
+    pos = min(list(df.columns).index(c) for c in anciennes)
+    out = df.drop(columns=anciennes).copy()
+    for off, k in enumerate(noms):
+        out.insert(pos + off, k, [d.get(k, "") for d in lignes])
+    return out
+
+
 def _au_equipe_ligne(ligne, personnel=None):
     """[{nom, statut, fonction}] — depuis le JSON d'équipe, sinon déduit des colonnes classiques."""
     brut = _pe_txt(ligne.get("Équipe de surveillance JSON", ""))
@@ -38272,7 +38352,7 @@ def _au_excel_planning_general(df_planning, df_stats=None, df_erreurs=None):
     """Planning général des surveillances : feuille globale + quotas + une feuille par promotion."""
     sortie = io.BytesIO()
     with pd.ExcelWriter(sortie, engine="openpyxl") as writer:
-        df_export = df_planning.drop(columns=["Matricules"], errors="ignore").copy()
+        df_export = _au_renommer_surveillants(df_planning.drop(columns=["Matricules"], errors="ignore").copy())
         df_export.to_excel(writer, sheet_name="Planning surveillances", index=False)
         noms_pris = {"Planning surveillances"}
         if df_stats is not None and not df_stats.empty:
@@ -38444,8 +38524,7 @@ def _au_excel_synthese(df_planning):
                 "Heure": r.get("Heure", ""), "Local": r.get("Lieu", ""), "Type": r.get("Type de lieu", ""),
                 "Étudiants dans le local": r.get("Effectif du lieu", ""),
                 "Matière commune avec": r.get("Matière commune avec", "") if "Matière commune avec" in r.index else "",
-                "Permanent responsable": r.get("Permanent responsable du lieu", ""),
-                "Co-surveillant(s) et supplémentaires": r.get("Vacataire co-surveillant", ""),
+                **_au_etiquettes_surv(r),
                 "Nombre de surveillants": r.get("Nombre de surveillants", "") if "Nombre de surveillants" in r.index else "",
             })
     lignes.sort(key=lambda x: (_pe_cle_nat(x["Promotion"]), _surv_info_date(x["Date"])[0],
@@ -38850,7 +38929,7 @@ def _au_pv_pdf_bytes(lignes, df_etu_src=None, dept_label="", universite="Univers
             for i, m in enumerate(equipe, 1):
                 rempl = _pe_txt(subst.get(m["nom"], ""))
                 lignes_eq.append([Paragraph(str(i), s_centre), Paragraph(f"<b>{m['nom']}</b>", s_norm),
-                                  Paragraph(f"{m['statut']}<br/><font color='#475569'>{m['fonction']}</font>", s_norm),
+                                  Paragraph(f"{m['statut']}<br/><font color='#475569'>{_au_etiq_surv(m['statut'], i, m['fonction'])}</font>", s_norm),
                                   Paragraph(cases, s_centre), Paragraph(cases, s_centre),
                                   Paragraph(rempl or "&nbsp;", s_norm), ""])
             for j in range(2):      # lignes libres : surveillant supplémentaire ajouté le jour de l'examen
@@ -38888,7 +38967,7 @@ def _au_pv_pdf_bytes(lignes, df_etu_src=None, dept_label="", universite="Univers
 
             # Signatures + QR
             sig = Table([[Paragraph("<b>Surveillant responsable</b><br/>(nom, signature)", s_centre),
-                          Paragraph("<b>Co-surveillant(s)</b><br/>(nom, signature)", s_centre),
+                          Paragraph("<b>Vac-Surv02 et suivants</b><br/>(nom, signature)", s_centre),
                           Paragraph("<b>Chargé de matière</b><br/>(visa)", s_centre),
                           Paragraph("<b>Chef de département</b><br/>(visa et cachet)", s_centre),
                           _qr(f"{ref}|{ligne.get('Matière', '')}|{promo}|{ligne.get('Date', '')}|{heure}|{ligne.get('Lieu', '')}")]],
@@ -39143,10 +39222,9 @@ def _au_pv_recap_pdf_bytes(lignes, df_etu_src=None, dept_label="",
             for r in sorted(examens[k], key=lambda x: _pe_cle_nat(x.get("Lieu", ""))):
                 equipe = _au_equipe_ligne(r, personnel)
                 subst = remplacements.get(_au_cle_ligne(r), {})
-                court = {"Responsable du lieu": "Responsable", "Co-surveillant": "Co-surv.",
-                         "Surveillant supplémentaire": "Suppl."}
-                eq_txt = "<br/>".join(f"<b>{m['nom']}</b> <font color='#475569'>({m['statut'][:4]}. — "
-                                      f"{court.get(m['fonction'], m['fonction'])})</font>" for m in equipe)
+                eq_txt = "<br/>".join(f"<b>{m['nom']}</b> <font color='#475569'>"
+                                      f"({_au_etiq_surv(m['statut'], i, m['fonction'])})</font>"
+                                      for i, m in enumerate(equipe, 1))
                 rempl = "<br/>".join(_pe_txt(subst.get(m["nom"], "")) or "……………………………" for m in equipe)
                 lieu = _pe_txt(r.get("Lieu", ""))
                 if _pe_txt(r.get("Lieu commun avec", "")):
@@ -40115,7 +40193,9 @@ def _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus
                          key=_surv_cle("au_ed_ligne", [_au_cle_ligne(r) for r in filtrees]))
     ligne = filtrees[i_sel]
     equipe = _au_equipe_ligne(ligne, personnel)
-    st.dataframe(pd.DataFrame(equipe).rename(columns={"nom": "Surveillant", "statut": "Statut", "fonction": "Fonction"}),
+    st.dataframe(pd.DataFrame([{**m, "fonction": _au_etiq_surv(m["statut"], i, m["fonction"])}
+                              for i, m in enumerate(equipe, 1)]).rename(
+                     columns={"nom": "Surveillant", "statut": "Statut", "fonction": "Fonction"}),
                  hide_index=True, use_container_width=True)
 
     def _enregistrer(nouvelle_equipe, message):
@@ -44684,10 +44764,10 @@ if df is not None:
                 _surv_df_compte["Chargé de matière"] = _surv_df_compte["Responsable du cours (prioritaire)"].fillna("").astype(str).str.strip()
             elif "Chargé de matière" not in _surv_df_compte.columns:
                 _surv_df_compte["Chargé de matière"] = "Non renseigné"
-            _surv_df_compte["Responsable"] = _surv_df_compte.get(
+            _surv_df_compte["Perm-Surv01"] = _surv_df_compte.get(
                 "Permanent responsable du lieu", pd.Series([""] * len(_surv_df_compte), index=_surv_df_compte.index)
             ).fillna("").astype(str).str.strip()
-            _surv_df_compte["Co-surveillant"] = _surv_df_compte.get(
+            _surv_df_compte["Vac-Surv02"] = _surv_df_compte.get(
                 "Vacataire co-surveillant", pd.Series([""] * len(_surv_df_compte), index=_surv_df_compte.index)
             ).fillna("").astype(str).str.strip()
             _surv_df_compte["_date_tri_compte"] = pd.to_datetime(
@@ -44754,8 +44834,8 @@ if df is not None:
             "Chargé de matière",
             "Permanent responsable du lieu",
             "Vacataire co-surveillant",
-            "Responsable",
-            "Co-surveillant",
+            "Perm-Surv01",
+            "Vac-Surv02",
             "Binôme",
             "Département",
         ]
@@ -44788,8 +44868,8 @@ if df is not None:
                     _surv_promo_compte = str(_surv_r_compte.get("Promotion", ""))
                     _surv_binome_compte = str(_surv_r_compte.get("Binôme", ""))
                     _surv_charge_compte = str(_surv_r_compte.get("Chargé de matière", _surv_r_compte.get("Responsable du cours (prioritaire)", "Non renseigné")))
-                    _surv_responsable_compte = str(_surv_r_compte.get("Responsable", _surv_r_compte.get("Permanent responsable du lieu", "Non renseigné")))
-                    _surv_cosurveillant_compte = str(_surv_r_compte.get("Co-surveillant", _surv_r_compte.get("Vacataire co-surveillant", "Non renseigné")))
+                    _surv_responsable_compte = str(_surv_r_compte.get("Perm-Surv01", _surv_r_compte.get("Permanent responsable du lieu", "Non renseigné")))
+                    _surv_cosurveillant_compte = str(_surv_r_compte.get("Vac-Surv02", _surv_r_compte.get("Vacataire co-surveillant", "Non renseigné")))
                     st.markdown(
                         f"""
                         <div style="background:#f8fafc;padding:13px 15px;border-radius:9px;
@@ -44806,8 +44886,8 @@ if df is not None:
                                 &nbsp; · &nbsp; 🎓 Promotion : {_html_grp.escape(_surv_promo_compte)}
                             </div>
                             <div style="margin-top:5px;color:#475569;">
-                                👤 Responsable : {_html_grp.escape(_surv_responsable_compte)}<br/>
-                                👥 Co-surveillant : {_html_grp.escape(_surv_cosurveillant_compte)}
+                                👤 Perm-Surv01 : {_html_grp.escape(_surv_responsable_compte)}<br/>
+                                👥 Vac-Surv02 : {_html_grp.escape(_surv_cosurveillant_compte)}
                             </div>
                         </div>
                         """,
@@ -44837,9 +44917,9 @@ if df is not None:
                 _charge = str(_ligne.get("Chargé de matière", _ligne.get("Responsable du cours (prioritaire)", "")) or "").strip() or "Non renseigné"
                 _promotion = str(_ligne.get("Promotion", "") or "").strip()
                 _lieu = str(_ligne.get("Lieu", "") or "").strip() or "Local non renseigné"
-                _responsable = str(_ligne.get("Responsable", _ligne.get("Permanent responsable du lieu", "")) or "").strip() or "Non renseigné"
-                _cosurv = str(_ligne.get("Co-surveillant", _ligne.get("Vacataire co-surveillant", "")) or "").strip() or "Non renseigné"
-                _parts = [f"📘 {_matiere} ({_charge})", f"📍 Lieu : {_lieu}", f"👤 Responsable : {_responsable}", f"👥 Co-surveillant : {_cosurv}"]
+                _responsable = str(_ligne.get("Perm-Surv01", _ligne.get("Permanent responsable du lieu", "")) or "").strip() or "Non renseigné"
+                _cosurv = str(_ligne.get("Vac-Surv02", _ligne.get("Vacataire co-surveillant", "")) or "").strip() or "Non renseigné"
+                _parts = [f"📘 {_matiere} ({_charge})", f"📍 Lieu : {_lieu}", f"👤 Perm-Surv01 : {_responsable}", f"👥 Vac-Surv02 : {_cosurv}"]
                 if _promotion:
                     _parts.append(f"🎓 Promotion : {_promotion}")
                 return "\n".join(_parts)
@@ -46878,7 +46958,8 @@ if df is not None:
 
                 sortie = io.BytesIO()
                 with pd.ExcelWriter(sortie, engine="openpyxl") as writer:
-                    _df_export_global = df_planning.drop(columns=["Matricules"], errors="ignore").copy()
+                    _df_export_global = _au_renommer_surveillants(
+                        df_planning.drop(columns=["Matricules"], errors="ignore").copy())
                     _df_export_global.to_excel(
                         writer, sheet_name="Planning surveillances", index=False
                     )
