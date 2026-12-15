@@ -1247,7 +1247,12 @@ if create_client:
         SUPABASE_URL = st.secrets.get("SUPABASE_URL", "")
         SUPABASE_KEY = st.secrets.get("SUPABASE_SERVICE_ROLE_KEY", st.secrets.get("SUPABASE_KEY", ""))
         if SUPABASE_URL and SUPABASE_KEY:
-            supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+            try:
+                from supabase.lib.client_options import ClientOptions as _CO
+                supabase = create_client(SUPABASE_URL, SUPABASE_KEY,
+                                         options=_CO(postgrest_client_timeout=8))
+            except Exception:
+                supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
             MODE_SUPABASE = True
         else:
             st.error("⚠️ Secrets Supabase manquants (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY). "
@@ -25142,7 +25147,7 @@ def charger_donnees_supabase():
     import tempfile as _tmp
     _cache_fichier = os.path.join(_tmp.gettempdir(), "edt_data_cache.pkl")
     derniere_erreur = None
-    for _essai in range(3):
+    for _essai in range(2):
         try:
             reponse = supabase.table("edt_data").select("*").execute()
             if reponse.data:
@@ -25159,7 +25164,7 @@ def charger_donnees_supabase():
             return pd.DataFrame(columns=colonnes)
         except Exception as e:
             derniere_erreur = e
-            _time.sleep(1.5 * (_essai + 1))
+            _time.sleep(1)
 
     # Supabase injoignable : on utilise la dernière copie connue
     copie = st.session_state.get("_edt_data_cache")
