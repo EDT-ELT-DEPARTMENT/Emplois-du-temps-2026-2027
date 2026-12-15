@@ -33963,13 +33963,8 @@ def _pe_controle(store, params, locaux=None):
                 continue
             if not _pe_chevauche(e1["creneau"], e2["creneau"]):
                 continue
-            communs = ({_pe_norm(n) for n in _pe_noms_enseignants(e1["charge"])}
-                       & {_pe_norm(n) for n in _pe_noms_enseignants(e2["charge"])})
-            if communs:
-                issues.append({"Promotion": f"{e1['promo']} / {e2['promo']}",
-                               "Problème": "Chargé de matière en double",
-                               "Détail": f"« {e1['matiere']} » et « {e2['matiere']} » ont le même chargé "
-                                         f"le {_pe_label_date(e1['date'])} ({e1['creneau']} / {e2['creneau']})."})
+            # Même chargé de matière sur deux épreuves simultanées : pas une anomalie. Il est surveillant
+            # principal d'une des promotions, les autres reçoivent un autre enseignant (moteur de surveillance).
     if _pe_dj_active(params):
         for promo, lst in par_promo.items():
             if len({_pe_demi_journee(e["creneau"]) for e in lst}) > 1:
