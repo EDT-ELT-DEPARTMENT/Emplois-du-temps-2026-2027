@@ -35462,7 +35462,7 @@ def _pe_pref_ecart(params, cle, iso, heure, local=None):
     return ecarts
 
 
-def _au_ui_prefs(personnel):
+def _au_ui_prefs(personnel, page="surv"):
     store = _pe_store()
     params = store["params"]
     prefs = params.setdefault("prefs_surv", {})
@@ -35475,30 +35475,30 @@ def _au_ui_prefs(personnel):
             st.info("Aucun enseignant disponible.")
             return
         cle = st.selectbox("👤 Enseignant", sorted(personnel, key=lambda c: _pe_norm(personnel[c]["nom"])),
-                           format_func=lambda c: personnel[c]["nom"], key="au_pref_ens")
+                           format_func=lambda c: personnel[c]["nom"], key=f"au_pref_ens_{page}")
         actuel = prefs.get(cle, {})
         charges = [f"{e['matiere']} ({e['promo']})" for _k, e in _pe_actives(store)
                    if cle in {_pe_norm(n) for n in _pe_noms_enseignants(e.get("charge", ""))}]
         st.caption("📚 Chargé de : " + (" | ".join(charges) or "aucune matière"))
         c1, c2, c3 = st.columns(3)
         sem = c1.selectbox("📅 Semaine", list(semaines), index=list(semaines).index(actuel.get("semaine", 0)),
-                           format_func=semaines.get, key=f"au_pref_sem_{cle}")
+                           format_func=semaines.get, key=f"au_pref_sem_{cle}_{page}")
         typ = c2.selectbox("🏛️ Lieux", list(types), index=list(types).index(actuel.get("type", "tous")),
-                           format_func=types.get, key=f"au_pref_type_{cle}")
+                           format_func=types.get, key=f"au_pref_type_{cle}_{page}")
         dj = c3.selectbox("🕒 Demi-journée", list(djs), index=list(djs).index(actuel.get("dj", "")),
-                          format_func=djs.get, key=f"au_pref_dj_{cle}")
+                          format_func=djs.get, key=f"au_pref_dj_{cle}_{page}")
         dates = sorted(set(_pe_jours_disponibles(params)) | set(actuel.get("exclues", [])))
         excl = st.multiselect("🚫 Dates exclues", dates, default=actuel.get("exclues", []),
-                              format_func=_pe_label_date, key=f"au_pref_ex_{cle}")
+                              format_func=_pe_label_date, key=f"au_pref_ex_{cle}_{page}")
         b1, b2 = st.columns(2)
-        if b1.button("💾 Enregistrer", key="au_pref_save", type="primary"):
+        if b1.button("💾 Enregistrer", key=f"au_pref_save_{page}", type="primary"):
             prefs[cle] = {"nom": personnel[cle]["nom"], "semaine": sem, "type": typ, "dj": dj, "exclues": excl}
             _pe_sauver(store)
             st.success("Préférences enregistrées.")
-        if b2.button("🗑️ Supprimer la règle", key="au_pref_del", disabled=cle not in prefs):
+        if b2.button("🗑️ Supprimer la règle", key=f"au_pref_del_{page}", disabled=cle not in prefs):
             prefs.pop(cle, None)
             for suffixe in ("sem", "type", "dj", "ex"):
-                st.session_state.pop(f"au_pref_{suffixe}_{cle}", None)
+                st.session_state.pop(f"au_pref_{suffixe}_{cle}_{page}", None)
             _pe_sauver(store)
             st.rerun()
         if prefs:
@@ -35964,6 +35964,12 @@ def run_programmation_examens():
 
     promos = sorted(mpp.keys(), key=_pe_cle_nat)
     _pe_ui_architecture(store, params, promos, df_edt, dept, dtag)
+    try:
+        _fp = str(_BASE_DIR / "Permanents-Vacataires-ELT2-2026-2027.xlsx")
+        _pers = _au_personnel(_au_lire_excel(_fp), dept, _pe_index_departements(df_edt)[0] if dept else {})[0]
+    except Exception:
+        _pers = {}
+    _au_ui_prefs(_pers, "prog")
     stats = _pe_stats(store)
 
     # ── 2. Compteurs globaux ───────────────────────────────────────────────
@@ -39704,6 +39710,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
     slots_par_promo = _au_creneaux_par_promo(unites)
 
     personnel, nb_total_pers = _au_personnel(df_personnel, exam_dept, idx_dept)
+    _au_ui_prefs(personnel, "surv")
     if not personnel:
         st.error("Impossible d'identifier les enseignants et leur Qualité dans le fichier du personnel pour ce département.")
         return
@@ -39840,7 +39847,6 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
     # ── 4. Quotas et exclusions ───────────────────────────────────────────
     st.subheader("4. 👥 Quotas et exclusions du personnel")
     quota_par_nom, exclus = _au_ui_quotas(permanents, vacataires)
-    _au_ui_prefs(personnel)
 
     # ── Génération en un clic ─────────────────────────────────────────────
     st.divider()
