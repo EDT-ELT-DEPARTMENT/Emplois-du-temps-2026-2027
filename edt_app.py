@@ -45431,8 +45431,15 @@ if df is not None:
                 _promotion = str(_ligne.get("Promotion", "") or "").strip()
                 _lieu = str(_ligne.get("Lieu", "") or "").strip() or "Local non renseigné"
                 _eq_cell = _au_lignes_surv(dict(_ligne)) or [("Surv01-Perm", "Non renseigné")]
-                _parts = [f"📘 {_matiere} ({_charge})", f"📍 Lieu : {_lieu}"] + [
-                    f"{'👤' if _e.endswith('Perm') else '👥'} {_e} : {_n}" for _e, _n in _eq_cell]
+                # Libellés explicites : le nom du chargé de matière ne doit
+                # jamais être confondu avec le responsable de surveillance.
+                _parts = [
+                    f"MATIÈRE : {_matiere}",
+                    f"CHARGÉ DE MATIÈRE : {_charge}",
+                    f"LIEU : {_lieu}",
+                ] + [
+                    f"{_e} : {_n}" for _e, _n in _eq_cell
+                ]
                 if _promotion:
                     _parts.append(f"🎓 Promotion : {_promotion}")
                 return "\n".join(_parts)
@@ -45456,7 +45463,12 @@ if df is not None:
                 _subset_date_g = _surv_grille_source[_surv_grille_source["_date_aff"] == _date_g]
                 _jours_g = [j for j in _subset_date_g["_jour_aff"].tolist() if j and j.lower() not in {"nan", "none"}]
                 _jour_g = _jours_g[0] if _jours_g else ""
-                _ligne_grille = {"Date / Jour": f"{_jour_g}\n{_date_g}".strip()}
+                # Normaliser la date pour éviter les retours à la ligne parasites
+                # provenant de cellules Excel ou de chaînes historiques.
+                _date_g_compacte = re.sub(r"\s+", "", str(_date_g))
+                _date_g_parsee = pd.to_datetime(_date_g_compacte, dayfirst=True, errors="coerce")
+                _date_g_aff = _date_g_parsee.strftime("%d/%m/%Y") if pd.notna(_date_g_parsee) else _date_g_compacte
+                _ligne_grille = {"Date / Jour": f"{_jour_g}\n{_date_g_aff}".strip()}
                 for _heure_g in _surv_creneaux_grille:
                     _cellules_g = _subset_date_g[_subset_date_g["_heure_aff"] == _heure_g]["_contenu_grille"].tolist()
                     _ligne_grille[_heure_g] = "\n\n──────────\n\n".join(_cellules_g) if _cellules_g else "—"
@@ -45550,6 +45562,25 @@ if df is not None:
                             _largeur_excel = min(max(max(len(str(c.value or "")) for c in _col_excel) + 2, 14), 38)
                         _surv_ws_compte.column_dimensions[_lettre_excel].width = _largeur_excel
                     if _nom_feuille == "Grille":
+                        # Mise en évidence de la grille : dates bleutées,
+                        # créneaux alternés et cellules avec retour à la ligne.
+                        from openpyxl.styles import PatternFill as _SurvGridFill, Font as _SurvGridFont
+                        _surv_ws_compte.column_dimensions["A"].width = 21
+                        for _r_grid in range(2, _surv_ws_compte.max_row + 1):
+                            _cell_date_grid = _surv_ws_compte.cell(_r_grid, 1)
+                            _cell_date_grid.fill = _SurvGridFill("solid", fgColor="DCE6F5")
+                            _cell_date_grid.font = _SurvGridFont(bold=True, color="1E3A8A", size=10)
+                            _cell_date_grid.alignment = _SurvAlignment(horizontal="center", vertical="center", wrap_text=True)
+                            for _c_grid in range(2, _surv_ws_compte.max_column + 1):
+                                _cell_grid = _surv_ws_compte.cell(_r_grid, _c_grid)
+                                _cell_grid.fill = _SurvGridFill(
+                                    "solid", fgColor=("F8FBFF" if _c_grid % 2 == 0 else "EAF2FB")
+                                )
+                                _cell_grid.font = _SurvGridFont(name="Arial", size=10, color="243247")
+                                _cell_grid.alignment = _SurvAlignment(horizontal="left", vertical="top", wrap_text=True)
+                            _surv_ws_compte.row_dimensions[_r_grid].height = max(
+                                _surv_ws_compte.row_dimensions[_r_grid].height or 28, 72
+                            )
                         _surv_ws_compte.sheet_properties.pageSetUpPr.fitToPage = True
                         _surv_ws_compte.page_setup.orientation = "landscape"
                         _surv_ws_compte.page_setup.fitToWidth = 1
@@ -45609,13 +45640,29 @@ if df is not None:
                     Paragraph(_html_grp.escape(str(_h)), _surv_style_entete_pdf) for _h in _surv_creneaux_grille
                 ]]
                 for _, _row_pdf in _surv_df_grille.iterrows():
-                    _pdf_row = [Paragraph(_html_grp.escape(str(_row_pdf.get("Date / Jour", "")).replace("\n", "<br/>")), _surv_style_date_pdf)]
+                    # Échapper d'abord le texte, puis injecter les balises <br/>
+                    # ReportLab : sinon elles sont affichées littéralement dans le PDF.
+                    _date_jour_pdf = _html_grp.escape(str(_row_pdf.get("Date / Jour", ""))).replace("\n", "<br/>")
+                    _pdf_row = [Paragraph(_date_jour_pdf, _surv_style_date_pdf)]
                     for _h_pdf in _surv_creneaux_grille:
                         _txt_pdf = str(_row_pdf.get(_h_pdf, "—"))
                         # Les polices PDF standard ne couvrent pas les emojis ;
                         # on les retire du PDF sans toucher à la grille Excel/web.
                         _txt_pdf = re.sub(r"[\U0001F000-\U0001FAFF\U00002600-\U000027BF]", "", _txt_pdf)
-                        _txt_pdf = _txt_pdf.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>")
+                        _lignes_pdf = []
+                        for _ligne_txt_pdf in _txt_pdf.splitlines():
+                            _ligne_txt_pdf = _html_grp.escape(_ligne_txt_pdf.strip())
+                            if not _ligne_txt_pdf:
+                                continue
+                            if _ligne_txt_pdf.startswith("MATIÈRE :"):
+                                _lignes_pdf.append(f'<font color="#1E3A8A"><b>{_ligne_txt_pdf}</b></font>')
+                            elif _ligne_txt_pdf.startswith("CHARGÉ DE MATIÈRE :"):
+                                _lignes_pdf.append(f'<font color="#166534"><b>{_ligne_txt_pdf}</b></font>')
+                            elif _ligne_txt_pdf.startswith("LIEU :"):
+                                _lignes_pdf.append(f'<font color="#9A3412"><b>{_ligne_txt_pdf}</b></font>')
+                            else:
+                                _lignes_pdf.append(_ligne_txt_pdf)
+                        _txt_pdf = "<br/>".join(_lignes_pdf) if _lignes_pdf else "—"
                         _pdf_row.append(Paragraph(_txt_pdf, _surv_style_cell_pdf))
                     _surv_pdf_data.append(_pdf_row)
                 _surv_largeur_dispo_pdf = landscape(A3)[0] - 20*mm
@@ -45627,7 +45674,11 @@ if df is not None:
                     ("BACKGROUND", (0,0), (-1,0), _surv_pdf_colors.HexColor("#1E3A8A")),
                     ("TEXTCOLOR", (0,0), (-1,0), _surv_pdf_colors.white),
                     ("GRID", (0,0), (-1,-1), 0.45, _surv_pdf_colors.HexColor("#94A3B8")),
-                    ("BACKGROUND", (0,1), (0,-1), _surv_pdf_colors.HexColor("#E8EEF8")),
+                    ("BACKGROUND", (0,1), (0,-1), _surv_pdf_colors.HexColor("#DCE6F5")),
+                    ("ROWBACKGROUNDS", (1,1), (-1,-1), [
+                        _surv_pdf_colors.HexColor("#F8FBFF"),
+                        _surv_pdf_colors.HexColor("#EAF2FB"),
+                    ]),
                     ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
                     ("ALIGN", (0,0), (-1,0), "CENTER"),
                     ("LEFTPADDING", (0,0), (-1,-1), 4),
