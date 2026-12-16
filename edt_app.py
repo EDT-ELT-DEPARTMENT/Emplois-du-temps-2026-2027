@@ -40447,7 +40447,8 @@ def _au_ui_ajout_surveillants_locaux(dept_tag, promos_ok, personnel, quota_par_n
     dernier (Surv0N-Vac). Chaque ajout respecte la règle « jamais deux examens simultanés »."""
     st.subheader("➕ Ajouter des surveillants dans des locaux (amphis / salles)")
     st.caption("Sélectionnez un ou plusieurs locaux, puis un ou plusieurs enseignants Permanents et/ou Vacataires. "
-               "Ils sont répartis uniformément, un par un, sur les locaux de chaque créneau (jamais plus de 3 surveillants "
+               "Ils sont répartis automatiquement pour combler leur déficit, sans jamais dépasser leur quota cible, "
+               "uniformément, un par un, sur les locaux de chaque créneau (jamais plus de 3 surveillants "
                "par local, permanents et vacataires confondus ; vous pouvez restreindre par promotion, date ou créneau). Ordre d'affichage : Permanents d'abord (Surv01-Perm…), Vacataires en "
                "dernier (Surv02-Vac…). Un enseignant déjà occupé sur un créneau simultané n'est pas ajouté à ce créneau.")
     historique = _hist_surv_charger()
@@ -40504,14 +40505,29 @@ def _au_ui_ajout_surveillants_locaux(dept_tag, promos_ok, personnel, quota_par_n
                  disabled=not (nouveaux and ordre), key="au_aj_valider"):
         MAX_SURV = 3                      # maximum de surveillants par local (permanents + vacataires)
         ajoutes, refuses, non_places = 0, [], []
-        deja = {nom: 0 for nom, _s in nouveaux}          # nombre d'affectations déjà faites par enseignant
+        # Surveillances déjà affectées par enseignant (un local jumelé compte une fois) et reste avant quota.
+        _vus_q = set()
+        _nb_q = {}
+        for r in historique:
+            for n in _au_noms_surveillants(r):
+                k = _pe_norm(n)
+                cv = (k, _pe_norm(r.get("Date", "")), _pe_norm(r.get("Heure", "")), _pe_norm(r.get("Lieu", "")))
+                if k and cv not in _vus_q:
+                    _vus_q.add(cv)
+                    _nb_q[k] = _nb_q.get(k, 0) + 1
+        reste = {nom: max(0, quota_par_nom.get(_pe_norm(nom), 0) - _nb_q.get(_pe_norm(nom), 0)) for nom, _s in nouveaux}
+        reste0 = dict(reste)
+        deja = {nom: 0 for nom, _s in nouveaux}
         par_lieu = {}                                    # ajouts déjà faits par local (équilibrage)
         creneaux = {}
         for g in ordre:
             creneaux.setdefault((_pe_norm(g[0].get("Date", "")), _pe_norm(g[0].get("Heure", ""))), []).append(g)
         for _ck, gs in creneaux.items():
             # Répartition « un par un » : chaque enseignant va dans UN seul local du créneau, le moins rempli.
-            for nom, statut in sorted(nouveaux, key=lambda ns: deja[ns[0]]):
+            # Les enseignants ayant le plus gros déficit par rapport à leur quota passent en premier.
+            for nom, statut in sorted(nouveaux, key=lambda ns: (-reste[ns[0]], deja[ns[0]])):
+                if reste[nom] <= 0:
+                    continue                # quota cible atteint : jamais de dépassement
                 candidats = []
                 for k, g in enumerate(gs):
                     ref = g[0]
@@ -40522,22 +40538,26 @@ def _au_ui_ajout_surveillants_locaux(dept_tag, promos_ok, personnel, quota_par_n
                         continue
                     candidats.append((len(equipe), par_lieu.get(_pe_norm(ref.get("Lieu", "")), 0), k, g, equipe))
                 if not candidats:
-                    non_places.append(f"{nom} — {gs[0][0].get('Date', '')} {gs[0][0].get('Heure', '')}")
                     continue
                 _n, _pl, _k, g, equipe = min(candidats, key=lambda c: c[:3])
                 equipe = equipe + [{"nom": nom, "statut": statut, "fonction": "Surveillant supplémentaire"}]
                 for r in g:
                     _au_appliquer_equipe(r, [dict(m) for m in equipe])
                 deja[nom] += 1
+                reste[nom] -= 1
                 par_lieu[_pe_norm(g[0].get("Lieu", ""))] = par_lieu.get(_pe_norm(g[0].get("Lieu", "")), 0) + 1
                 ajoutes += 1
-        refuses = non_places
+        refuses = [f"{nom} : {reste[nom]} surveillance(s) du déficit non placée(s) (locaux complets à 3, chevauchement ou créneaux insuffisants)"
+                   for nom, _s in nouveaux if reste[nom] > 0]
+        for nom, _s in nouveaux:
+            if reste0[nom] <= 0:
+                refuses.append(f"{nom} : quota cible déjà atteint, aucun ajout")
         if ajoutes:
             _hist_surv_sauver(historique, motif="Ajout de surveillants dans des locaux")
             st.session_state.pop("au_archive", None)
         msg = f"✅ {ajoutes} ajout(s) de surveillant effectué(s)."
         if refuses:
-            msg += f" ⚠️ {len(refuses)} non placé(s) (locaux complets à 3 surveillants, conflit d'horaire ou déjà dans l'équipe) : " + " ; ".join(refuses[:8]) \
+            msg += f" ⚠️ {len(refuses)} remarque(s) : " + " ; ".join(refuses[:8]) \
                    + (" …" if len(refuses) > 8 else "")
         _au_flash(msg)
         st.rerun()
