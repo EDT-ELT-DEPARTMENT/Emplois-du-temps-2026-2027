@@ -33023,6 +33023,7 @@ def _surv_afficher_planning_etudiant(preview_student=None):
         if col not in df.columns:
             df[col] = ""
     df_detail = df[colonnes].copy()
+    df_detail.insert(0, "Index", range(1, len(df_detail) + 1))
     st.dataframe(df_detail, use_container_width=True, hide_index=True)
 
     # Téléchargements étudiants : mêmes informations que l'affichage web.
@@ -38526,6 +38527,87 @@ def _au_excel_planning_general(df_planning, df_stats=None, df_erreurs=None):
     return sortie.getvalue()
 
 
+def _au_excel_index_enseignants(df_planning, personnel=None):
+    """Classeur indexé des surveillances par enseignant + récapitulatif matin/après-midi."""
+    lignes = []
+    if df_planning is not None and not df_planning.empty:
+        for _, ligne in df_planning.iterrows():
+            try:
+                equipe = _au_equipe_ligne(ligne, personnel)
+            except Exception:
+                equipe = []
+            for rang, membre in enumerate(equipe, 1):
+                nom = _pe_txt(membre.get("nom"))
+                if not nom:
+                    continue
+                heure = _pe_txt(ligne.get("Heure", ""))
+                m = re.search(r"(\d{1,2})\s*h", heure.lower())
+                periode = "Matin" if m and int(m.group(1)) < 13 else "Après-midi"
+                lignes.append({
+                    "Enseignant": nom, "Statut RH": _pe_txt(membre.get("statut")),
+                    "Statut de surveillance": f"Surveillant {rang:02d}",
+                    "Matière": _pe_txt(ligne.get("Matière")),
+                    "Chargé de matière": _pe_txt(ligne.get("Chargé de matière") or ligne.get("Responsable du cours (prioritaire)")),
+                    "Promotion": _pe_txt(ligne.get("Promotion")), "Date": _pe_txt(ligne.get("Date")),
+                    "Jour": _pe_txt(ligne.get("Jour")), "Heure": heure, "Période": periode,
+                    "Lieu": _pe_txt(ligne.get("Lieu")), "Type de lieu": _pe_txt(ligne.get("Type de lieu")),
+                })
+    detail = pd.DataFrame(lignes)
+    if not detail.empty:
+        detail = detail.drop_duplicates(
+            subset=["Enseignant", "Statut de surveillance", "Matière", "Promotion", "Date", "Heure", "Lieu"]
+        ).sort_values(["Enseignant", "Date", "Heure", "Matière"], kind="stable")
+        detail.insert(0, "Index", range(1, len(detail) + 1))
+        recap = (detail.groupby(["Enseignant", "Statut RH"], dropna=False)
+                 .agg(**{
+                     "Nombre de surveillances": ("Matière", "count"),
+                     "Matin": ("Période", lambda x: int((x == "Matin").sum())),
+                     "Après-midi": ("Période", lambda x: int((x == "Après-midi").sum())),
+                     "Surveillant 01": ("Statut de surveillance", lambda x: int((x == "Surveillant 01").sum())),
+                     "Surveillant 02": ("Statut de surveillance", lambda x: int((x == "Surveillant 02").sum())),
+                     "Surveillant 03": ("Statut de surveillance", lambda x: int((x == "Surveillant 03").sum())),
+                 }).reset_index())
+        recap = recap.sort_values("Enseignant", key=lambda x: x.astype(str).str.casefold())
+        recap.insert(0, "Index", range(1, len(recap) + 1))
+    else:
+        detail = pd.DataFrame(columns=["Index", "Enseignant", "Statut RH", "Statut de surveillance", "Matière",
+            "Chargé de matière", "Promotion", "Date", "Jour", "Heure", "Période", "Lieu", "Type de lieu"])
+        recap = pd.DataFrame(columns=["Index", "Enseignant", "Statut RH", "Nombre de surveillances",
+            "Matin", "Après-midi", "Surveillant 01", "Surveillant 02", "Surveillant 03"])
+    sortie = io.BytesIO()
+    with pd.ExcelWriter(sortie, engine="openpyxl") as writer:
+        recap.to_excel(writer, sheet_name="Index enseignants", index=False)
+        detail.to_excel(writer, sheet_name="Détail surveillances", index=False)
+        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+        from openpyxl.utils import get_column_letter
+        bord = Border(left=Side(style="thin", color="C7D2E0"), right=Side(style="thin", color="C7D2E0"),
+                      top=Side(style="thin", color="C7D2E0"), bottom=Side(style="thin", color="C7D2E0"))
+        for ws in writer.book.worksheets:
+            ws.freeze_panes = "A2"; ws.sheet_view.showGridLines = False
+            if ws.max_row > 1: ws.auto_filter.ref = ws.dimensions
+            for c in ws[1]:
+                c.font = Font(bold=True, color="FFFFFF", size=10)
+                c.fill = PatternFill("solid", fgColor="17365D")
+                c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True); c.border = bord
+            ws.row_dimensions[1].height = 34
+            for row in ws.iter_rows(min_row=2):
+                nlines = 1
+                for c in row:
+                    val = "" if c.value is None else str(c.value)
+                    c.alignment = Alignment(vertical="center", horizontal="center", wrap_text=True); c.border = bord
+                    nlines = max(nlines, val.count("\n") + 1)
+                ws.row_dimensions[row[0].row].height = min(90, max(25, 18*nlines))
+            for col in ws.columns:
+                letter = get_column_letter(col[0].column)
+                width = max((len(str(c.value or "")) for c in col), default=10)
+                ws.column_dimensions[letter].width = min(38, max(12, width + 3))
+            ws.sheet_properties.pageSetUpPr.fitToPage = True
+            ws.page_setup.orientation = "landscape"; ws.page_setup.fitToWidth = 1; ws.page_setup.fitToHeight = 0
+            ws.print_title_rows = "1:1"
+    sortie.seek(0)
+    return sortie.getvalue(), recap, detail
+
+
 def _au_matricules_ligne(ligne, promo_cible, index):
     """Matricules d'une promotion dans un local (listes TOUJOURS distinctes par promotion)."""
     brut_json = _pe_txt(ligne.get("Matricules par promotion JSON", ""))
@@ -40198,6 +40280,12 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
             "Planning_Examens_Surveillances_Sans_Chevauchement.xlsx",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True, key="au_dl_planning_general")
+        _au_idx_bytes, _au_idx_recap, _au_idx_detail = _au_excel_index_enseignants(df_planning, personnel)
+        st.download_button(
+            "📊 Télécharger l'index des surveillances par enseignant (Excel)",
+            _au_idx_bytes, "Index_Surveillances_Par_Enseignant.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True, key="au_dl_index_enseignants")
 
         responsables_ed, _rpm = _au_responsables(df_edt_exam, exam_dept, exam_dept_label)
         _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
@@ -45138,17 +45226,21 @@ if df is not None:
         _surv_col_perm = "Permanent responsable du lieu"
         _surv_col_vac = "Vacataire co-surveillant"
 
+        def _surv_roles_pour_ligne(_ligne_roles):
+            try:
+                return _au_lignes_surv(dict(_ligne_roles))
+            except Exception:
+                return []
+
         if is_admin:
             _surv_noms_admin = set()
             for _surv_ligne_admin in _surv_historique_compte:
-                for _surv_col_admin in (_surv_col_perm, _surv_col_vac):
-                    for _surv_nom_admin in re.split(r"\s*/\s*", str(_surv_ligne_admin.get(_surv_col_admin, "")).strip()):
-                        if _surv_nom_admin.strip():
-                            _surv_noms_admin.add(_surv_nom_admin.strip())
+                for _surv_role_admin, _surv_nom_admin in _surv_roles_pour_ligne(_surv_ligne_admin):
+                    if _surv_nom_admin:
+                        _surv_noms_admin.add(_surv_nom_admin)
             _surv_options_admin = ["Tous les enseignants"] + sorted(_surv_noms_admin, key=str.casefold)
             _surv_filtre_admin = st.selectbox(
-                "🔎 Consulter les surveillances de :",
-                _surv_options_admin,
+                "🔎 Consulter les surveillances de :", _surv_options_admin,
                 key="surv_exam_admin_filtre_compte",
             )
             if _surv_filtre_admin == "Tous les enseignants":
@@ -45157,16 +45249,22 @@ if df is not None:
             else:
                 _surv_lignes_compte = [
                     _r for _r in _surv_historique_compte
-                    if _surv_affectation_correspond(_surv_filtre_admin, _r.get(_surv_col_perm, ""))
-                    or _surv_affectation_correspond(_surv_filtre_admin, _r.get(_surv_col_vac, ""))
+                    if any(_surv_affectation_correspond(_surv_filtre_admin, _n)
+                           for _role, _n in _surv_roles_pour_ligne(_r))
                 ]
                 _surv_titre_compte = f"Planning de surveillance : {_surv_filtre_admin}"
         else:
-            _surv_lignes_compte = [
-                _r for _r in _surv_historique_compte
-                if _surv_affectation_correspond(_surv_nom_compte, _r.get(_surv_col_perm, ""))
-                or _surv_affectation_correspond(_surv_nom_compte, _r.get(_surv_col_vac, ""))
-            ]
+            _surv_lignes_compte = []
+            for _r in _surv_historique_compte:
+                for _role_perso, _nom_perso in _surv_roles_pour_ligne(_r):
+                    if _surv_affectation_correspond(_surv_nom_compte, _nom_perso):
+                        _copie_perso = dict(_r)
+                        _m_role = re.search(r"\\d+", _role_perso)
+                        _copie_perso["Mon statut de surveillance"] = (
+                            f"Surveillant {int(_m_role.group(0)):02d}" if _m_role else _role_perso
+                        )
+                        _copie_perso["Enseignant surveillant"] = _nom_perso
+                        _surv_lignes_compte.append(_copie_perso)
             _surv_titre_compte = f"Mes surveillances : {_surv_nom_compte}"
 
         if not is_admin and not _surv_publication_active:
@@ -45247,6 +45345,7 @@ if df is not None:
             "Type de lieu",
             "Effectif du lieu",
             "Chargé de matière",
+            "Mon statut de surveillance",
             *sorted((c for c in _surv_df_compte.columns if re.fullmatch(r"Surv\d\d-(Perm|Vac)", str(c))),
                     key=str),
             "Binôme",
@@ -45387,6 +45486,24 @@ if df is not None:
                 _surv_export_compte.to_excel(
                     _surv_writer_compte, sheet_name="Détails", index=False
                 )
+                if not is_admin:
+                    _surv_detail_perso_excel = _surv_export_compte.copy()
+                    _surv_detail_perso_excel.insert(0, "Index", range(1, len(_surv_detail_perso_excel) + 1))
+                    _surv_detail_perso_excel.to_excel(
+                        _surv_writer_compte, sheet_name="Mes affectations", index=False
+                    )
+                    _surv_recap_perso_excel = pd.DataFrame([{
+                        "Enseignant": _surv_nom_compte,
+                        "Nombre de surveillances": _surv_total_compte,
+                        "Matin": _surv_matins_compte,
+                        "Après-midi": _surv_apresmidi_compte,
+                        "Surveillant 01": int(_surv_df_compte.get("Mon statut de surveillance", pd.Series(dtype=str)).astype(str).eq("Surveillant 01").sum()),
+                        "Surveillant 02": int(_surv_df_compte.get("Mon statut de surveillance", pd.Series(dtype=str)).astype(str).eq("Surveillant 02").sum()),
+                        "Surveillant 03": int(_surv_df_compte.get("Mon statut de surveillance", pd.Series(dtype=str)).astype(str).eq("Surveillant 03").sum()),
+                    }])
+                    _surv_recap_perso_excel.to_excel(
+                        _surv_writer_compte, sheet_name="Récapitulatif", index=False
+                    )
                 from openpyxl.styles import Font as _SurvFont, PatternFill as _SurvFill, Alignment as _SurvAlignment, Border as _SurvBorder, Side as _SurvSide
                 from openpyxl.utils import get_column_letter as _surv_get_column_letter
                 _surv_entete_fill = _SurvFill("solid", fgColor="1E3A8A")
@@ -45397,7 +45514,7 @@ if df is not None:
                     top=_SurvSide(style="thin", color="B8C4D6"),
                     bottom=_SurvSide(style="thin", color="B8C4D6"),
                 )
-                for _nom_feuille in ("Grille", "Détails"):
+                for _nom_feuille in tuple(_surv_writer_compte.sheets.keys()):
                     _surv_ws_compte = _surv_writer_compte.sheets[_nom_feuille]
                     _surv_ws_compte.freeze_panes = "B2" if _nom_feuille == "Grille" else "A2"
                     _surv_ws_compte.sheet_view.showGridLines = False
@@ -45526,6 +45643,45 @@ if df is not None:
                     ),
                     Spacer(1, 4*mm), _surv_table_pdf,
                 ]
+                if not is_admin:
+                    _surv_pdf_elements.extend([
+                        Spacer(1, 5*mm),
+                        Paragraph(
+                            f"Récapitulatif : {_surv_total_compte} surveillance(s) — Matin : "
+                            f"{_surv_matins_compte} — Après-midi : {_surv_apresmidi_compte}",
+                            _surv_styles_pdf["Normal"],
+                        ),
+                        Spacer(1, 3*mm),
+                    ])
+                    _style_detail_pdf = ParagraphStyle(
+                        "SurvDetailPerso", parent=_surv_styles_pdf["Normal"],
+                        fontName="Helvetica", fontSize=7, leading=9, wordWrap="CJK"
+                    )
+                    _headers_detail_pdf = ["N°", "Matière", "Chargé de matière", "Statut", "Promotion", "Date", "Heure", "Lieu"]
+                    _data_detail_pdf = [[Paragraph(_html_grp.escape(x), _surv_style_entete_pdf) for x in _headers_detail_pdf]]
+                    for _n_detail, (_, _r_detail) in enumerate(_surv_df_compte.iterrows(), 1):
+                        _data_detail_pdf.append([
+                            str(_n_detail),
+                            Paragraph(_html_grp.escape(str(_r_detail.get("Matière", ""))), _style_detail_pdf),
+                            Paragraph(_html_grp.escape(str(_r_detail.get("Chargé de matière", ""))), _style_detail_pdf),
+                            Paragraph(_html_grp.escape(str(_r_detail.get("Mon statut de surveillance", ""))), _style_detail_pdf),
+                            Paragraph(_html_grp.escape(str(_r_detail.get("Promotion", ""))), _style_detail_pdf),
+                            Paragraph(_html_grp.escape(str(_r_detail.get("Date", ""))), _style_detail_pdf),
+                            Paragraph(_html_grp.escape(str(_r_detail.get("Heure", ""))), _style_detail_pdf),
+                            Paragraph(_html_grp.escape(str(_r_detail.get("Lieu", ""))), _style_detail_pdf),
+                        ])
+                    _detail_table_pdf = Table(
+                        _data_detail_pdf, colWidths=[9*mm, 42*mm, 42*mm, 22*mm, 25*mm, 22*mm, 22*mm, 32*mm],
+                        repeatRows=1, hAlign="LEFT"
+                    )
+                    _detail_table_pdf.setStyle(TableStyle([
+                        ("BACKGROUND", (0,0), (-1,0), _surv_pdf_colors.HexColor("#1E3A8A")),
+                        ("GRID", (0,0), (-1,-1), 0.4, _surv_pdf_colors.HexColor("#94A3B8")),
+                        ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
+                        ("LEFTPADDING", (0,0), (-1,-1), 4), ("RIGHTPADDING", (0,0), (-1,-1), 4),
+                        ("TOPPADDING", (0,0), (-1,-1), 4), ("BOTTOMPADDING", (0,0), (-1,-1), 4),
+                    ]))
+                    _surv_pdf_elements.append(_detail_table_pdf)
                 _surv_pdf_doc.build(_surv_pdf_elements)
                 _surv_pdf_buffer.seek(0)
                 with _surv_col_pdf_dl:
@@ -47459,6 +47615,13 @@ if df is not None:
                     "Planning_Examens_Surveillances_Sans_Chevauchement.xlsx",
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     use_container_width=True
+                )
+                _idx_manuel_bytes, _idx_manuel_recap, _idx_manuel_detail = _au_excel_index_enseignants(df_planning, personnel)
+                st.download_button(
+                    "📊 Télécharger l'index des surveillances par enseignant (Excel)",
+                    _idx_manuel_bytes, "Index_Surveillances_Par_Enseignant.xlsx",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True, key="exam_dl_index_enseignants_manuel",
                 )
                 _surv_afficher_grilles(df_planning, exam_dept_label)
                 _surv_afficher_listes_etudiants(df_planning, df_etudiants_source, exam_dept_label)
