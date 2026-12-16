@@ -40202,6 +40202,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
         responsables_ed, _rpm = _au_responsables(df_edt_exam, exam_dept, exam_dept_label)
         _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
         _au_ui_ajout_surveillants_locaux(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
+        _au_ui_equilibrage_quotas(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
         _au_ui_historique_generations()
         _au_ui_changer_lieu_promotion(dept_tag, promos_ok, list(amphis) + list(salles))
         _au_ui_jumelage(dept_tag, promos_ok, list(amphis) + list(salles), personnel, quota_par_nom, exclus, unites,
@@ -40580,6 +40581,131 @@ def _au_ui_historique_generations():
             st.session_state.pop("au_archive", None)
             _au_flash("↩️ Génération restaurée : " + str(liste[choix].get("date", "")))
             st.rerun()
+
+
+def _au_compter_surveillances(historique):
+    """{clé enseignant: nombre de surveillances} — un local jumelé (même date/heure/lieu) compte une fois."""
+    vus, nb = set(), {}
+    for r in historique:
+        for n in _au_noms_surveillants(r):
+            k = _pe_norm(n)
+            cv = (k, _pe_norm(r.get("Date", "")), _pe_norm(r.get("Heure", "")), _pe_norm(r.get("Lieu", "")))
+            if k and cv not in vus:
+                vus.add(cv)
+                nb[k] = nb.get(k, 0) + 1
+    return nb
+
+
+def _au_equilibrer_quotas(historique, dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables):
+    """Remplace les surveillances en dépassement de quota par des enseignants en déficit.
+
+    Règles : jamais de chevauchement (_au_conflits_enseignant), le remplaçant ne dépasse pas son quota, un enseignant
+    exclu ne reçoit rien, même statut en priorité, au moins un permanent reste dans le local.
+    Retourne (nb_remplacements, messages_non_resolus, détails)."""
+    nb = _au_compter_surveillances(historique)
+    groupes = {}
+    for r in historique:
+        if r.get("Département", "") != dept_tag:
+            continue
+        if promos_ok is not None and not any(_pe_norm(p) in promos_ok for p in
+                                             re.split(r"\s*/\s*", _pe_txt(r.get("Promotion", ""))) if _pe_txt(p)):
+            continue
+        groupes.setdefault((_pe_norm(r.get("Date", "")), _pe_norm(r.get("Heure", "")), _pe_norm(r.get("Lieu", ""))), []).append(r)
+    quota = lambda k: quota_par_nom.get(k, 0)
+    details, nb_rempl = [], 0
+    dep = lambda: sorted((k for k in nb if k in personnel and nb[k] > quota(k)), key=lambda k: -(nb[k] - quota(k)))
+    garde = 0
+    while garde < 5000:
+        garde += 1
+        en_trop = dep()
+        fait = False
+        for k_sur in en_trop:
+            # groupes du surveillant en dépassement, du plus chargé en équipe au moins chargé
+            cand_groupes = [g for g in groupes.values()
+                            if k_sur in {_pe_norm(n) for n in _au_noms_surveillants(g[0])}]
+            cand_groupes.sort(key=lambda g: (_surv_info_date(g[0].get("Date", ""))[0], _pe_txt(g[0].get("Heure", ""))), reverse=True)
+            for g in cand_groupes:
+                ref = g[0]
+                equipe = _au_equipe_ligne(ref, personnel)
+                m_sortant = next((m for m in equipe if _pe_norm(m["nom"]) == k_sur), None)
+                if not m_sortant:
+                    continue
+                statut_s = m_sortant["statut"]
+                choix = None
+                for meme_statut in (True, False):
+                    cands = []
+                    for k, p in personnel.items():
+                        if k == k_sur or k in exclus or nb.get(k, 0) >= quota(k):
+                            continue
+                        if meme_statut != (p["statut"] == statut_s):
+                            continue
+                        if not meme_statut:
+                            reste_perm = any(_au_est_permanent(m["statut"], m["fonction"]) for m in equipe if m is not m_sortant) \
+                                         or p["statut"] == "Permanent"
+                            if not reste_perm:
+                                continue
+                        if _au_conflits_enseignant(p["nom"], ref, historique, unites, responsables):
+                            continue
+                        cands.append((-(quota(k) - nb.get(k, 0)), p["nom"].casefold(), p))
+                    if cands:
+                        choix = min(cands, key=lambda c: c[:2])[2]
+                        break
+                if not choix:
+                    continue
+                nouvelle = [dict(m) for m in equipe]
+                for m in nouvelle:
+                    if _pe_norm(m["nom"]) == k_sur:
+                        m["nom"], m["statut"] = choix["nom"], choix["statut"]
+                for r in g:
+                    _au_appliquer_equipe(r, [dict(m) for m in nouvelle])
+                nb[k_sur] -= 1
+                kc = _pe_norm(choix["nom"])
+                nb[kc] = nb.get(kc, 0) + 1
+                nb_rempl += 1
+                details.append(f"{m_sortant['nom']} → {choix['nom']} ({ref.get('Date', '')} {ref.get('Heure', '')} {ref.get('Lieu', '')})")
+                fait = True
+                break
+            if fait:
+                break
+        if not fait:
+            break
+    restants = [f"{personnel[k]['nom']} : {nb[k]}/{quota(k)} (dépassement non résolu : aucun remplaçant disponible sans "
+                f"chevauchement ni dépassement de quota)" for k in dep()]
+    return nb_rempl, restants, details
+
+
+def _au_ui_equilibrage_quotas(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables):
+    st.subheader("⚖️ Équilibrer les surveillances (corriger les dépassements de quota)")
+    historique = _hist_surv_charger()
+    nb = _au_compter_surveillances(historique)
+    lignes = [{"Enseignant": p["nom"], "Statut": p["statut"], "Surveillances affectées": nb.get(k, 0),
+               "Quota cible": quota_par_nom.get(k, 0), "Écart": nb.get(k, 0) - quota_par_nom.get(k, 0)}
+              for k, p in personnel.items() if k in nb or quota_par_nom.get(k, 0)]
+    en_trop = [l for l in lignes if l["Écart"] > 0]
+    deficit = [l for l in lignes if l["Écart"] < 0]
+    c1, c2 = st.columns(2)
+    c1.metric("Enseignants en dépassement", len(en_trop))
+    c2.metric("Surveillances en trop à remplacer", sum(l["Écart"] for l in en_trop))
+    if en_trop:
+        st.dataframe(pd.DataFrame(sorted(en_trop, key=lambda l: -l["Écart"])), hide_index=True, use_container_width=True)
+    else:
+        st.success("Aucun enseignant ne dépasse son quota cible.")
+    with st.expander(f"Enseignants en déficit ({len(deficit)})", expanded=False):
+        if deficit:
+            st.dataframe(pd.DataFrame(sorted(deficit, key=lambda l: l["Écart"])), hide_index=True, use_container_width=True)
+    if st.button("⚖️ Équilibrer automatiquement", type="primary", disabled=not en_trop, key="au_equilibrer"):
+        n, restants, details = _au_equilibrer_quotas(historique, dept_tag, promos_ok, personnel, quota_par_nom,
+                                                     exclus, unites, responsables)
+        if n:
+            _hist_surv_sauver(historique, motif="Équilibrage des quotas")
+            st.session_state.pop("au_archive", None)
+        msg = f"⚖️ {n} surveillance(s) en trop remplacée(s) par des enseignants en déficit."
+        if details:
+            msg += " " + " ; ".join(details[:10]) + (" …" if len(details) > 10 else "")
+        if restants:
+            msg += " ⚠️ " + " ; ".join(restants[:8])
+        _au_flash(msg)
+        st.rerun()
 
 
 def _au_ui_pv(df_planning, df_etu_src, exam_dept_label, personnel):
