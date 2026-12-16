@@ -32346,11 +32346,89 @@ def _pe_normaliser_store(data):
     return store
 
 
+# ──────────────────────────────────────────────────────────────────
+# 💾 PERSISTANCE DURABLE (Supabase, table edt_persistance) + copie locale de secours
+#    Le disque de Streamlit Cloud est éphémère : sans Supabase, les données sont perdues
+#    à chaque redémarrage / redéploiement. Toute erreur est silencieuse (l'appli continue).
+# ──────────────────────────────────────────────────────────────────
+def _kv_lire(cle):
+    """Valeur JSON enregistrée sous `cle` (None si absente ou Supabase indisponible)."""
+    if not (MODE_SUPABASE and supabase is not None):
+        return None
+    try:
+        rep = supabase.table("edt_persistance").select("data").eq("id", cle).limit(1).execute()
+        lignes = rep.data or []
+        st.session_state.pop("_kv_erreur", None)
+        return lignes[0].get("data") if lignes else None
+    except Exception as exc:
+        st.session_state["_kv_erreur"] = str(exc)[:300]
+        return None
+
+
+def _kv_ecrire(cle, data):
+    """Enregistre `data` (JSON) sous `cle`. Retourne True si réussi."""
+    if not (MODE_SUPABASE and supabase is not None):
+        return False
+    try:
+        supabase.table("edt_persistance").upsert(
+            {"id": cle, "data": data, "updated_at": datetime.now(timezone.utc).isoformat()},
+            on_conflict="id").execute()
+        st.session_state.pop("_kv_erreur", None)
+        return True
+    except Exception as exc:
+        st.session_state["_kv_erreur"] = str(exc)[:300]
+        return False
+
+
+def _kv_avertir():
+    """Avertit (une fois par session) si la sauvegarde durable est indisponible."""
+    err = st.session_state.get("_kv_erreur")
+    if err:
+        st.warning("⚠️ Sauvegarde durable indisponible (table Supabase « edt_persistance » absente ou inaccessible) : "
+                   "vos données ne survivront pas à un redémarrage de l'application. Exécutez le script "
+                   "`creer_table_edt_persistance.sql` dans Supabase → SQL Editor. Détail : " + err)
+
+
+def _kv_fichier_json(chemin):
+    try:
+        if os.path.exists(chemin):
+            with open(chemin, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return None
+
+
+def _kv_charger(cle, chemin):
+    """Supabase d'abord ; sinon fichier local (migré automatiquement vers Supabase)."""
+    data = _kv_lire(cle)
+    if data is not None:
+        return data
+    data = _kv_fichier_json(chemin)
+    if data is not None:
+        _kv_ecrire(cle, data)
+    return data
+
+
+def _kv_sauver(cle, chemin, data, indent=None):
+    """Écrit en local (atomique) ET dans Supabase. True si l'un des deux a réussi."""
+    ok_local = False
+    try:
+        tmp = chemin + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=indent, default=str)
+        os.replace(tmp, chemin)
+        ok_local = True
+    except Exception:
+        pass
+    return _kv_ecrire(cle, json.loads(json.dumps(data, default=str))) or ok_local
+
+
 def _pe_charger_fichier():
     try:
-        if os.path.exists(FICHIER_PROGRAMMATION_EXAMENS):
-            with open(FICHIER_PROGRAMMATION_EXAMENS, "r", encoding="utf-8") as f:
-                return _pe_normaliser_store(json.load(f))
+        data = _kv_charger("programmation_examens", FICHIER_PROGRAMMATION_EXAMENS)
+        if isinstance(data, dict) and data:
+            return _pe_normaliser_store(data)
     except Exception:
         pass
     return _pe_normaliser_store(None)
@@ -32367,11 +32445,7 @@ def _pe_sauver(store=None):
     """Enregistre la programmation dans le fichier JSON (écriture atomique)."""
     store = store if store is not None else _pe_store()
     try:
-        tmp = FICHIER_PROGRAMMATION_EXAMENS + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(store, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, FICHIER_PROGRAMMATION_EXAMENS)
-        return True
+        return _kv_sauver("programmation_examens", FICHIER_PROGRAMMATION_EXAMENS, store, indent=2)
     except Exception:
         return False
 
@@ -32573,8 +32647,7 @@ def _exclusions_surv_charger():
     """Exclusions et quotas par défaut mémorisés : {"Permanent": [...], "Vacataire": [...], "quota_defaut": {...}}."""
     base = {"Permanent": [], "Vacataire": [], "quota_defaut": {}}
     try:
-        with open(FICHIER_EXCLUSIONS_SURVEILLANCE, encoding="utf-8") as f:
-            data = json.load(f)
+        data = _kv_charger("exclusions_surveillance", FICHIER_EXCLUSIONS_SURVEILLANCE) or {}
         for statut in ("Permanent", "Vacataire"):
             base[statut] = [str(x) for x in (data.get(statut) or [])]
         base["quota_defaut"] = {str(k): int(v) for k, v in (data.get("quota_defaut") or {}).items()}
@@ -32586,11 +32659,7 @@ def _exclusions_surv_charger():
 def _exclusions_surv_sauver(store):
     """Écriture atomique ; l'échec d'écriture n'interrompt jamais l'application (la session reste mémorisée)."""
     try:
-        tmp = FICHIER_EXCLUSIONS_SURVEILLANCE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(store, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, FICHIER_EXCLUSIONS_SURVEILLANCE)
-        return True
+        return _kv_sauver("exclusions_surveillance", FICHIER_EXCLUSIONS_SURVEILLANCE, store, indent=2)
     except Exception:
         return False
 
@@ -32669,7 +32738,25 @@ def _hist_surv_charger(force_refresh=True):
     return resultat
 
 
-def _hist_surv_sauver(lignes):
+FICHIER_INSTANTANES_SURVEILLANCES = str(_BASE_DIR / "instantanes_surveillances.json")
+
+
+def _hist_surv_instantane(donnees, motif=""):
+    """Archive la génération complète (toutes les affectations) dans l'historique : 6 derniers états conservés."""
+    if not donnees or not motif:
+        return False
+    empreinte = hashlib.md5(json.dumps(donnees, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    liste = _kv_charger("instantanes_surveillances", FICHIER_INSTANTANES_SURVEILLANCES) or []
+    if not isinstance(liste, list):
+        liste = []
+    if liste and liste[-1].get("empreinte") == empreinte:
+        return True
+    liste.append({"date": datetime.now().isoformat(timespec="seconds"), "motif": motif or "Génération / modification",
+                  "empreinte": empreinte, "nb": len(donnees), "affectations": donnees})
+    return _kv_sauver("instantanes_surveillances", FICHIER_INSTANTANES_SURVEILLANCES, liste[-6:])
+
+
+def _hist_surv_sauver(lignes, motif=""):
     """
     Enregistre le planning courant dans Supabase et conserve une copie locale
     de secours. Le format des lignes historiques existantes est inchangé.
@@ -32705,6 +32792,10 @@ def _hist_surv_sauver(lignes):
 
     st.session_state["_exam_hist_supabase_error"] = erreur_supabase
     st.session_state["_exam_hist_saved_supabase"] = sauvegarde_supabase
+    try:
+        _hist_surv_instantane(donnees, motif)
+    except Exception:
+        pass
     return sauvegarde_supabase or sauvegarde_locale
 
 
@@ -33677,8 +33768,7 @@ def _pe_conflit_locaux_configures(params, locaux, promos_unite, promos_autres):
 def _pe_historique_charger():
     """Liste des instantanés. Un fichier illisible n'est jamais écrasé (voir _pe_historique_ajouter)."""
     try:
-        with open(FICHIER_HISTORIQUE_PROGRAMMATION, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = _kv_charger("historique_programmation", FICHIER_HISTORIQUE_PROGRAMMATION)
         return data if isinstance(data, list) else []
     except Exception:
         return []
@@ -33687,19 +33777,13 @@ def _pe_historique_charger():
 def _pe_historique_ajouter(store, motif):
     """Archive l'état complet de la programmation. Retourne False si l'archivage a échoué."""
     try:
-        historique = []
-        if os.path.exists(FICHIER_HISTORIQUE_PROGRAMMATION):
-            with open(FICHIER_HISTORIQUE_PROGRAMMATION, "r", encoding="utf-8") as f:
-                historique = json.load(f)
-            if not isinstance(historique, list):
-                return False
+        historique = _kv_charger("historique_programmation", FICHIER_HISTORIQUE_PROGRAMMATION) or []
+        if not isinstance(historique, list):
+            return False
         historique.append({"date": datetime.now().isoformat(timespec="seconds"), "motif": motif,
                            "store": _pe_copy.deepcopy(store)})
-        tmp = FICHIER_HISTORIQUE_PROGRAMMATION + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(historique, f, ensure_ascii=False)
-        os.replace(tmp, FICHIER_HISTORIQUE_PROGRAMMATION)
-        return True
+        historique = historique[-40:]       # les 40 derniers instantanés
+        return _kv_sauver("historique_programmation", FICHIER_HISTORIQUE_PROGRAMMATION, historique)
     except Exception:
         return False
 
@@ -34240,9 +34324,10 @@ def _surv_grille(df_ref, df_vue, mode, cible, titre, sous_titre):
                     lignes += [
                         ("Chargé de matière", charge_matiere),
                         ("Lieu", _pe_txt(r.get("Lieu")) + (" (lieu commun avec " + _pe_txt(r.get("Lieu commun avec")) + ")" if _pe_txt(r.get("Lieu commun avec")) else "")),
-                        ("Responsable", _pe_txt(r.get("Permanent responsable du lieu"))),
-                        ("Co-surveillant", _pe_txt(r.get("Vacataire co-surveillant"))),
                     ]
+                    # Surv01-Perm, Surv02-Vac… (permanents d'abord, vacataires en dernier)
+                    _eq_aff = _au_lignes_surv(r)
+                    lignes += _eq_aff if _eq_aff else [("Surv01-Perm", ""), ("Surv02-Vac", "")]
                 blocs.append({"titre": m, "lignes": lignes})
             cells[cle] = blocs
     else:
@@ -34251,13 +34336,13 @@ def _surv_grille(df_ref, df_vue, mode, cible, titre, sous_titre):
             perm = _pe_txt(r.get("Permanent responsable du lieu"))
             vac = _pe_txt(r.get("Vacataire co-surveillant"))
             _equipe_l = [n for n in re.split(r"\s*/\s*", perm + " / " + vac) if _pe_txt(n)]
-            if _pe_norm(perm) == cle_ens:
-                role, autre = "Responsable du lieu", " / ".join(n for n in _equipe_l if _pe_norm(n) != cle_ens)
-            elif cle_ens in {_pe_norm(n) for n in re.split(r"\s*/\s*", vac) if _pe_txt(n)}:
-                role = "Co-surveillant" if _pe_norm(re.split(r"\s*/\s*", vac)[0]) == cle_ens else "Surveillant supplémentaire"
-                autre = " / ".join(n for n in _equipe_l if _pe_norm(n) != cle_ens)
-            else:
+            _eq_o = _au_equipe_ligne(r)
+            _rang = next((i for i, m in enumerate(_eq_o, 1) if _pe_norm(m["nom"]) == cle_ens), 0)
+            if not _rang:
                 continue
+            role = _au_etiq_surv(_eq_o[_rang - 1]["statut"], _rang, _eq_o[_rang - 1]["fonction"])
+            autre = " / ".join(f"{_au_etiq_surv(m['statut'], i, m['fonction'])} {m['nom']}"
+                               for i, m in enumerate(_eq_o, 1) if i != _rang)
             cle = (_surv_info_date(r.get("Date"))[0], _pe_txt(r.get("Heure")))
             charge_matiere = _pe_txt(
                 r.get("Chargé de matière", r.get("Responsable du cours (prioritaire)", ""))
@@ -35271,7 +35356,7 @@ def _surv_afficher_listes_etudiants(df_planning, df_etu, dept_label=""):
         return [f"{ligne['Matière']} — Promotion {promo_cible}",
                 f"Date : {ligne['Date']}   Horaire : {ligne['Heure']}",
                 f"Lieu : {ligne['Lieu']}   Étudiants de {promo_cible} : {nb}   Effectif total du local : {ligne.get('Effectif du lieu', '')}",
-                f"Surveillants : {ligne.get('Permanent responsable du lieu', '')} / {ligne.get('Vacataire co-surveillant', '')}"
+                f"Surveillants : {_au_resume_equipe(ligne)}"
                 + (f"   Département : {dept_label}" if dept_label else "")]
 
     lignes = sub[(sub["Matière"] == exam[0]) & (sub["Date"] == exam[1]) & (sub["Heure"] == exam[2])].sort_values("Lieu")
@@ -35288,7 +35373,7 @@ def _surv_afficher_listes_etudiants(df_planning, df_etu, dept_label=""):
         _suffixe_partage = (f" (local partagé : {_eff_local_total} étudiants au total)"
                             if _eff_local_total != len(d) else "")
         with st.expander(f"📍 {lg['Lieu']} — {promo} : {len(d)} étudiant(s){_suffixe_partage} — surveillants : "
-                         f"{lg.get('Permanent responsable du lieu', '')} / {lg.get('Vacataire co-surveillant', '')}",
+                         f"{_au_resume_equipe(lg)}",
                          expanded=len(lignes) <= 3):
             aff = d.copy()
             aff.insert(0, "N°", range(1, len(aff) + 1))
@@ -36837,11 +36922,9 @@ FICHIER_CONFIG_GENERATION_AUTO = str(_BASE_DIR / "generation_auto_config.json")
 # ─────────────────────────────────────────────────────────────────────────────
 def _au_cfg_charger():
     try:
-        if os.path.exists(FICHIER_CONFIG_GENERATION_AUTO):
-            with open(FICHIER_CONFIG_GENERATION_AUTO, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return data
+        data = _kv_charger("generation_auto_config", FICHIER_CONFIG_GENERATION_AUTO)
+        if isinstance(data, dict):
+            return data
     except Exception:
         pass
     return {}
@@ -36851,11 +36934,7 @@ def _au_cfg_sauver(store=None):
     """Écriture atomique ; un échec d'écriture n'interrompt jamais l'application."""
     store = store if store is not None else _au_cfg_store()
     try:
-        tmp = FICHIER_CONFIG_GENERATION_AUTO + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(store, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, FICHIER_CONFIG_GENERATION_AUTO)
-        return True
+        return _kv_sauver("generation_auto_config", FICHIER_CONFIG_GENERATION_AUTO, store, indent=2)
     except Exception:
         return False
 
@@ -37852,10 +37931,30 @@ def _au_noms_surveillants(ligne):
     return noms
 
 
+def _au_est_permanent(statut, fonction=""):
+    return str(statut).lower().startswith("perm") or (str(statut) in ("", "—") and "Responsable" in str(fonction))
+
+
 def _au_etiq_surv(statut, rang, fonction=""):
-    """Perm-Surv01, Vac-Surv02, Perm-Surv03… : préfixe selon le statut, numéro selon le rang dans le local."""
-    perm = str(statut).lower().startswith("perm") or (str(statut) in ("", "—") and "Responsable" in str(fonction))
-    return f"{'Perm' if perm else 'Vac'}-Surv{rang:02d}"
+    """Surv01-Perm, Surv02-Vac, Surv03-Vac… : numéro selon le rang dans le local (permanents d'abord), suffixe selon le statut."""
+    return f"Surv{rang:02d}-{'Perm' if _au_est_permanent(statut, fonction) else 'Vac'}"
+
+
+def _au_ordonner_equipe(equipe):
+    """Ordre d'affichage : permanents d'abord, vacataires en dernier (ordre relatif conservé)."""
+    equipe = [m for m in equipe if _pe_txt(m.get("nom"))]
+    return sorted(equipe, key=lambda m: 0 if _au_est_permanent(m.get("statut", ""), m.get("fonction", "")) else 1)
+
+
+def _au_resume_equipe(ligne, personnel=None):
+    """« Surv01-Perm DUPONT · Surv02-Vac MARTIN » (ligne de texte)."""
+    return " · ".join(f"{e} {n}" for e, n in _au_lignes_surv(dict(ligne), personnel))
+
+
+def _au_lignes_surv(ligne, personnel=None):
+    """[(« Surv01-Perm », nom), …] pour les grilles et affichages."""
+    return [(_au_etiq_surv(m["statut"], i, m["fonction"]), m["nom"])
+            for i, m in enumerate(_au_equipe_ligne(ligne, personnel), 1)]
 
 
 def _au_etiquettes_surv(ligne, personnel=None):
@@ -37869,7 +37968,7 @@ def _au_renommer_surveillants(df):
     if df is None or df.empty or not anciennes:
         return df
     lignes = [_au_etiquettes_surv(r) for _, r in df.iterrows()]
-    noms = sorted({k for d in lignes for k in d}, key=lambda k: (k[-2:], k))
+    noms = sorted({k for d in lignes for k in d}, key=lambda k: (k[4:6], k))
     pos = min(list(df.columns).index(c) for c in anciennes)
     out = df.drop(columns=anciennes).copy()
     for off, k in enumerate(noms):
@@ -37884,8 +37983,8 @@ def _au_equipe_ligne(ligne, personnel=None):
         try:
             eq = json.loads(brut)
             if isinstance(eq, list) and eq:
-                return [{"nom": _pe_txt(m.get("nom")), "statut": _pe_txt(m.get("statut")) or "—",
-                         "fonction": _pe_txt(m.get("fonction")) or "Surveillant"} for m in eq if _pe_txt(m.get("nom"))]
+                return _au_ordonner_equipe([{"nom": _pe_txt(m.get("nom")), "statut": _pe_txt(m.get("statut")) or "—",
+                         "fonction": _pe_txt(m.get("fonction")) or "Surveillant"} for m in eq if _pe_txt(m.get("nom"))])
         except Exception:
             pass
     equipe = []
@@ -37895,14 +37994,17 @@ def _au_equipe_ligne(ligne, personnel=None):
         st_n = ((personnel or {}).get(_pe_norm(n)) or {}).get("statut") or "Vacataire"
         equipe.append({"nom": n, "statut": st_n,
                        "fonction": "Co-surveillant" if i == 0 else "Surveillant supplémentaire"})
-    return equipe
+    return _au_ordonner_equipe(equipe)
 
 
 def _au_appliquer_equipe(ligne, equipe):
     """Réécrit les colonnes d'équipe d'une ligne d'historique (format compatible avec tout le reste de l'application)."""
-    equipe = [m for m in equipe if _pe_txt(m.get("nom"))]
-    principal = next((m for m in equipe if m["fonction"] == "Responsable du lieu"), None)
-    autres = [m for m in equipe if m is not principal]
+    equipe = _au_ordonner_equipe([dict(m) for m in equipe])
+    # Rang = ordre d'affichage : Surv01 (permanent en priorité), Surv02… ; vacataires en dernier.
+    for _i, _m in enumerate(equipe):
+        _m["fonction"] = "Responsable du lieu" if _i == 0 else ("Co-surveillant" if _i == 1 else "Surveillant supplémentaire")
+    principal = equipe[0] if equipe else None
+    autres = equipe[1:]
     ligne["Permanent responsable du lieu"] = principal["nom"] if principal else ""
     ligne["Vacataire co-surveillant"] = " / ".join(m["nom"] for m in autres)
     ligne["Binôme"] = " / ".join(m["nom"] for m in ([principal] if principal else []) + autres)
@@ -39011,8 +39113,8 @@ def _au_pv_pdf_bytes(lignes, df_etu_src=None, dept_label="", universite="Univers
             histoire.append(Spacer(1, 8))
 
             # Signatures + QR
-            sig = Table([[Paragraph("<b>Surveillant responsable</b><br/>(nom, signature)", s_centre),
-                          Paragraph("<b>Vac-Surv02 et suivants</b><br/>(nom, signature)", s_centre),
+            sig = Table([[Paragraph("<b>Surv01-Perm</b><br/>(nom, signature)", s_centre),
+                          Paragraph("<b>Surv02-Vac et suivants</b><br/>(nom, signature)", s_centre),
                           Paragraph("<b>Chargé de matière</b><br/>(visa)", s_centre),
                           Paragraph("<b>Chef de département</b><br/>(visa et cachet)", s_centre),
                           _qr(f"{ref}|{ligne.get('Matière', '')}|{promo}|{ligne.get('Date', '')}|{heure}|{ligne.get('Lieu', '')}")]],
@@ -40037,7 +40139,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
                 unites_cible, unites, plans, personnel, quota_par_nom, exclus,
                 responsables, resp_par_matiere, conserves, dept_tag, regles, jumelages)
             erreurs = list(erreurs) + _au_doublons_surveillance(conserves + planning)
-            _hist_surv_sauver(conserves + planning)
+            _hist_surv_sauver(conserves + planning, motif="Génération automatique complète")
             # Une nouvelle génération n'est jamais visible automatiquement : la publication reste manuelle.
             _hist_surv_publication_sauver(False)
         st.session_state["au_erreurs"] = pd.DataFrame(erreurs)
@@ -40083,7 +40185,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
                    else "Aucun lieu sélectionné : choisissez au moins un lieu ci-dessus pour afficher les plannings et les PV.")
     else:
         with st.expander("📋 Détails complets des affectations (tableau)", expanded=False):
-            st.dataframe(df_planning.drop(columns=["Matricules"], errors="ignore"),
+            st.dataframe(_au_renommer_surveillants(df_planning.drop(columns=["Matricules"], errors="ignore").copy()),
                          use_container_width=True, hide_index=True)
         st.success("Contrôle de cohérence appliqué pendant chaque affectation : un enseignant et un local ne sont "
                    "réservés qu'une seule fois sur des créneaux qui se recouvrent.")
@@ -40099,6 +40201,8 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
 
         responsables_ed, _rpm = _au_responsables(df_edt_exam, exam_dept, exam_dept_label)
         _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
+        _au_ui_ajout_surveillants_locaux(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
+        _au_ui_historique_generations()
         _au_ui_changer_lieu_promotion(dept_tag, promos_ok, list(amphis) + list(salles))
         _au_ui_jumelage(dept_tag, promos_ok, list(amphis) + list(salles), personnel, quota_par_nom, exclus, unites,
                         responsables_ed)
@@ -40337,6 +40441,110 @@ def _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus
 # ─────────────────────────────────────────────────────────────────────────────
 # 📝 PV DE SURVEILLANCE
 # ─────────────────────────────────────────────────────────────────────────────
+def _au_ui_ajout_surveillants_locaux(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables):
+    """Rubrique : ajouter, en une fois, un ou plusieurs surveillants (permanents / vacataires) dans un ou plusieurs
+    locaux (amphis ou salles). L'ordre d'affichage est toujours : permanents d'abord (Surv01-Perm, …), vacataires en
+    dernier (Surv0N-Vac). Chaque ajout respecte la règle « jamais deux examens simultanés »."""
+    st.subheader("➕ Ajouter des surveillants dans des locaux (amphis / salles)")
+    st.caption("Sélectionnez un ou plusieurs locaux, puis un ou plusieurs enseignants Permanents et/ou Vacataires. "
+               "Ils sont ajoutés à l'équipe de chaque examen se déroulant dans ces locaux (vous pouvez restreindre par "
+               "promotion, date ou créneau). Ordre d'affichage : Permanents d'abord (Surv01-Perm…), Vacataires en "
+               "dernier (Surv02-Vac…). Un enseignant déjà occupé sur un créneau simultané n'est pas ajouté à ce créneau.")
+    historique = _hist_surv_charger()
+    lignes = [r for r in historique if r.get("Département", "") == dept_tag
+              and (promos_ok is None or any(_pe_norm(p) in promos_ok for p in
+                                            re.split(r"\s*/\s*", _pe_txt(r.get("Promotion", ""))) if _pe_txt(p)))]
+    if not lignes:
+        st.info("Aucune affectation de surveillance : générez d'abord le planning.")
+        return
+    types = {}
+    for r in lignes:
+        types.setdefault(_pe_txt(r.get("Lieu", "")), _pe_txt(r.get("Type de lieu", "")))
+    lieux = sorted((l for l in types if l), key=_pe_cle_nat)
+    sel_lieux = st.multiselect(
+        "🏛️ Locaux (un ou plusieurs)", lieux,
+        format_func=lambda l: f"{l} ({types[l]})" if types.get(l) else l,
+        key=_surv_cle("au_aj_lieux", lieux))
+    perms = sorted((p["nom"] for p in personnel.values() if p["statut"] == "Permanent"), key=str.casefold)
+    vacs = sorted((p["nom"] for p in personnel.values() if p["statut"] == "Vacataire"), key=str.casefold)
+    c1, c2 = st.columns(2)
+    sel_perm = c1.multiselect("👔 Enseignant(s) permanent(s)", perms, key=_surv_cle("au_aj_perm", perms))
+    sel_vac = c2.multiselect("🎓 Enseignant(s) vacataire(s)", vacs, key=_surv_cle("au_aj_vac", vacs))
+    if not sel_lieux:
+        st.info("Choisissez au moins un local.")
+        return
+    cibles = [r for r in lignes if _pe_txt(r.get("Lieu", "")) in sel_lieux]
+    f1, f2, f3 = st.columns(3)
+    promos_l = sorted({_pe_txt(r.get("Promotion", "")) for r in cibles}, key=_pe_cle_nat)
+    dates_l = sorted({_pe_txt(r.get("Date", "")) for r in cibles}, key=lambda d: _surv_info_date(d)[0])
+    heures_l = sorted({_pe_txt(r.get("Heure", "")) for r in cibles})
+    f_p = f1.multiselect("Promotions (vide = toutes)", promos_l, key=_surv_cle("au_aj_f_promo", promos_l))
+    f_d = f2.multiselect("Dates (vide = toutes)", dates_l, key=_surv_cle("au_aj_f_date", dates_l))
+    f_h = f3.multiselect("Créneaux (vide = tous)", heures_l, key=_surv_cle("au_aj_f_heure", heures_l))
+    cibles = [r for r in cibles if (not f_p or _pe_txt(r.get("Promotion", "")) in f_p)
+              and (not f_d or _pe_txt(r.get("Date", "")) in f_d)
+              and (not f_h or _pe_txt(r.get("Heure", "")) in f_h)]
+    groupes = {}
+    for r in cibles:
+        groupes.setdefault((_pe_norm(r.get("Date", "")), _pe_norm(r.get("Heure", "")), _pe_norm(r.get("Lieu", ""))), []).append(r)
+    ordre = sorted(groupes.values(), key=lambda g: (_surv_info_date(g[0].get("Date", ""))[0], _pe_txt(g[0].get("Heure", "")),
+                                                    _pe_cle_nat(g[0].get("Lieu", ""))))
+    st.markdown(f"**{len(ordre)} examen(s)/créneau(x) concerné(s)** dans {len(sel_lieux)} local(aux).")
+    if ordre:
+        st.dataframe(pd.DataFrame([{
+            "Date": g[0].get("Date", ""), "Heure": g[0].get("Heure", ""), "Lieu": g[0].get("Lieu", ""),
+            "Promotion(s)": " / ".join(dict.fromkeys(_pe_txt(x.get("Promotion", "")) for x in g)),
+            "Équipe actuelle": _au_resume_equipe(g[0], personnel) or "—"} for g in ordre]),
+            hide_index=True, use_container_width=True, height=min(380, 60 + 36 * len(ordre)))
+    nouveaux = [(n, "Permanent") for n in sel_perm] + [(n, "Vacataire") for n in sel_vac]
+    for nom, _s in nouveaux:
+        for w in (["marqué « exclu » des surveillances"] if _pe_norm(nom) in exclus else []):
+            st.warning(f"{nom} : {w}.")
+    if st.button("✅ Ajouter ces surveillants aux locaux sélectionnés", type="primary",
+                 disabled=not (nouveaux and ordre), key="au_aj_valider"):
+        ajoutes, refuses = 0, []
+        for g in ordre:
+            ref = g[0]
+            for nom, statut in nouveaux:
+                raisons = _au_conflits_enseignant(nom, ref, historique, unites, responsables)
+                if raisons:
+                    refuses.append(f"{nom} — {ref.get('Date', '')} {ref.get('Heure', '')} {ref.get('Lieu', '')} : {raisons[0]}")
+                    continue
+                equipe = _au_equipe_ligne(ref, personnel)
+                equipe.append({"nom": nom, "statut": statut, "fonction": "Surveillant supplémentaire"})
+                for r in g:
+                    _au_appliquer_equipe(r, [dict(m) for m in equipe])
+                ajoutes += 1
+        if ajoutes:
+            _hist_surv_sauver(historique, motif="Ajout de surveillants dans des locaux")
+            st.session_state.pop("au_archive", None)
+        msg = f"✅ {ajoutes} ajout(s) de surveillant effectué(s)."
+        if refuses:
+            msg += f" ⚠️ {len(refuses)} refusé(s) (conflit d'horaire ou déjà dans l'équipe) : " + " ; ".join(refuses[:8]) \
+                   + (" …" if len(refuses) > 8 else "")
+        _au_flash(msg)
+        st.rerun()
+
+
+def _au_ui_historique_generations():
+    """Historique des générations complètes (sauvegardées durablement) : consultation et restauration."""
+    _kv_avertir()
+    with st.expander("🕘 Historique de mes générations de surveillance (restaurer un état précédent)", expanded=False):
+        liste = _kv_charger("instantanes_surveillances", FICHIER_INSTANTANES_SURVEILLANCES) or []
+        if not isinstance(liste, list) or not liste:
+            st.info("Aucune génération archivée pour le moment : chaque génération complète est enregistrée ici automatiquement.")
+            return
+        st.caption("Chaque génération est sauvegardée en totalité. Les données sont rechargées automatiquement à chaque ouverture.")
+        idx = list(range(len(liste) - 1, -1, -1))
+        choix = st.selectbox("État à restaurer", idx, key="au_hist_gen_sel",
+                             format_func=lambda i: f"{liste[i].get('date', '')} — {liste[i].get('motif', '')} — {liste[i].get('nb', 0)} affectation(s)")
+        if st.button("↩️ Restaurer cet état", key="au_hist_gen_restaurer"):
+            _hist_surv_sauver(liste[choix].get("affectations", []), motif="")
+            st.session_state.pop("au_archive", None)
+            _au_flash("↩️ Génération restaurée : " + str(liste[choix].get("date", "")))
+            st.rerun()
+
+
 def _au_ui_pv(df_planning, df_etu_src, exam_dept_label, personnel):
     st.subheader("📝 PV de surveillance (procès-verbaux d'examen)")
     st.caption("PV moderne au format PDF A4 : logo de l'université, références de l'épreuve, équipe de surveillance avec "
@@ -44809,12 +45017,11 @@ if df is not None:
                 _surv_df_compte["Chargé de matière"] = _surv_df_compte["Responsable du cours (prioritaire)"].fillna("").astype(str).str.strip()
             elif "Chargé de matière" not in _surv_df_compte.columns:
                 _surv_df_compte["Chargé de matière"] = "Non renseigné"
-            _surv_df_compte["Perm-Surv01"] = _surv_df_compte.get(
-                "Permanent responsable du lieu", pd.Series([""] * len(_surv_df_compte), index=_surv_df_compte.index)
-            ).fillna("").astype(str).str.strip()
-            _surv_df_compte["Vac-Surv02"] = _surv_df_compte.get(
-                "Vacataire co-surveillant", pd.Series([""] * len(_surv_df_compte), index=_surv_df_compte.index)
-            ).fillna("").astype(str).str.strip()
+            # Équipe ordonnée : permanents d'abord (Surv01-Perm…), vacataires en dernier (Surv0N-Vac).
+            _surv_df_tmp = _au_renommer_surveillants(_surv_df_compte)
+            _surv_cols_surv = [c for c in _surv_df_tmp.columns if c not in _surv_df_compte.columns]
+            for _c_s in _surv_cols_surv:
+                _surv_df_compte[_c_s] = _surv_df_tmp[_c_s].values
             _surv_df_compte["_date_tri_compte"] = pd.to_datetime(
                 _surv_df_compte.get("Date", pd.Series(dtype=str)),
                 dayfirst=True,
@@ -44877,10 +45084,8 @@ if df is not None:
             "Type de lieu",
             "Effectif du lieu",
             "Chargé de matière",
-            "Permanent responsable du lieu",
-            "Vacataire co-surveillant",
-            "Perm-Surv01",
-            "Vac-Surv02",
+            *sorted((c for c in _surv_df_compte.columns if re.fullmatch(r"Surv\d\d-(Perm|Vac)", str(c))),
+                    key=str),
             "Binôme",
             "Département",
         ]
@@ -44913,8 +45118,10 @@ if df is not None:
                     _surv_promo_compte = str(_surv_r_compte.get("Promotion", ""))
                     _surv_binome_compte = str(_surv_r_compte.get("Binôme", ""))
                     _surv_charge_compte = str(_surv_r_compte.get("Chargé de matière", _surv_r_compte.get("Responsable du cours (prioritaire)", "Non renseigné")))
-                    _surv_responsable_compte = str(_surv_r_compte.get("Perm-Surv01", _surv_r_compte.get("Permanent responsable du lieu", "Non renseigné")))
-                    _surv_cosurveillant_compte = str(_surv_r_compte.get("Vac-Surv02", _surv_r_compte.get("Vacataire co-surveillant", "Non renseigné")))
+                    _surv_eq_compte = _au_lignes_surv(_surv_r_compte.to_dict()) or [("Surv01-Perm", "Non renseigné")]
+                    _surv_eq_html = "<br/>".join(
+                        f"{'👤' if _e.endswith('Perm') else '👥'} {_html_grp.escape(_e)} : {_html_grp.escape(_n)}"
+                        for _e, _n in _surv_eq_compte)
                     st.markdown(
                         f"""
                         <div style="background:#f8fafc;padding:13px 15px;border-radius:9px;
@@ -44931,8 +45138,7 @@ if df is not None:
                                 &nbsp; · &nbsp; 🎓 Promotion : {_html_grp.escape(_surv_promo_compte)}
                             </div>
                             <div style="margin-top:5px;color:#475569;">
-                                👤 Perm-Surv01 : {_html_grp.escape(_surv_responsable_compte)}<br/>
-                                👥 Vac-Surv02 : {_html_grp.escape(_surv_cosurveillant_compte)}
+                                {_surv_eq_html}
                             </div>
                         </div>
                         """,
@@ -44962,9 +45168,9 @@ if df is not None:
                 _charge = str(_ligne.get("Chargé de matière", _ligne.get("Responsable du cours (prioritaire)", "")) or "").strip() or "Non renseigné"
                 _promotion = str(_ligne.get("Promotion", "") or "").strip()
                 _lieu = str(_ligne.get("Lieu", "") or "").strip() or "Local non renseigné"
-                _responsable = str(_ligne.get("Perm-Surv01", _ligne.get("Permanent responsable du lieu", "")) or "").strip() or "Non renseigné"
-                _cosurv = str(_ligne.get("Vac-Surv02", _ligne.get("Vacataire co-surveillant", "")) or "").strip() or "Non renseigné"
-                _parts = [f"📘 {_matiere} ({_charge})", f"📍 Lieu : {_lieu}", f"👤 Perm-Surv01 : {_responsable}", f"👥 Vac-Surv02 : {_cosurv}"]
+                _eq_cell = _au_lignes_surv(dict(_ligne)) or [("Surv01-Perm", "Non renseigné")]
+                _parts = [f"📘 {_matiere} ({_charge})", f"📍 Lieu : {_lieu}"] + [
+                    f"{'👤' if _e.endswith('Perm') else '👥'} {_e} : {_n}" for _e, _n in _eq_cell]
                 if _promotion:
                     _parts.append(f"🎓 Promotion : {_promotion}")
                 return "\n".join(_parts)
@@ -46874,7 +47080,7 @@ if df is not None:
                         )
                     })
 
-            _hist_surv_sauver(_conserves + planning)
+            _hist_surv_sauver(_conserves + planning, motif="Génération des surveillances")
             # Une nouvelle génération ne doit jamais être visible automatiquement :
             # l'administrateur décide ensuite de la publier depuis « Surveillances Examens ».
             _hist_surv_publication_sauver(False)
