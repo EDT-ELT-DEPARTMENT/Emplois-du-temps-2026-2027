@@ -40447,8 +40447,8 @@ def _au_ui_ajout_surveillants_locaux(dept_tag, promos_ok, personnel, quota_par_n
     dernier (Surv0N-Vac). Chaque ajout respecte la règle « jamais deux examens simultanés »."""
     st.subheader("➕ Ajouter des surveillants dans des locaux (amphis / salles)")
     st.caption("Sélectionnez un ou plusieurs locaux, puis un ou plusieurs enseignants Permanents et/ou Vacataires. "
-               "Ils sont ajoutés à l'équipe de chaque examen se déroulant dans ces locaux (vous pouvez restreindre par "
-               "promotion, date ou créneau). Ordre d'affichage : Permanents d'abord (Surv01-Perm…), Vacataires en "
+               "Ils sont répartis uniformément, un par un, sur les locaux de chaque créneau (jamais plus de 3 surveillants "
+               "par local, permanents et vacataires confondus ; vous pouvez restreindre par promotion, date ou créneau). Ordre d'affichage : Permanents d'abord (Surv01-Perm…), Vacataires en "
                "dernier (Surv02-Vac…). Un enseignant déjà occupé sur un créneau simultané n'est pas ajouté à ce créneau.")
     historique = _hist_surv_charger()
     lignes = [r for r in historique if r.get("Département", "") == dept_tag
@@ -40502,25 +40502,42 @@ def _au_ui_ajout_surveillants_locaux(dept_tag, promos_ok, personnel, quota_par_n
             st.warning(f"{nom} : {w}.")
     if st.button("✅ Ajouter ces surveillants aux locaux sélectionnés", type="primary",
                  disabled=not (nouveaux and ordre), key="au_aj_valider"):
-        ajoutes, refuses = 0, []
+        MAX_SURV = 3                      # maximum de surveillants par local (permanents + vacataires)
+        ajoutes, refuses, non_places = 0, [], []
+        deja = {nom: 0 for nom, _s in nouveaux}          # nombre d'affectations déjà faites par enseignant
+        par_lieu = {}                                    # ajouts déjà faits par local (équilibrage)
+        creneaux = {}
         for g in ordre:
-            ref = g[0]
-            for nom, statut in nouveaux:
-                raisons = _au_conflits_enseignant(nom, ref, historique, unites, responsables)
-                if raisons:
-                    refuses.append(f"{nom} — {ref.get('Date', '')} {ref.get('Heure', '')} {ref.get('Lieu', '')} : {raisons[0]}")
+            creneaux.setdefault((_pe_norm(g[0].get("Date", "")), _pe_norm(g[0].get("Heure", ""))), []).append(g)
+        for _ck, gs in creneaux.items():
+            # Répartition « un par un » : chaque enseignant va dans UN seul local du créneau, le moins rempli.
+            for nom, statut in sorted(nouveaux, key=lambda ns: deja[ns[0]]):
+                candidats = []
+                for k, g in enumerate(gs):
+                    ref = g[0]
+                    equipe = _au_equipe_ligne(ref, personnel)
+                    if len(equipe) >= MAX_SURV:
+                        continue
+                    if _au_conflits_enseignant(nom, ref, historique, unites, responsables):
+                        continue
+                    candidats.append((len(equipe), par_lieu.get(_pe_norm(ref.get("Lieu", "")), 0), k, g, equipe))
+                if not candidats:
+                    non_places.append(f"{nom} — {gs[0][0].get('Date', '')} {gs[0][0].get('Heure', '')}")
                     continue
-                equipe = _au_equipe_ligne(ref, personnel)
-                equipe.append({"nom": nom, "statut": statut, "fonction": "Surveillant supplémentaire"})
+                _n, _pl, _k, g, equipe = min(candidats, key=lambda c: c[:3])
+                equipe = equipe + [{"nom": nom, "statut": statut, "fonction": "Surveillant supplémentaire"}]
                 for r in g:
                     _au_appliquer_equipe(r, [dict(m) for m in equipe])
+                deja[nom] += 1
+                par_lieu[_pe_norm(g[0].get("Lieu", ""))] = par_lieu.get(_pe_norm(g[0].get("Lieu", "")), 0) + 1
                 ajoutes += 1
+        refuses = non_places
         if ajoutes:
             _hist_surv_sauver(historique, motif="Ajout de surveillants dans des locaux")
             st.session_state.pop("au_archive", None)
         msg = f"✅ {ajoutes} ajout(s) de surveillant effectué(s)."
         if refuses:
-            msg += f" ⚠️ {len(refuses)} refusé(s) (conflit d'horaire ou déjà dans l'équipe) : " + " ; ".join(refuses[:8]) \
+            msg += f" ⚠️ {len(refuses)} non placé(s) (locaux complets à 3 surveillants, conflit d'horaire ou déjà dans l'équipe) : " + " ; ".join(refuses[:8]) \
                    + (" …" if len(refuses) > 8 else "")
         _au_flash(msg)
         st.rerun()
