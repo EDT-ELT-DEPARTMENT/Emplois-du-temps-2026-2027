@@ -45458,28 +45458,31 @@ if df is not None:
             _surv_dates_grille.sort(key=lambda _d: pd.to_datetime(_d, dayfirst=True, errors="coerce")
                                     if pd.notna(pd.to_datetime(_d, dayfirst=True, errors="coerce"))
                                     else pd.Timestamp.max)
-            _surv_grille_lignes = []
+            # Horaires en lignes (verticalement), jours/dates en colonnes (horizontalement).
+            _surv_colonnes_dates = []
             for _date_g in _surv_dates_grille:
                 _subset_date_g = _surv_grille_source[_surv_grille_source["_date_aff"] == _date_g]
                 _jours_g = [j for j in _subset_date_g["_jour_aff"].tolist() if j and j.lower() not in {"nan", "none"}]
                 _jour_g = _jours_g[0] if _jours_g else ""
-                # Normaliser la date pour éviter les retours à la ligne parasites
-                # provenant de cellules Excel ou de chaînes historiques.
                 _date_g_compacte = re.sub(r"\s+", "", str(_date_g))
                 _date_g_parsee = pd.to_datetime(_date_g_compacte, dayfirst=True, errors="coerce")
                 _date_g_aff = _date_g_parsee.strftime("%d/%m/%Y") if pd.notna(_date_g_parsee) else _date_g_compacte
-                _ligne_grille = {"Date / Jour": f"{_jour_g}\n{_date_g_aff}".strip()}
-                for _heure_g in _surv_creneaux_grille:
+                _surv_colonnes_dates.append(f"{_jour_g}\n{_date_g_aff}".strip())
+            _surv_grille_lignes = []
+            for _heure_g in _surv_creneaux_grille:
+                _ligne_grille = {"Horaire": _heure_g}
+                for _date_g, _col_date_g in zip(_surv_dates_grille, _surv_colonnes_dates):
+                    _subset_date_g = _surv_grille_source[_surv_grille_source["_date_aff"] == _date_g]
                     _cellules_g = _subset_date_g[_subset_date_g["_heure_aff"] == _heure_g]["_contenu_grille"].tolist()
-                    _ligne_grille[_heure_g] = "\n\n──────────\n\n".join(_cellules_g) if _cellules_g else "—"
+                    _ligne_grille[_col_date_g] = "\n\n──────────\n\n".join(_cellules_g) if _cellules_g else "—"
                 _surv_grille_lignes.append(_ligne_grille)
             _surv_df_grille = pd.DataFrame(
                 _surv_grille_lignes,
-                columns=["Date / Jour"] + _surv_creneaux_grille
+                columns=["Horaire"] + _surv_colonnes_dates
             )
 
             st.markdown("#### 🗓️ Grille récapitulative des surveillances")
-            st.caption("Chaque ligne représente une date ; chaque colonne représente un créneau. Chaque épreuve indique la matière et son chargé, puis le local, le responsable du local et le co-surveillant. Les exports Excel et PDF reprennent ces mêmes informations.")
+            st.caption("Chaque ligne représente un horaire (verticalement) ; chaque colonne représente un jour et sa date (horizontalement). Chaque épreuve indique la matière, son chargé, le local, le responsable du local et le co-surveillant. Les exports Excel et PDF reprennent cette orientation.")
             st.dataframe(
                 _surv_df_grille,
                 use_container_width=True,
@@ -45555,9 +45558,9 @@ if df is not None:
                         _lettre_excel = _surv_get_column_letter(_col_excel[0].column)
                         _entete_excel = str(_col_excel[0].value or "")
                         if _nom_feuille == "Grille" and _col_excel[0].column == 1:
-                            _largeur_excel = 18
+                            _largeur_excel = 20
                         elif _nom_feuille == "Grille":
-                            _largeur_excel = 34
+                            _largeur_excel = 38
                         else:
                             _largeur_excel = min(max(max(len(str(c.value or "")) for c in _col_excel) + 2, 14), 38)
                         _surv_ws_compte.column_dimensions[_lettre_excel].width = _largeur_excel
@@ -45565,7 +45568,12 @@ if df is not None:
                         # Mise en évidence de la grille : dates bleutées,
                         # créneaux alternés et cellules avec retour à la ligne.
                         from openpyxl.styles import PatternFill as _SurvGridFill, Font as _SurvGridFont
-                        _surv_ws_compte.column_dimensions["A"].width = 21
+                        _surv_ws_compte.column_dimensions["A"].width = 20
+                        for _c_date_grid in range(2, _surv_ws_compte.max_column + 1):
+                            _surv_ws_compte.column_dimensions[_surv_get_column_letter(_c_date_grid)].width = 38
+                            _cell_entete_date = _surv_ws_compte.cell(1, _c_date_grid)
+                            _cell_entete_date.fill = _SurvGridFill("solid", fgColor="0F766E")
+                            _cell_entete_date.font = _SurvGridFont(bold=True, color="FFFFFF", size=10)
                         for _r_grid in range(2, _surv_ws_compte.max_row + 1):
                             _cell_date_grid = _surv_ws_compte.cell(_r_grid, 1)
                             _cell_date_grid.fill = _SurvGridFill("solid", fgColor="DCE6F5")
@@ -45636,18 +45644,14 @@ if df is not None:
                     "SurvDate", parent=_surv_style_cell_pdf, fontName="Helvetica-Bold",
                     alignment=TA_CENTER, textColor=_surv_pdf_colors.HexColor("#1E3A8A"),
                 )
-                _surv_pdf_data = [[Paragraph("DATE / JOUR", _surv_style_entete_pdf)] + [
-                    Paragraph(_html_grp.escape(str(_h)), _surv_style_entete_pdf) for _h in _surv_creneaux_grille
+                _surv_pdf_data = [[Paragraph("HORAIRE", _surv_style_entete_pdf)] + [
+                    Paragraph(_html_grp.escape(str(_date_col)), _surv_style_entete_pdf)
+                    for _date_col in _surv_colonnes_dates
                 ]]
                 for _, _row_pdf in _surv_df_grille.iterrows():
-                    # Échapper d'abord le texte, puis injecter les balises <br/>
-                    # ReportLab : sinon elles sont affichées littéralement dans le PDF.
-                    _date_jour_pdf = _html_grp.escape(str(_row_pdf.get("Date / Jour", ""))).replace("\n", "<br/>")
-                    _pdf_row = [Paragraph(_date_jour_pdf, _surv_style_date_pdf)]
-                    for _h_pdf in _surv_creneaux_grille:
-                        _txt_pdf = str(_row_pdf.get(_h_pdf, "—"))
-                        # Les polices PDF standard ne couvrent pas les emojis ;
-                        # on les retire du PDF sans toucher à la grille Excel/web.
+                    _pdf_row = [Paragraph(_html_grp.escape(str(_row_pdf.get("Horaire", ""))), _surv_style_date_pdf)]
+                    for _date_col_pdf in _surv_colonnes_dates:
+                        _txt_pdf = str(_row_pdf.get(_date_col_pdf, "—"))
                         _txt_pdf = re.sub(r"[\U0001F000-\U0001FAFF\U00002600-\U000027BF]", "", _txt_pdf)
                         _lignes_pdf = []
                         for _ligne_txt_pdf in _txt_pdf.splitlines():
@@ -45666,9 +45670,12 @@ if df is not None:
                         _pdf_row.append(Paragraph(_txt_pdf, _surv_style_cell_pdf))
                     _surv_pdf_data.append(_pdf_row)
                 _surv_largeur_dispo_pdf = landscape(A3)[0] - 20*mm
-                _surv_largeur_date_pdf = 27*mm
-                _surv_largeur_creneau_pdf = max(25*mm, (_surv_largeur_dispo_pdf - _surv_largeur_date_pdf) / max(1, len(_surv_creneaux_grille)))
-                _surv_largeurs_pdf = [_surv_largeur_date_pdf] + [_surv_largeur_creneau_pdf] * len(_surv_creneaux_grille)
+                _surv_largeur_horaire_pdf = 25*mm
+                _surv_largeur_date_pdf = max(
+                    18*mm,
+                    (_surv_largeur_dispo_pdf - _surv_largeur_horaire_pdf) / max(1, len(_surv_colonnes_dates))
+                )
+                _surv_largeurs_pdf = [_surv_largeur_horaire_pdf] + [_surv_largeur_date_pdf] * len(_surv_colonnes_dates)
                 _surv_table_pdf = Table(_surv_pdf_data, colWidths=_surv_largeurs_pdf, repeatRows=1, hAlign="CENTER")
                 _surv_table_pdf.setStyle(TableStyle([
                     ("BACKGROUND", (0,0), (-1,0), _surv_pdf_colors.HexColor("#1E3A8A")),
