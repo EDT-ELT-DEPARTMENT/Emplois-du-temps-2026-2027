@@ -33023,6 +33023,19 @@ def _surv_afficher_planning_etudiant(preview_student=None):
         if col not in df.columns:
             df[col] = ""
     df_detail = df[colonnes].copy()
+    _edt_lig_etu = _edt_lignes_etudiant(df.to_dict("records"))
+    _edt_tit_etu = f"Emploi du temps des examens — {promotion}"
+    _e1, _e2 = st.columns(2)
+    try:
+        _e1.download_button("📥 Télécharger en Excel", _edt_xlsx_etudiant(_edt_lig_etu, _edt_tit_etu),
+                            f"Examens_{re.sub(r'[^A-Za-z0-9_-]+', '_', str(promotion))}.xlsx",
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            use_container_width=True, key="etu_exam_dl_xlsx")
+        _e2.download_button("📄 Télécharger en PDF", _edt_pdf_etudiant(_edt_lig_etu, _edt_tit_etu),
+                            f"Examens_{re.sub(r'[^A-Za-z0-9_-]+', '_', str(promotion))}.pdf", "application/pdf",
+                            use_container_width=True, key="etu_exam_dl_pdf")
+    except Exception as exc:
+        st.warning(f"Export indisponible : {exc}")
     df_detail.insert(0, "Index", range(1, len(df_detail) + 1))
     st.dataframe(df_detail, use_container_width=True, hide_index=True)
 
@@ -40288,6 +40301,13 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
             use_container_width=True, key="au_dl_index_enseignants")
 
         responsables_ed, _rpm = _au_responsables(df_edt_exam, exam_dept, exam_dept_label)
+        st.subheader("📥 Emplois du temps de surveillance par enseignant")
+        _hist_dl = [r for r in _hist_surv_charger() if r.get("Département", "") == dept_tag]
+        _noms_dl = sorted({n for r in _hist_dl for n in _au_noms_surveillants(r)}, key=str.casefold)
+        if _noms_dl:
+            _edt_boutons_surveillances(_edt_fiches(_hist_dl, _noms_dl, personnel), "Surveillances_par_enseignant", "au_dl_ens")
+        else:
+            st.info("Aucune surveillance à exporter pour le moment.")
         _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
         _au_ui_ajout_surveillants_locaux(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
         _au_ui_equilibrage_quotas(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
@@ -40669,6 +40689,449 @@ def _au_ui_historique_generations():
             st.session_state.pop("au_archive", None)
             _au_flash("↩️ Génération restaurée : " + str(liste[choix].get("date", "")))
             st.rerun()
+
+
+# ──────────────────────────────────────────────────────────────────
+# 📥 EXPORTS EXCEL / PDF : emploi du temps des surveillances (enseignants) et des examens (étudiants)
+# ──────────────────────────────────────────────────────────────────
+_EDT_JOURS_FR = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"]
+_EDT_PASTELS = ["DBEAFE", "DCFCE7", "FEF3C7", "FCE7F3", "E0E7FF", "CCFBF1", "FFEDD5", "EDE9FE", "ECFCCB", "FEE2E2"]
+
+
+def _edt_jour(ligne):
+    j = _pe_txt(ligne.get("Jour", ""))
+    if j and j.lower() not in ("nan", "none"):
+        return j
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
+        try:
+            return _EDT_JOURS_FR[datetime.strptime(_pe_txt(ligne.get("Date", "")), fmt).weekday()]
+        except Exception:
+            pass
+    return ""
+
+
+def _edt_est_matin(heure):
+    n = re.findall(r"\d+", _pe_txt(heure))
+    return bool(n) and int(n[0]) < 12
+
+
+def _edt_cle_tri(l):
+    return (_surv_info_date(l.get("Date", ""))[0], _pe_txt(l.get("Heure", "")))
+
+
+def _edt_lignes_enseignant(historique, nom, personnel=None, correspond=None):
+    """Surveillances d'un enseignant : [{Date, Jour, Heure, Matière, Promotion, Chargé de matière, Lieu, Rôle, Statut}]."""
+    cle, vus, out = _pe_norm(nom), set(), []
+    for r in historique or []:
+        eq = _au_equipe_ligne(r, personnel)
+        rang = next((i for i, m in enumerate(eq, 1)
+                     if (correspond(nom, m["nom"]) if correspond else _pe_norm(m["nom"]) == cle)), 0)
+        if not rang:
+            continue
+        m = eq[rang - 1]
+        ident = (_pe_norm(r.get("Date")), _pe_norm(r.get("Heure")), _pe_norm(r.get("Lieu")),
+                 _pe_norm(r.get("Matière")), _pe_norm(r.get("Promotion")))
+        if ident in vus:
+            continue
+        vus.add(ident)
+        statut = m["statut"] if m["statut"] not in ("", "—") else ("Permanent" if _au_est_permanent(m["statut"], m["fonction"]) else "Vacataire")
+        out.append({"Date": _pe_txt(r.get("Date")), "Jour": _edt_jour(r), "Heure": _pe_txt(r.get("Heure")),
+                    "Matière": _pe_txt(r.get("Matière")), "Promotion": _pe_txt(r.get("Promotion")),
+                    "Chargé de matière": _pe_txt(r.get("Chargé de matière", r.get("Responsable du cours (prioritaire)", ""))) or "Non renseigné",
+                    "Lieu": _pe_txt(r.get("Lieu")), "Rôle": _au_etiq_surv(m["statut"], rang, m["fonction"]), "Statut": statut})
+    out.sort(key=_edt_cle_tri)
+    return out
+
+
+def _edt_recap(lignes):
+    mat = sum(1 for l in lignes if _edt_est_matin(l.get("Heure")))
+    return {"total": len(lignes), "matin": mat, "apres": len(lignes) - mat}
+
+
+def _edt_xlsx_ajuster(ws, ligne_entete, n_cols, premiere_ligne_donnees, derniere):
+    """Largeurs de colonnes et hauteurs de lignes adaptées au contenu (texte renvoyé à la ligne)."""
+    from openpyxl.styles import Alignment
+    from openpyxl.utils import get_column_letter
+    largeurs = {}
+    for c in range(1, n_cols + 1):
+        mx = max([len(str(ws.cell(row=r, column=c).value or "")) for r in range(ligne_entete, derniere + 1)] + [8])
+        largeurs[c] = min(48, mx + 3)
+        ws.column_dimensions[get_column_letter(c)].width = largeurs[c]
+    for r in range(ligne_entete, derniere + 1):
+        lignes = 1
+        for c in range(1, n_cols + 1):
+            cell = ws.cell(row=r, column=c)
+            cell.alignment = Alignment(wrap_text=True, vertical="center", horizontal="center" if c != 1 or True else "left")
+            lignes = max(lignes, -(-len(str(cell.value or "")) // max(1, int(largeurs[c] - 2))))
+        ws.row_dimensions[r].height = max(20, 16 * lignes + 4)
+
+
+def _edt_nom_feuille(nom, deja):
+    base = re.sub(r"[\[\]\*\?/\\:]", " ", nom).strip()[:27] or "Enseignant"
+    nom_f, i = base, 2
+    while nom_f.lower() in deja:
+        nom_f = f"{base[:24]} {i}"
+        i += 1
+    deja.add(nom_f.lower())
+    return nom_f
+
+
+def _edt_xlsx_surveillances(enseignants, titre="Emplois du temps des surveillances"):
+    """enseignants : [(nom, statut, lignes)] → classeur Excel : feuille « Index » + une feuille par enseignant."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
+    thin = Side(style="thin", color="94A3B8")
+    bord = Border(left=thin, right=thin, top=thin, bottom=thin)
+    marine = PatternFill("solid", fgColor="1E3A8A")
+    blanc = Font(bold=True, color="FFFFFF", size=11)
+    wb = Workbook()
+    ws0 = wb.active
+    ws0.title = "Index"
+    noms_feuilles, deja = {}, {"index"}
+    ws0.append([titre])
+    ws0["A1"].font = Font(bold=True, size=15, color="1E3A8A")
+    ws0.merge_cells("A1:G1")
+    ws0.append([f"Généré le {datetime.now().strftime('%d/%m/%Y %H:%M')}"])
+    ws0.merge_cells("A2:G2")
+    ws0.append([])
+    entete = ["N°", "Enseignant", "Statut", "Surveillances", "Matin", "Après-midi", "Feuille"]
+    ws0.append(entete)
+    for c in range(1, 8):
+        cell = ws0.cell(row=4, column=c)
+        cell.fill, cell.font, cell.border = marine, blanc, bord
+    tot = {"total": 0, "matin": 0, "apres": 0}
+    for i, (nom, statut, lignes) in enumerate(enseignants, 1):
+        rc = _edt_recap(lignes)
+        for k in tot:
+            tot[k] += rc[k]
+        nf = _edt_nom_feuille(nom, deja)
+        noms_feuilles[nom] = nf
+        ws0.append([i, nom, statut, rc["total"], rc["matin"], rc["apres"], nf])
+        r = ws0.max_row
+        lien = ws0.cell(row=r, column=7)
+        lien.hyperlink = f"#'{nf}'!A1"
+        lien.font = Font(color="0563C1", underline="single")
+        for c in range(1, 8):
+            ws0.cell(row=r, column=c).border = bord
+            if i % 2 == 0:
+                ws0.cell(row=r, column=c).fill = PatternFill("solid", fgColor="F1F5F9")
+    ws0.append(["", "TOTAL", "", tot["total"], tot["matin"], tot["apres"], ""])
+    r = ws0.max_row
+    for c in range(1, 8):
+        ws0.cell(row=r, column=c).font = Font(bold=True)
+        ws0.cell(row=r, column=c).fill = PatternFill("solid", fgColor="FDE68A")
+        ws0.cell(row=r, column=c).border = bord
+    _edt_xlsx_ajuster(ws0, 4, 7, 5, ws0.max_row)
+    ws0.freeze_panes = "A5"
+    cols = ["Date", "Jour", "Heure", "Matière", "Promotion", "Chargé de matière", "Lieu", "Rôle", "Statut"]
+    for nom, statut, lignes in enseignants:
+        ws = wb.create_sheet(noms_feuilles[nom])
+        rc = _edt_recap(lignes)
+        ws.append([f"{nom} — {statut}"])
+        ws["A1"].font = Font(bold=True, size=14, color="1E3A8A")
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(cols))
+        ws.append([f"RÉCAPITULATIF : {rc['total']} surveillance(s) · {rc['matin']} le matin · {rc['apres']} l'après-midi"])
+        ws["A2"].font = Font(bold=True, color="7C2D12")
+        ws["A2"].fill = PatternFill("solid", fgColor="FEF3C7")
+        ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(cols))
+        ws.append([])
+        ws.append(["N°"] + cols)
+        for c in range(1, len(cols) + 2):
+            cell = ws.cell(row=4, column=c)
+            cell.fill, cell.font, cell.border = marine, blanc, bord
+        couleurs, ci = {}, 0
+        for i, l in enumerate(lignes, 1):
+            ws.append([i] + [l.get(c, "") for c in cols])
+            rr = ws.max_row
+            if l["Date"] not in couleurs:
+                couleurs[l["Date"]] = _EDT_PASTELS[ci % len(_EDT_PASTELS)]
+                ci += 1
+            for c in range(1, len(cols) + 2):
+                ws.cell(row=rr, column=c).border = bord
+                ws.cell(row=rr, column=c).fill = PatternFill("solid", fgColor=couleurs[l["Date"]])
+            role = ws.cell(row=rr, column=cols.index("Rôle") + 2)
+            role.font = Font(bold=True, color="166534" if l["Statut"] == "Permanent" else "9A3412")
+        if not lignes:
+            ws.append(["", "Aucune surveillance affectée"])
+        lien = ws.cell(row=ws.max_row + 2, column=1, value="← Retour à l'index")
+        lien.hyperlink = "#'Index'!A1"
+        lien.font = Font(color="0563C1", underline="single")
+        _edt_xlsx_ajuster(ws, 4, len(cols) + 1, 5, max(4, 4 + len(lignes)))
+        ws.freeze_panes = "A5"
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.fitToWidth = 1
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToHeight = 0
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def _edt_pdf_tableau(sections, titre, colonnes, largeurs_mm, couleur_col=None):
+    """sections : [(titre_section, sous_titre, lignes, recap_texte)] → PDF paysage, cellules à texte renvoyé à la ligne."""
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=10 * mm, rightMargin=10 * mm,
+                            topMargin=10 * mm, bottomMargin=10 * mm, title=titre)
+    s_t = ParagraphStyle("t", fontName="Helvetica-Bold", fontSize=15, textColor=colors.HexColor("#1E3A8A"), spaceAfter=3)
+    s_s = ParagraphStyle("s", fontName="Helvetica", fontSize=9.5, textColor=colors.HexColor("#475569"), spaceAfter=4)
+    s_r = ParagraphStyle("r", fontName="Helvetica-Bold", fontSize=10.5, textColor=colors.HexColor("#7C2D12"),
+                         backColor=colors.HexColor("#FEF3C7"), borderPadding=5, spaceAfter=9, leading=14)
+    s_h = ParagraphStyle("h", fontName="Helvetica-Bold", fontSize=9, textColor=colors.white, alignment=1, leading=11)
+    s_c = ParagraphStyle("c", fontName="Helvetica", fontSize=9, leading=11.5, alignment=1)
+    esc = lambda x: _html_grp.escape(str(x if x is not None else "")).replace("\n", "<br/>")
+    story = []
+    for k, (tit, sous, lignes, recap) in enumerate(sections):
+        if k:
+            story.append(PageBreak())
+        story += [Paragraph(esc(tit), s_t), Paragraph(esc(sous), s_s)]
+        if recap:
+            story.append(Paragraph(esc(recap), s_r))
+        data = [[Paragraph(esc(c), s_h) for c in ["N°"] + colonnes]]
+        styles = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")), ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#94A3B8")),
+                  ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]
+        couleurs, ci = {}, 0
+        for i, l in enumerate(lignes, 1):
+            data.append([Paragraph(str(i), s_c)] + [Paragraph(esc(l.get(c, "")), s_c) for c in colonnes])
+            cle = l.get(couleur_col, "")
+            if cle not in couleurs:
+                couleurs[cle] = _EDT_PASTELS[ci % len(_EDT_PASTELS)]
+                ci += 1
+            styles.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor("#" + couleurs[cle])))
+        if not lignes:
+            data.append([Paragraph("—", s_c)] + [Paragraph("Aucune affectation", s_c)] + [""] * (len(colonnes) - 1))
+        tbl = Table(data, colWidths=[9 * mm] + [w * mm for w in largeurs_mm], repeatRows=1)
+        tbl.setStyle(TableStyle(styles))
+        story.append(tbl)
+    doc.build(story)
+    return buf.getvalue()
+
+
+_EDT_COLS_SURV = ["Date", "Jour", "Heure", "Matière", "Promotion", "Chargé de matière", "Lieu", "Rôle", "Statut"]
+_EDT_LARG_SURV = [22, 20, 24, 52, 26, 45, 28, 26, 22]
+
+
+def _edt_pdf_surveillances(enseignants, titre="Emplois du temps des surveillances"):
+    sections = []
+    for nom, statut, lignes in enseignants:
+        rc = _edt_recap(lignes)
+        sections.append((f"{nom} — {statut}", f"{titre} · généré le {datetime.now().strftime('%d/%m/%Y')}", lignes,
+                         f"RÉCAPITULATIF : {rc['total']} surveillance(s) · {rc['matin']} le matin · {rc['apres']} l'après-midi"))
+    return _edt_pdf_tableau(sections, titre, _EDT_COLS_SURV, _EDT_LARG_SURV, couleur_col="Date")
+
+
+def _edt_lignes_etudiant(rows):
+    """Examens d'une promotion : sans les surveillants (matière, chargé de matière, lieu, date, heure)."""
+    out, vus = [], set()
+    for r in rows:
+        ident = (_pe_norm(r.get("Date")), _pe_norm(r.get("Heure")), _pe_norm(r.get("Matière")), _pe_norm(r.get("Lieu")))
+        if ident in vus:
+            continue
+        vus.add(ident)
+        out.append({"Date": _pe_txt(r.get("Date")), "Jour": _edt_jour(r), "Heure": _pe_txt(r.get("Heure")),
+                    "Matière": _pe_txt(r.get("Matière")),
+                    "Chargé de matière": _pe_txt(r.get("Chargé de matière", r.get("Responsable du cours (prioritaire)", ""))) or "Non renseigné",
+                    "Lieu": _pe_txt(r.get("Lieu"))})
+    out.sort(key=_edt_cle_tri)
+    return out
+
+
+_EDT_COLS_ETU = ["Date", "Jour", "Heure", "Matière", "Chargé de matière", "Lieu"]
+
+
+def _edt_xlsx_etudiant(lignes, titre):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Border, Side
+    thin = Side(style="thin", color="94A3B8")
+    bord = Border(left=thin, right=thin, top=thin, bottom=thin)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Examens"
+    ws.append([titre])
+    ws["A1"].font = Font(bold=True, size=14, color="1E3A8A")
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(_EDT_COLS_ETU) + 1)
+    ws.append([f"{len(lignes)} examen(s)"])
+    ws.append([])
+    ws.append(["N°"] + _EDT_COLS_ETU)
+    for c in range(1, len(_EDT_COLS_ETU) + 2):
+        cell = ws.cell(row=4, column=c)
+        cell.fill, cell.font, cell.border = PatternFill("solid", fgColor="1E3A8A"), Font(bold=True, color="FFFFFF"), bord
+    couleurs, ci = {}, 0
+    for i, l in enumerate(lignes, 1):
+        ws.append([i] + [l.get(c, "") for c in _EDT_COLS_ETU])
+        if l["Matière"] not in couleurs:
+            couleurs[l["Matière"]] = _EDT_PASTELS[ci % len(_EDT_PASTELS)]
+            ci += 1
+        for c in range(1, len(_EDT_COLS_ETU) + 2):
+            ws.cell(row=ws.max_row, column=c).border = bord
+            ws.cell(row=ws.max_row, column=c).fill = PatternFill("solid", fgColor=couleurs[l["Matière"]])
+    _edt_xlsx_ajuster(ws, 4, len(_EDT_COLS_ETU) + 1, 5, max(4, 4 + len(lignes)))
+    ws.freeze_panes = "A5"
+    ws.page_setup.orientation = "landscape"
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def _edt_pdf_etudiant(lignes, titre):
+    return _edt_pdf_tableau([(titre, f"Calendrier des examens · généré le {datetime.now().strftime('%d/%m/%Y')}", lignes,
+                              f"{len(lignes)} examen(s)")],
+                            titre, _EDT_COLS_ETU, [26, 24, 30, 80, 60, 40], couleur_col="Matière")
+
+
+def _edt_fiches(historique, noms, personnel=None, correspond=None):
+    """[(nom, statut, lignes)] pour une liste de noms d'enseignants."""
+    fiches = []
+    for nom in noms:
+        lg = _edt_lignes_enseignant(historique, nom, personnel, correspond)
+        statut = next((l["Statut"] for l in lg), "—")
+        fiches.append((nom, statut, lg))
+    return fiches
+
+
+def _edt_nom_fichier(txt):
+    return re.sub(r"[^\w\- ]", "", _pe_txt(txt)).strip().replace(" ", "_") or "Enseignant"
+
+
+def _edt_zip_surveillances(enseignants, titre="Emplois du temps des surveillances"):
+    """ZIP : classeur Excel (index de recherche + une feuille par enseignant), PDF global et un PDF par enseignant."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Surveillances_index_et_feuilles.xlsx", _edt_xlsx_surveillances(enseignants, titre))
+        if len(enseignants) > 1:
+            z.writestr("Surveillances_tous_enseignants.pdf", _edt_pdf_surveillances(enseignants, titre))
+        noms_pris = set()
+        for fiche in enseignants:
+            base, k = _edt_nom_fichier(fiche[0]), 2
+            nom_f = base
+            while nom_f.lower() in noms_pris:
+                nom_f, k = f"{base}_{k}", k + 1
+            noms_pris.add(nom_f.lower())
+            z.writestr(f"PDF_par_enseignant/{nom_f}.pdf", _edt_pdf_surveillances([fiche], titre))
+        z.writestr("LISEZ-MOI.txt", "Surveillances_index_et_feuilles.xlsx : feuille « Index » (recherche, liens) puis une feuille par "
+                   "enseignant avec le récapitulatif (total, matin, après-midi).\nPDF_par_enseignant : un PDF par enseignant.\n")
+    return buf.getvalue()
+
+
+def _edt_boutons_surveillances(enseignants, base_nom, cle, titre="Emplois du temps des surveillances"):
+    """Boutons de téléchargement : ZIP (Excel avec index + PDF), Excel seul, PDF seul."""
+    if not enseignants:
+        return
+    try:
+        st.download_button("📦 Télécharger tout en ZIP (Excel avec index + PDF)", _edt_zip_surveillances(enseignants, titre),
+                           f"{base_nom}.zip", "application/zip", use_container_width=True, key=f"{cle}_zip", type="primary")
+        b1, b2 = st.columns(2)
+        b1.download_button("📥 Excel seul (index + 1 feuille par enseignant)", _edt_xlsx_surveillances(enseignants, titre),
+                           f"{base_nom}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                           use_container_width=True, key=f"{cle}_xlsx")
+        b2.download_button("📄 PDF seul", _edt_pdf_surveillances(enseignants, titre),
+                           f"{base_nom}.pdf", "application/pdf", use_container_width=True, key=f"{cle}_pdf")
+    except Exception as exc:
+        st.warning(f"Export indisponible : {exc}")
+
+
+_EDT_COLS_CHARGE = ["Matière", "Promotion", "Date", "Jour", "Heure", "Lieu", "Surveillants"]
+
+
+def _edt_lignes_charge(historique, nom, correspond=None):
+    """Examens des matières dont l'enseignant est chargé : date, heure, lieu et équipe de surveillance (ordre Surv01…)."""
+    out, index = [], {}
+    for r in historique or []:
+        charge = _pe_txt(r.get("Chargé de matière", "")) or _pe_txt(r.get("Responsable du cours (prioritaire)", ""))
+        if not charge or not (correspond(nom, charge) if correspond else _pe_norm(nom) == _pe_norm(charge)):
+            continue
+        cle = (_pe_norm(r.get("Date")), _pe_norm(r.get("Heure")), _pe_norm(r.get("Lieu")), _pe_norm(r.get("Matière")))
+        promo = _pe_txt(r.get("Promotion"))
+        if cle in index:                       # même examen en commun pour plusieurs promotions
+            ligne = index[cle]
+            if promo and promo not in ligne["Promotion"].split(" / "):
+                ligne["Promotion"] += " / " + promo
+            continue
+        equipe = " · ".join(f"{e} {n}" for e, n in _au_lignes_surv(dict(r)))
+        ligne = {"Matière": _pe_txt(r.get("Matière")), "Promotion": promo, "Date": _pe_txt(r.get("Date")), "Jour": _edt_jour(r),
+                 "Heure": _pe_txt(r.get("Heure")), "Lieu": _pe_txt(r.get("Lieu")), "Surveillants": equipe or "Non renseignés"}
+        index[cle] = ligne
+        out.append(ligne)
+    out.sort(key=_edt_cle_tri)
+    return out
+
+
+def _edt_xlsx_charge(lignes, titre):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Border, Side
+    thin = Side(style="thin", color="94A3B8")
+    bord = Border(left=thin, right=thin, top=thin, bottom=thin)
+    cols = _EDT_COLS_CHARGE
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Mes matières"
+    ws.append([titre])
+    ws["A1"].font = Font(bold=True, size=14, color="1E3A8A")
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(cols) + 1)
+    ws.append([f"{len(lignes)} examen(s) dont je suis chargé de matière"])
+    ws.append([])
+    ws.append(["N°"] + cols)
+    for c in range(1, len(cols) + 2):
+        cell = ws.cell(row=4, column=c)
+        cell.fill, cell.font, cell.border = PatternFill("solid", fgColor="1E3A8A"), Font(bold=True, color="FFFFFF"), bord
+    couleurs, ci = {}, 0
+    for i, l in enumerate(lignes, 1):
+        ws.append([i] + [l.get(c, "").replace(" · ", "\n") for c in cols])
+        if l["Matière"] not in couleurs:
+            couleurs[l["Matière"]] = _EDT_PASTELS[ci % len(_EDT_PASTELS)]
+            ci += 1
+        for c in range(1, len(cols) + 2):
+            ws.cell(row=ws.max_row, column=c).border = bord
+            ws.cell(row=ws.max_row, column=c).fill = PatternFill("solid", fgColor=couleurs[l["Matière"]])
+    _edt_xlsx_ajuster(ws, 4, len(cols) + 1, 5, max(4, 4 + len(lignes)))
+    for r in range(5, 5 + len(lignes)):      # hauteur selon le nombre de surveillants (un par ligne)
+        n = str(ws.cell(row=r, column=len(cols) + 1).value or "").count("\n") + 1
+        ws.row_dimensions[r].height = max(ws.row_dimensions[r].height or 20, 17 * n + 6)
+    ws.freeze_panes = "A5"
+    ws.page_setup.orientation = "landscape"
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def _edt_pdf_charge(lignes, titre):
+    lignes = [dict(l, Surveillants=l["Surveillants"].replace(" · ", "\n")) for l in lignes]
+    return _edt_pdf_tableau([(titre, f"Mes matières · généré le {datetime.now().strftime('%d/%m/%Y')}", lignes,
+                              f"{len(lignes)} examen(s) dont je suis chargé de matière")],
+                            titre, _EDT_COLS_CHARGE, [60, 22, 22, 22, 26, 28, 76], couleur_col="Matière")
+
+
+def _edt_ui_charge(historique, nom, cle, correspond=None):
+    """Rubrique « Mes matières » du compte enseignant : horaires, dates, lieux et surveillants de ses examens."""
+    lignes = _edt_lignes_charge(historique, nom, correspond)
+    st.markdown("### 📘 Mes matières (chargé de matière)")
+    if not lignes:
+        st.info("Aucun examen publié pour une matière dont vous êtes chargé.")
+        return
+    st.caption("Examens des matières dont vous êtes chargé : date, horaire, lieu et équipe de surveillance "
+               "(Surv01-Perm = permanent, Surv02-Vac = vacataire…).")
+    st.dataframe(pd.DataFrame(lignes), hide_index=True, use_container_width=True)
+    titre = f"Mes matières — {nom}"
+    base = _edt_nom_fichier(f"Mes_matieres_{nom}")
+    b1, b2 = st.columns(2)
+    try:
+        b1.download_button("📥 Mes matières en Excel", _edt_xlsx_charge(lignes, titre), f"{base}.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                           use_container_width=True, key=f"{cle}_xlsx")
+        b2.download_button("📄 Mes matières en PDF", _edt_pdf_charge(lignes, titre), f"{base}.pdf", "application/pdf",
+                           use_container_width=True, key=f"{cle}_pdf")
+    except Exception as exc:
+        st.warning(f"Export indisponible : {exc}")
 
 
 def _au_compter_surveillances(historique):
@@ -45293,6 +45756,11 @@ if df is not None:
                 na_position="last",
             )
 
+        if (not is_admin and _surv_publication_active) or (is_admin and _surv_filtre_admin != "Tous les enseignants"):
+            _edt_nom_charge = _surv_filtre_admin if is_admin else _surv_nom_compte
+            _edt_ui_charge(_surv_historique_compte, _edt_nom_charge, "surv_charge_dl", _surv_affectation_correspond)
+            st.divider()
+
         st.markdown(f"### 📋 {_surv_titre_compte}")
 
         if is_admin:
@@ -45367,6 +45835,18 @@ if df is not None:
                 use_container_width=True,
                 hide_index=True,
             )
+
+            # Téléchargement : ZIP = Excel avec index (une feuille par enseignant, récapitulatif matin / après-midi) + PDF
+            if is_admin and _surv_filtre_admin == "Tous les enseignants":
+                _edt_noms_dl = sorted(_surv_noms_admin, key=str.casefold)
+                _edt_base_dl = "Surveillances_tous_enseignants"
+            elif is_admin:
+                _edt_noms_dl, _edt_base_dl = [_surv_filtre_admin], f"Surveillances_{_surv_filtre_admin}"
+            else:
+                _edt_noms_dl, _edt_base_dl = [_surv_nom_compte], f"Surveillances_{_surv_nom_compte}"
+            _edt_boutons_surveillances(
+                _edt_fiches(_surv_lignes_compte, _edt_noms_dl, correspond=_surv_affectation_correspond),
+                _edt_nom_fichier(_edt_base_dl), "surv_dl_compte")
 
             # Présentation individuelle de chaque affectation pour une lecture
             # rapide sur téléphone et ordinateur.
