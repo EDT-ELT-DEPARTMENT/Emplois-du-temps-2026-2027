@@ -41258,8 +41258,9 @@ _EDT_CADRE_MM = (159.766, 26.416)          # dimensions exactes du cadre PPER.03
 
 def _edt_cadre_png(pages="1/1", echelle=3):
     """Cadre PPER.03 (logo, Université Djillali Liabès, « Planning des Examens », code / révision / date / pages)."""
-    infos = {"logo": _au_pv_logo_chemin(), "titre": _EDT_TITRE_DOC, "date": datetime.now().strftime("%d/%m/%Y"),
-             "pages": pages, "echelle": echelle}
+    # Mentions fixes du cadre : date par défaut 16/05/2026 et « Pages : 1/1 » sur toutes les pages (Excel et PDF).
+    infos = {"logo": _au_pv_logo_chemin(), "titre": _EDT_TITRE_DOC, "date": "16/05/2026",
+             "pages": "1/1", "echelle": echelle}
     return _edt_creer_image_cadre_pper03(infos).getvalue()
 
 
