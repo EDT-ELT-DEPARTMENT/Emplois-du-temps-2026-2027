@@ -34622,21 +34622,22 @@ def _surv_excel_feuille(wb, ws, g):
         ws.column_dimensions[get_column_letter(i)].width = w
 
     # titre et sous-titre
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=nb_col)
-    c = ws.cell(1, 1, g["titre"])
+    _edt_xlsx_cadre(ws)
+    ws.merge_cells(start_row=6, start_column=1, end_row=6, end_column=nb_col)
+    c = ws.cell(6, 1, g["titre"])
     c.font = Font(name="Arial", bold=True, size=15, color="FFFFFF")
     c.fill = PatternFill("solid", fgColor="1E3A8A")
     c.alignment = Alignment(horizontal="center", vertical="center")
-    ws.row_dimensions[1].height = 30
-    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=nb_col)
-    c = ws.cell(2, 1, g["sous_titre"])
+    ws.row_dimensions[6].height = 30
+    ws.merge_cells(start_row=7, start_column=1, end_row=7, end_column=nb_col)
+    c = ws.cell(7, 1, g["sous_titre"])
     c.font = Font(name="Arial", italic=True, size=10, color="1E293B")
     c.fill = PatternFill("solid", fgColor="E2E8F0")
     c.alignment = Alignment(horizontal="center", vertical="center")
-    ws.row_dimensions[2].height = 19
+    ws.row_dimensions[7].height = 19
 
     # en-tête : jours en horizontal
-    hr = 3
+    hr = 8
     c = ws.cell(hr, 1, "Horaire")
     c.font = Font(name="Arial", bold=True, color="FFFFFF", size=11)
     c.fill = PatternFill("solid", fgColor="0F172A")
@@ -34699,7 +34700,7 @@ def _surv_excel_feuille(wb, ws, g):
             ce = ws.cell(premiere, cc)
             ce.border = Border(left=ce.border.left, right=ce.border.right, top=epais, bottom=ce.border.bottom)
 
-    ws.freeze_panes = ws.cell(hr + 1, 2)
+    ws.freeze_panes = ws.cell(1, 2)          # seules les colonnes sont figées (le cadre PPER.03 occupe le haut)
     ws.page_setup.orientation = "landscape"
     ws.page_setup.paperSize = 8 if len(jours) > 6 else 9      # A3 si beaucoup de jours, sinon A4
     ws.page_setup.fitToWidth = 1
@@ -34742,8 +34743,6 @@ def _surv_pdf_bytes(g, grilles_sup=None):
     buf = io.BytesIO()
     page = landscape(A3) if max(len(t["jours"]) for t in toutes) > 6 else landscape(A4)
     marge = 1 * rl_cm
-    doc = SimpleDocTemplate(buf, pagesize=page, leftMargin=marge, rightMargin=marge,
-                            topMargin=marge, bottomMargin=marge, title=toutes[0]["titre"])
     hexc = rl_colors.HexColor
 
     def _pdf_une_grille(g):
@@ -34814,13 +34813,15 @@ def _surv_pdf_bytes(g, grilles_sup=None):
             Paragraph("Plateforme de gestion des EDTs - Département d'Électrotechnique - UDL-SBA", st_pied),
         ]
 
-    story = []
-    for _i_g, _gr in enumerate(toutes):
-        if _i_g:
-            story.append(PageBreak())
-        story.extend(_pdf_une_grille(_gr))
-    doc.build(story)
-    return buf.getvalue()
+    def _story():
+        story = []
+        for _i_g, _gr in enumerate(toutes):
+            if _i_g:
+                story.append(PageBreak())
+            story.extend(_pdf_une_grille(_gr))
+        return story
+
+    return _edt_pdf_construire(_story, page, marge, toutes[0]["titre"])
 
 
 # ── INTERFACE ───────────────────────────────────────────────────────────────
@@ -34843,9 +34844,111 @@ def _surv_boutons_telechargement(g, nom_fichier, cle):
                        f"{nom_fichier}.html", "text/html", use_container_width=True, key=f"{cle}_html")
 
 
+def _surv_grilles_toutes_promotions(df_planning, dept_label=""):
+    grilles = []
+    for promo in _surv_promos_individuelles(df_planning):
+        g = _surv_grille_promotion(df_planning, promo, dept_label)
+        g["feuille"] = str(promo)
+        g["_promo"] = str(promo)
+        grilles.append(g)
+    return [g for g in grilles if g["slots"] and g["jours"]]
+
+
+def _surv_excel_index_promotions(grilles, titre="Planning des surveillances par promotion"):
+    """Classeur Excel : feuille « Index » (recherche, liens) + une grille colorée par promotion."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Border, Side
+    wb = Workbook()
+    ws0 = wb.active
+    ws0.title = "Index"
+    _edt_xlsx_cadre(ws0)
+    for _ in range(5):
+        ws0.append([])
+    ws0.append([titre])
+    ws0["A6"].font = Font(bold=True, size=15, color="1E3A8A")
+    ws0.merge_cells("A6:F6")
+    ws0.append([f"Généré le {datetime.now().strftime('%d/%m/%Y %H:%M')}"])
+    ws0.merge_cells("A7:F7")
+    ws0.append([])
+    ws0.append(["N°", "Promotion", "Jours d'examen", "Créneaux", "Matières", "Feuille"])
+    thin = Side(style="thin", color="94A3B8")
+    bord = Border(left=thin, right=thin, top=thin, bottom=thin)
+    for c in range(1, 7):
+        cell = ws0.cell(row=9, column=c)
+        cell.fill, cell.font, cell.border = PatternFill("solid", fgColor="1E3A8A"), Font(bold=True, color="FFFFFF"), bord
+    feuilles = []
+    for g in grilles:
+        ws = wb.create_sheet()
+        _surv_excel_feuille(wb, ws, g)
+        feuilles.append(ws.title)
+    for i, (g, nf) in enumerate(zip(grilles, feuilles), 1):
+        matieres = {b["titre"] for bl in g["cells"].values() for b in bl}
+        ws0.append([i, g.get("_promo", nf), len(g["jours"]), len(g["slots"]), len(matieres), nf])
+        r = ws0.max_row
+        ws0.cell(row=r, column=6).hyperlink = f"#'{nf}'!A1"
+        ws0.cell(row=r, column=6).font = Font(color="0563C1", underline="single")
+        for c in range(1, 7):
+            ws0.cell(row=r, column=c).border = bord
+            if i % 2 == 0:
+                ws0.cell(row=r, column=c).fill = PatternFill("solid", fgColor="F1F5F9")
+    _edt_xlsx_ajuster(ws0, 9, 6, 10, ws0.max_row)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _surv_zip_promotions(grilles):
+    """ZIP : Excel avec index + PDF global (une page par promotion) + un PDF par promotion."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Planning_surveillances_index_et_promotions.xlsx", _surv_excel_index_promotions(grilles))
+        pdf = _surv_pdf_bytes(grilles[0], grilles[1:])
+        if pdf:
+            z.writestr("Planning_surveillances_toutes_promotions.pdf", pdf)
+        for g in grilles:
+            try:
+                p1 = _surv_pdf_bytes(g)
+                if p1:
+                    z.writestr(f"PDF_par_promotion/Planning_Surveillance_{_surv_nom_fichier(g.get('_promo', g['titre']))}.pdf", p1)
+            except Exception:
+                pass
+    return buf.getvalue()
+
+
+def _surv_ui_export_promotions(df_planning, dept_label="", cle="exp_promos"):
+    """Espace administration : plannings de surveillance de TOUTES les promotions (Excel avec index + PDF en grille)."""
+    st.markdown("#### 📚 Télécharger les plannings de surveillance de toutes les promotions")
+    try:
+        grilles = _surv_grilles_toutes_promotions(df_planning, dept_label)
+    except Exception as exc:
+        st.warning(f"Export indisponible : {exc}")
+        return
+    if not grilles:
+        st.info("Aucun planning de promotion à exporter.")
+        return
+    st.caption(f"{len(grilles)} promotion(s) : grilles colorées (jours en colonnes, horaires en lignes), "
+               "en-tête PPER.03 « Planning des Examens », feuille Index pour la recherche.")
+    try:
+        st.download_button("📦 Tout télécharger en ZIP (Excel avec index + PDF)", _surv_zip_promotions(grilles),
+                           "Planning_surveillances_promotions.zip", "application/zip", use_container_width=True,
+                           type="primary", key=f"{cle}_zip")
+        c1, c2 = st.columns(2)
+        c1.download_button("📥 Excel avec index (une feuille par promotion)", _surv_excel_index_promotions(grilles),
+                           "Planning_surveillances_promotions.xlsx",
+                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                           use_container_width=True, key=f"{cle}_xlsx")
+        pdf = _surv_pdf_bytes(grilles[0], grilles[1:])
+        if pdf:
+            c2.download_button("📄 PDF en grille (une page par promotion)", pdf, "Planning_surveillances_promotions.pdf",
+                               "application/pdf", use_container_width=True, key=f"{cle}_pdf")
+    except Exception as exc:
+        st.warning(f"Export indisponible : {exc}")
+
+
 def _surv_afficher_grilles(df_planning, dept_label=""):
     """Sections « EDT par promotion » et « EDT individuel » (grilles colorées + téléchargements)."""
     st.subheader("5. 📅 EDT de surveillance par promotion")
+    _surv_ui_export_promotions(df_planning, dept_label, "exp_promos_gen")
     # Les cellules « ING1 / L1MCIL » (matières communes) sont éclatées : choisir ING1 permet
     # d'afficher dans un même EDT les matières propres à ING1 ET les matières communes.
     promos = _surv_promos_individuelles(df_planning)
@@ -40787,17 +40890,20 @@ def _edt_xlsx_surveillances(enseignants, titre="Emplois du temps des surveillanc
     wb = Workbook()
     ws0 = wb.active
     ws0.title = "Index"
+    _edt_xlsx_cadre(ws0)
+    for _ in range(5):
+        ws0.append([])
     noms_feuilles, deja = {}, {"index"}
     ws0.append([titre])
-    ws0["A1"].font = Font(bold=True, size=15, color="1E3A8A")
-    ws0.merge_cells("A1:G1")
+    ws0["A6"].font = Font(bold=True, size=15, color="1E3A8A")
+    ws0.merge_cells("A6:G6")
     ws0.append([f"Généré le {datetime.now().strftime('%d/%m/%Y %H:%M')}"])
-    ws0.merge_cells("A2:G2")
+    ws0.merge_cells("A7:G7")
     ws0.append([])
     entete = ["N°", "Enseignant", "Statut", "Surveillances", "Matin", "Après-midi", "Feuille"]
     ws0.append(entete)
     for c in range(1, 8):
-        cell = ws0.cell(row=4, column=c)
+        cell = ws0.cell(row=9, column=c)
         cell.fill, cell.font, cell.border = marine, blanc, bord
     tot = {"total": 0, "matin": 0, "apres": 0}
     for i, (nom, statut, lignes) in enumerate(enseignants, 1):
@@ -40821,23 +40927,26 @@ def _edt_xlsx_surveillances(enseignants, titre="Emplois du temps des surveillanc
         ws0.cell(row=r, column=c).font = Font(bold=True)
         ws0.cell(row=r, column=c).fill = PatternFill("solid", fgColor="FDE68A")
         ws0.cell(row=r, column=c).border = bord
-    _edt_xlsx_ajuster(ws0, 4, 7, 5, ws0.max_row)
-    ws0.freeze_panes = "A5"
+    _edt_xlsx_ajuster(ws0, 9, 7, 10, ws0.max_row)
+    ws0.freeze_panes = None
     cols = ["Date", "Jour", "Heure", "Matière", "Promotion", "Chargé de matière", "Lieu", "Rôle", "Statut"]
     for nom, statut, lignes in enseignants:
         ws = wb.create_sheet(noms_feuilles[nom])
+        _edt_xlsx_cadre(ws)
+        for _ in range(5):
+            ws.append([])
         rc = _edt_recap(lignes)
         ws.append([f"{nom} — {statut}"])
-        ws["A1"].font = Font(bold=True, size=14, color="1E3A8A")
-        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(cols))
+        ws["A6"].font = Font(bold=True, size=14, color="1E3A8A")
+        ws.merge_cells(start_row=6, start_column=1, end_row=6, end_column=len(cols))
         ws.append([f"RÉCAPITULATIF : {rc['total']} surveillance(s) · {rc['matin']} le matin · {rc['apres']} l'après-midi"])
-        ws["A2"].font = Font(bold=True, color="7C2D12")
-        ws["A2"].fill = PatternFill("solid", fgColor="FEF3C7")
-        ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=len(cols))
+        ws["A7"].font = Font(bold=True, color="7C2D12")
+        ws["A7"].fill = PatternFill("solid", fgColor="FEF3C7")
+        ws.merge_cells(start_row=7, start_column=1, end_row=7, end_column=len(cols))
         ws.append([])
         ws.append(["N°"] + cols)
         for c in range(1, len(cols) + 2):
-            cell = ws.cell(row=4, column=c)
+            cell = ws.cell(row=9, column=c)
             cell.fill, cell.font, cell.border = marine, blanc, bord
         couleurs, ci = {}, 0
         for i, l in enumerate(lignes, 1):
@@ -40856,8 +40965,8 @@ def _edt_xlsx_surveillances(enseignants, titre="Emplois du temps des surveillanc
         lien = ws.cell(row=ws.max_row + 2, column=1, value="← Retour à l'index")
         lien.hyperlink = "#'Index'!A1"
         lien.font = Font(color="0563C1", underline="single")
-        _edt_xlsx_ajuster(ws, 4, len(cols) + 1, 5, max(4, 4 + len(lignes)))
-        ws.freeze_panes = "A5"
+        _edt_xlsx_ajuster(ws, 9, len(cols) + 1, 10, max(9, 9 + len(lignes)))
+        ws.freeze_panes = None
         ws.page_setup.orientation = "landscape"
         ws.page_setup.fitToWidth = 1
         ws.sheet_properties.pageSetUpPr.fitToPage = True
@@ -40868,47 +40977,50 @@ def _edt_xlsx_surveillances(enseignants, titre="Emplois du temps des surveillanc
 
 
 def _edt_pdf_tableau(sections, titre, colonnes, largeurs_mm, couleur_col=None):
-    """sections : [(titre_section, sous_titre, lignes, recap_texte)] → PDF paysage, cellules à texte renvoyé à la ligne."""
+    """sections : [(titre_section, sous_titre, lignes, recap_texte)] → PDF paysage avec cadre PPER.03 sur chaque page,
+    cellules à texte renvoyé à la ligne."""
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.lib import colors
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=10 * mm, rightMargin=10 * mm,
-                            topMargin=10 * mm, bottomMargin=10 * mm, title=titre)
-    s_t = ParagraphStyle("t", fontName="Helvetica-Bold", fontSize=15, textColor=colors.HexColor("#1E3A8A"), spaceAfter=3)
-    s_s = ParagraphStyle("s", fontName="Helvetica", fontSize=9.5, textColor=colors.HexColor("#475569"), spaceAfter=4)
-    s_r = ParagraphStyle("r", fontName="Helvetica-Bold", fontSize=10.5, textColor=colors.HexColor("#7C2D12"),
+    from reportlab.platypus import Table, TableStyle, Paragraph, PageBreak
+    s_t = ParagraphStyle("t", fontName="Helvetica-Bold", fontSize=14, textColor=colors.HexColor("#1E3A8A"), spaceAfter=3)
+    s_s = ParagraphStyle("s", fontName="Helvetica", fontSize=9, textColor=colors.HexColor("#475569"), spaceAfter=4)
+    s_r = ParagraphStyle("r", fontName="Helvetica-Bold", fontSize=10, textColor=colors.HexColor("#7C2D12"),
                          backColor=colors.HexColor("#FEF3C7"), borderPadding=5, spaceAfter=9, leading=14)
     s_h = ParagraphStyle("h", fontName="Helvetica-Bold", fontSize=9, textColor=colors.white, alignment=1, leading=11)
     s_c = ParagraphStyle("c", fontName="Helvetica", fontSize=9, leading=11.5, alignment=1)
     esc = lambda x: _html_grp.escape(str(x if x is not None else "")).replace("\n", "<br/>")
-    story = []
-    for k, (tit, sous, lignes, recap) in enumerate(sections):
-        if k:
-            story.append(PageBreak())
-        story += [Paragraph(esc(tit), s_t), Paragraph(esc(sous), s_s)]
-        if recap:
-            story.append(Paragraph(esc(recap), s_r))
-        data = [[Paragraph(esc(c), s_h) for c in ["N°"] + colonnes]]
-        styles = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")), ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#94A3B8")),
-                  ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]
-        couleurs, ci = {}, 0
-        for i, l in enumerate(lignes, 1):
-            data.append([Paragraph(str(i), s_c)] + [Paragraph(esc(l.get(c, "")), s_c) for c in colonnes])
-            cle = l.get(couleur_col, "")
-            if cle not in couleurs:
-                couleurs[cle] = _EDT_PASTELS[ci % len(_EDT_PASTELS)]
-                ci += 1
-            styles.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor("#" + couleurs[cle])))
-        if not lignes:
-            data.append([Paragraph("—", s_c)] + [Paragraph("Aucune affectation", s_c)] + [""] * (len(colonnes) - 1))
-        tbl = Table(data, colWidths=[9 * mm] + [w * mm for w in largeurs_mm], repeatRows=1)
-        tbl.setStyle(TableStyle(styles))
-        story.append(tbl)
-    doc.build(story)
-    return buf.getvalue()
+
+    def _story():
+        story = []
+        for k, (tit, sous, lignes, recap) in enumerate(sections):
+            if k:
+                story.append(PageBreak())
+            story += [Paragraph(esc(tit), s_t), Paragraph(esc(sous), s_s)]
+            if recap:
+                story.append(Paragraph(esc(recap), s_r))
+            data = [[Paragraph(esc(c), s_h) for c in ["N°"] + colonnes]]
+            styles = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
+                      ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#94A3B8")),
+                      ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 4),
+                      ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]
+            couleurs, ci = {}, 0
+            for i, l in enumerate(lignes, 1):
+                data.append([Paragraph(str(i), s_c)] + [Paragraph(esc(l.get(c, "")), s_c) for c in colonnes])
+                cle = l.get(couleur_col, "")
+                if cle not in couleurs:
+                    couleurs[cle] = _EDT_PASTELS[ci % len(_EDT_PASTELS)]
+                    ci += 1
+                styles.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor("#" + couleurs[cle])))
+            if not lignes:
+                data.append([Paragraph("—", s_c)] + [Paragraph("Aucune affectation", s_c)] + [""] * (len(colonnes) - 1))
+            tbl = Table(data, colWidths=[9 * mm] + [w * mm for w in largeurs_mm], repeatRows=1)
+            tbl.setStyle(TableStyle(styles))
+            story.append(tbl)
+        return story
+
+    return _edt_pdf_construire(_story, landscape(A4), 10 * mm, titre)
 
 
 _EDT_COLS_SURV = ["Date", "Jour", "Heure", "Matière", "Promotion", "Chargé de matière", "Lieu", "Rôle", "Statut"]
@@ -40951,14 +41063,17 @@ def _edt_xlsx_etudiant(lignes, titre):
     wb = Workbook()
     ws = wb.active
     ws.title = "Examens"
+    _edt_xlsx_cadre(ws)
+    for _ in range(5):
+        ws.append([])
     ws.append([titre])
-    ws["A1"].font = Font(bold=True, size=14, color="1E3A8A")
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(_EDT_COLS_ETU) + 1)
+    ws["A6"].font = Font(bold=True, size=14, color="1E3A8A")
+    ws.merge_cells(start_row=6, start_column=1, end_row=6, end_column=len(_EDT_COLS_ETU) + 1)
     ws.append([f"{len(lignes)} examen(s)"])
     ws.append([])
     ws.append(["N°"] + _EDT_COLS_ETU)
     for c in range(1, len(_EDT_COLS_ETU) + 2):
-        cell = ws.cell(row=4, column=c)
+        cell = ws.cell(row=9, column=c)
         cell.fill, cell.font, cell.border = PatternFill("solid", fgColor="1E3A8A"), Font(bold=True, color="FFFFFF"), bord
     couleurs, ci = {}, 0
     for i, l in enumerate(lignes, 1):
@@ -40969,8 +41084,8 @@ def _edt_xlsx_etudiant(lignes, titre):
         for c in range(1, len(_EDT_COLS_ETU) + 2):
             ws.cell(row=ws.max_row, column=c).border = bord
             ws.cell(row=ws.max_row, column=c).fill = PatternFill("solid", fgColor=couleurs[l["Matière"]])
-    _edt_xlsx_ajuster(ws, 4, len(_EDT_COLS_ETU) + 1, 5, max(4, 4 + len(lignes)))
-    ws.freeze_panes = "A5"
+    _edt_xlsx_ajuster(ws, 9, len(_EDT_COLS_ETU) + 1, 10, max(9, 9 + len(lignes)))
+    ws.freeze_panes = None
     ws.page_setup.orientation = "landscape"
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.fitToWidth = 1
@@ -41072,14 +41187,17 @@ def _edt_xlsx_charge(lignes, titre):
     wb = Workbook()
     ws = wb.active
     ws.title = "Mes matières"
+    _edt_xlsx_cadre(ws)
+    for _ in range(5):
+        ws.append([])
     ws.append([titre])
-    ws["A1"].font = Font(bold=True, size=14, color="1E3A8A")
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(cols) + 1)
+    ws["A6"].font = Font(bold=True, size=14, color="1E3A8A")
+    ws.merge_cells(start_row=6, start_column=1, end_row=6, end_column=len(cols) + 1)
     ws.append([f"{len(lignes)} examen(s) dont je suis chargé de matière"])
     ws.append([])
     ws.append(["N°"] + cols)
     for c in range(1, len(cols) + 2):
-        cell = ws.cell(row=4, column=c)
+        cell = ws.cell(row=9, column=c)
         cell.fill, cell.font, cell.border = PatternFill("solid", fgColor="1E3A8A"), Font(bold=True, color="FFFFFF"), bord
     couleurs, ci = {}, 0
     for i, l in enumerate(lignes, 1):
@@ -41090,11 +41208,11 @@ def _edt_xlsx_charge(lignes, titre):
         for c in range(1, len(cols) + 2):
             ws.cell(row=ws.max_row, column=c).border = bord
             ws.cell(row=ws.max_row, column=c).fill = PatternFill("solid", fgColor=couleurs[l["Matière"]])
-    _edt_xlsx_ajuster(ws, 4, len(cols) + 1, 5, max(4, 4 + len(lignes)))
-    for r in range(5, 5 + len(lignes)):      # hauteur selon le nombre de surveillants (un par ligne)
+    _edt_xlsx_ajuster(ws, 9, len(cols) + 1, 10, max(9, 9 + len(lignes)))
+    for r in range(10, 10 + len(lignes)):      # hauteur selon le nombre de surveillants (un par ligne)
         n = str(ws.cell(row=r, column=len(cols) + 1).value or "").count("\n") + 1
         ws.row_dimensions[r].height = max(ws.row_dimensions[r].height or 20, 17 * n + 6)
-    ws.freeze_panes = "A5"
+    ws.freeze_panes = None
     ws.page_setup.orientation = "landscape"
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.fitToWidth = 1
@@ -41132,6 +41250,59 @@ def _edt_ui_charge(historique, nom, cle, correspond=None):
                            use_container_width=True, key=f"{cle}_pdf")
     except Exception as exc:
         st.warning(f"Export indisponible : {exc}")
+
+
+_EDT_TITRE_DOC = "Planning des Examens"
+_EDT_CADRE_MM = (159.766, 26.416)          # dimensions exactes du cadre PPER.03
+
+
+def _edt_cadre_png(pages="1/1", echelle=3):
+    """Cadre PPER.03 (logo, Université Djillali Liabès, « Planning des Examens », code / révision / date / pages)."""
+    infos = {"logo": _au_pv_logo_chemin(), "titre": _EDT_TITRE_DOC, "date": datetime.now().strftime("%d/%m/%Y"),
+             "pages": pages, "echelle": echelle}
+    return _edt_creer_image_cadre_pper03(infos).getvalue()
+
+
+def _edt_xlsx_cadre(ws):
+    """Insère le cadre PPER.03 en haut de la feuille (lignes 1 à 4, hauteur 4 × 19 pt) ; les données commencent ligne 6."""
+    try:
+        from openpyxl.drawing.image import Image as _XlImg
+        for r in range(1, 5):
+            ws.row_dimensions[r].height = 19
+        ws.row_dimensions[5].height = 8
+        img = _XlImg(io.BytesIO(_edt_cadre_png("1/1", 3)))
+        img.width, img.height = round(_EDT_CADRE_MM[0] / 25.4 * 96), round(_EDT_CADRE_MM[1] / 25.4 * 96)
+        ws.add_image(img, "A1")
+    except Exception:
+        pass
+
+
+def _edt_pdf_construire(make_story, page, marge, titre_pdf):
+    """PDF avec le cadre PPER.03 en haut de CHAQUE page (pagination « n/N » exacte, calcul en deux passes)."""
+    from reportlab.lib.units import mm
+    from reportlab.lib.utils import ImageReader
+    from reportlab.platypus import SimpleDocTemplate
+    w_mm, h_mm = _EDT_CADRE_MM
+    haut = 10 * mm + h_mm * mm + 5 * mm
+
+    def passe(total):
+        buf, vu = io.BytesIO(), [1]
+        doc = SimpleDocTemplate(buf, pagesize=page, leftMargin=marge, rightMargin=marge,
+                                topMargin=haut, bottomMargin=marge, title=titre_pdf)
+
+        def cadre(canvas, d):
+            vu[0] = max(vu[0], d.page)
+            try:
+                canvas.drawImage(ImageReader(io.BytesIO(_edt_cadre_png(f"{d.page}/{total}"))),
+                                 (page[0] - w_mm * mm) / 2, page[1] - 10 * mm - h_mm * mm,
+                                 width=w_mm * mm, height=h_mm * mm)
+            except Exception:
+                pass
+        doc.build(make_story(), onFirstPage=cadre, onLaterPages=cadre)
+        return buf.getvalue(), vu[0]
+
+    _, n = passe("?")
+    return passe(n)[0]
 
 
 def _au_compter_surveillances(historique):
@@ -42135,28 +42306,30 @@ def _edt_grille_jours_lignes(df_source, jours_ordre=None):
 
 
 def _edt_creer_image_cadre_pper03(infos):
-    """Dessine le cadre PPER.03 aux dimensions exactes (159,766 x 26,416 mm)."""
+    """Dessine le cadre PPER.03 aux dimensions exactes (159,766 x 26,416 mm).
+    infos (optionnel) : "titre" (défaut « EMPLOI DU TEMPS »), "date", "pages" (« 1/1 »), "echelle" (netteté : 1 = 96 dpi)."""
+    k = max(1, int(infos.get("echelle", 1) or 1))
     import io
     import os
     from PIL import Image, ImageDraw, ImageFont
 
     # 96 dpi : conversion directe des dimensions du gabarit historique en pixels.
-    largeur = round((1.19 + 3.70 + 1.40) * 25.4 * 96 / 25.4)
-    hauteur = round(1.04 * 25.4 * 96 / 25.4)
-    w_logo = round(1.19 * 25.4 * 96 / 25.4)
-    w_centre = round(3.70 * 25.4 * 96 / 25.4)
-    h_haut = round(0.60 * 25.4 * 96 / 25.4)
+    largeur = round((1.19 + 3.70 + 1.40) * 25.4 * 96 * k / 25.4)
+    hauteur = round(1.04 * 25.4 * 96 * k / 25.4)
+    w_logo = round(1.19 * 25.4 * 96 * k / 25.4)
+    w_centre = round(3.70 * 25.4 * 96 * k / 25.4)
+    h_haut = round(0.60 * 25.4 * 96 * k / 25.4)
     w_info = largeur - w_logo - w_centre
-    image = Image.new("RGB", (largeur + 2, hauteur + 2), "white")
+    image = Image.new("RGB", (largeur + 2 * k, hauteur + 2 * k), "white")
     draw = ImageDraw.Draw(image)
     noir = (0, 0, 0)
-    x0, y0 = 1, 1
+    x0, y0 = k, k
     xm, xi = x0 + w_logo, x0 + w_logo + w_centre
     ysep = y0 + h_haut
-    draw.rectangle((x0, y0, x0 + largeur, y0 + hauteur), outline=noir, width=1)
-    draw.line((xm, y0, xm, y0 + hauteur), fill=noir, width=1)
-    draw.line((xi, y0, xi, y0 + hauteur), fill=noir, width=1)
-    draw.line((xm, ysep, xi, ysep), fill=noir, width=1)
+    draw.rectangle((x0, y0, x0 + largeur, y0 + hauteur), outline=noir, width=k)
+    draw.line((xm, y0, xm, y0 + hauteur), fill=noir, width=k)
+    draw.line((xi, y0, xi, y0 + hauteur), fill=noir, width=k)
+    draw.line((xm, ysep, xi, ysep), fill=noir, width=k)
 
     def police(taille, gras=False):
         candidats = [
@@ -42174,7 +42347,7 @@ def _edt_creer_image_cadre_pper03(infos):
     if infos.get("logo") and os.path.exists(infos["logo"]):
         try:
             logo = Image.open(infos["logo"]).convert("RGBA")
-            logo.thumbnail((w_logo - 14, hauteur - 14))
+            logo.thumbnail((w_logo - 14 * k, hauteur - 14 * k))
             px = x0 + (w_logo - logo.width) // 2
             py = y0 + (hauteur - logo.height) // 2
             image.paste(logo, (px, py), logo)
@@ -42188,18 +42361,18 @@ def _edt_creer_image_cadre_pper03(infos):
         draw.text((zone_gauche + (zone_droite-zone_gauche-tw)//2, y-th//2-boite[1]),
                   texte, fill=noir, font=font)
 
-    centrer("Universite Djillali Liabes", y0 + 20, police(15, True))
-    centrer("Sidi Bel Abbes", y0 + 42, police(13))
-    centrer("EMPLOI DU TEMPS", ysep + (hauteur-h_haut)//2, police(16, True))
+    centrer("Universite Djillali Liabes", y0 + 20 * k, police(15 * k, True))
+    centrer("Sidi Bel Abbes", y0 + 42 * k, police(13 * k))
+    centrer(str(infos.get("titre") or "EMPLOI DU TEMPS"), ysep + (hauteur-h_haut)//2, police(16 * k, True))
 
-    infos_lignes = ["Code : PPER.03", "Revision : 00", "Date : 16/05/2026", "Pages : 1/1"]
-    font_info = police(12)
+    infos_lignes = ["Code : PPER.03", "Revision : 00", "Date : " + str(infos.get("date") or "16/05/2026"), "Pages : " + str(infos.get("pages") or "1/1")]
+    font_info = police(12 * k)
     for i, texte in enumerate(infos_lignes):
         yy = y0 + round((i + 0.5) * hauteur / 4)
-        draw.text((xi + 7, yy - 7), texte, fill=noir, font=font_info)
+        draw.text((xi + 7 * k, yy - 7 * k), texte, fill=noir, font=font_info)
 
     tampon = io.BytesIO()
-    image.save(tampon, format="PNG", dpi=(96, 96))
+    image.save(tampon, format="PNG", dpi=(96 * k, 96 * k))
     tampon.seek(0)
     return tampon
 
@@ -45755,6 +45928,13 @@ if df is not None:
                 by=["_date_tri_compte", "Heure"] if "Heure" in _surv_df_compte.columns else ["_date_tri_compte"],
                 na_position="last",
             )
+
+        if is_admin and _surv_historique_compte:
+            try:
+                _surv_ui_export_promotions(pd.DataFrame(_surv_historique_compte), "", "exp_promos_admin")
+            except Exception as _exc_ep:
+                st.warning(f"Export des promotions indisponible : {_exc_ep}")
+            st.divider()
 
         if (not is_admin and _surv_publication_active) or (is_admin and _surv_filtre_admin != "Tous les enseignants"):
             _edt_nom_charge = _surv_filtre_admin if is_admin else _surv_nom_compte
