@@ -36081,10 +36081,17 @@ def _pe_ui_architecture(store, params, promos, df_edt, dept, dtag):
 
 
 def _pe_affecter_lieux(store, params, df_edt, dept, dept_label, cibles, remplacer):
-    """⑤ Affecte les lieux sélectionnés aux promotions, selon leurs créneaux programmés."""
+    """⑤ Affecte les lieux aux promotions, selon leurs créneaux programmés.
+
+    1. Les groupes MANUELS (params["lieux_manuels"]) sont appliqués en premier : les promotions d'un groupe
+       reçoivent exactement les amphis/salles choisis (partagés, listes séparées, jumelage de locaux enregistré).
+    2. Les autres promotions sont ensuite réparties automatiquement dans les locaux restants.
+    """
     try:
         cle = _pe_norm(dept) or "TOUS"
-        if not (params.get("lieux_selection") or {}).get(cle):
+        manuels = [g for g in ((params.get("lieux_manuels") or {}).get(cle) or [])
+                   if g.get("promos") and g.get("lieux")]
+        if not manuels and not (params.get("lieux_selection") or {}).get(cle):
             return "warning", "Lieux non affectés : enregistrez d'abord vos lieux à l'étape ②."
         amphis, salles = _au_lieux_departement(df_edt, dept, dept_label)
         slots_pp = {}
@@ -36092,13 +36099,90 @@ def _pe_affecter_lieux(store, params, df_edt, dept, dept_label, cibles, remplace
             if _pe_est_programme(e):
                 slots_pp.setdefault(_pe_norm(e["promo"]), []).append(
                     (e["date"], _pe_norm(e["creneau"]), _au_plage(e["creneau"])))
+        cibles_toutes = {_pe_norm(p) for p in cibles}
         cibles = [p for p in cibles if _pe_norm(p) in slots_pp]
         etu = _etu_standard(_au_lire_excel(FILE_ETUDIANTS))
-        etu_pp = {_pe_norm(p): _etu_promo(etu, p) for p in cibles}
         cfg = _au_cfg_dept(dept or "")
-        nouvelles, msgs = _au_proposer_configuration(
-            cibles, etu_pp, cfg, slots_pp, amphis, salles, None, 30, remplacer,
-            _au_jumelages_lire(dept or ""))
+        jum = _au_jumelages_lire(dept or "")
+        msgs, manuelles, cles_manuelles, jum_modifie, a_replacer = [], {}, set(), False, []
+
+        # ── 1. Groupes manuels ────────────────────────────────────────────
+        for g in manuels:
+            membres = [p for p in g["promos"] if _pe_txt(p)]
+            lieux_g = [l for l in g["lieux"] if _pe_txt(l)]
+            if not membres or not lieux_g or not ({_pe_norm(p) for p in membres} & cibles_toutes):
+                continue
+            nom_g = " + ".join(membres)
+            gid_t = {_pe_norm(p): 0 for p in membres}
+            cfg_tmp = {**cfg, **manuelles}
+            conflits = {}
+            for p in membres:
+                for l, ps in _au_locaux_pris_par_autres(cfg_tmp, slots_pp, _pe_norm(p), gid_t).items():
+                    if l in lieux_g:
+                        conflits.setdefault(l, [])
+                        conflits[l] += [x for x in ps if x not in conflits[l]]
+            deplacees = {}
+            if conflits:
+                bloquants = []
+                for l, ps in conflits.items():
+                    for x in ps:
+                        c_x = cfg.get(_pe_norm(x)) or {}
+                        if c_x and not c_x.get("manuel") and not c_x.get("jumele"):
+                            deplacees[_pe_norm(x)] = x       # affectation automatique : le choix manuel est prioritaire
+                        else:
+                            bloquants.append(f"{l} déjà pris par {x}")
+                if bloquants:
+                    msgs.append(f"⚠️ {nom_g} : choix manuel NON appliqué — " + " ; ".join(bloquants))
+                    continue
+                params.setdefault("historique_lieux", []).append(
+                    {"date": datetime.now().isoformat(timespec="seconds"), "dept": cle,
+                     "config": _pe_copy.deepcopy({k: cfg[k] for k in deplacees if k in cfg})})
+                for k, x in deplacees.items():
+                    cfg.pop(k, None)
+                    a_replacer.append(x)
+                msgs.append(f"↪️ {', '.join(deplacees.values())} : lieux automatiques retirés (priorité à {nom_g}), "
+                            "nouvelle répartition automatique.")
+            effs = {p: len(_au_matricules(_etu_promo(etu, p))) for p in membres}
+            reste = dict(effs)
+            col = {p: {l: 0 for l in lieux_g} for p in membres}
+            for l in lieux_g:
+                cap_r = _au_capacite_local(l)
+                for p in membres:
+                    a = min(reste[p], cap_r)
+                    col[p][l], reste[p], cap_r = a, reste[p] - a, cap_r - a
+            for p in membres:
+                if reste[p] > 0:
+                    col[p][lieux_g[-1]] += reste[p]
+            capacite = sum(_au_capacite_local(l) for l in lieux_g)
+            if sum(effs.values()) > capacite:
+                msgs.append(f"⚠️ {nom_g} : {sum(effs.values())} étudiants pour {capacite} places dans "
+                            f"{', '.join(lieux_g)} — ajoutez un local.")
+            horodatage = datetime.now().isoformat(timespec="seconds")
+            for p in membres:
+                manuelles[_pe_norm(p)] = {
+                    "promo": p, "lieux": list(lieux_g), "effectifs": col[p], "affectation": None,
+                    "maj": horodatage, "manuel": True, **({"jumele": True} if len(membres) > 1 else {})}
+                cles_manuelles.add(_pe_norm(p))
+            if len(membres) > 1:
+                cles_m = {_pe_norm(p) for p in membres}
+                jum = [x for x in jum if not ({_pe_norm(p) for p in x["promos"]} & cles_m)]
+                jum.append({"promos": list(membres), "nb_extra": max(0, int(g.get("nb_extra", 0) or 0)),
+                            "statut_extra": g.get("statut_extra", "Permanent")
+                            if g.get("statut_extra") in ("Au choix", "Permanent", "Vacataire") else "Permanent"})
+                jum_modifie = True
+            msgs.append(f"✅ {nom_g} → {', '.join(lieux_g)} (choix manuel)")
+
+        # ── 2. Répartition automatique des autres promotions ──────────────
+        cibles_auto = [p for p in cibles if _pe_norm(p) not in cles_manuelles]
+        for x in a_replacer:
+            if _pe_norm(x) in slots_pp and _pe_norm(x) not in cles_manuelles \
+                    and _pe_norm(x) not in {_pe_norm(c) for c in cibles_auto}:
+                cibles_auto.append(x)
+        etu_pp = {_pe_norm(p): _etu_promo(etu, p) for p in cibles_auto}
+        auto, msgs_auto = _au_proposer_configuration(
+            cibles_auto, etu_pp, {**cfg, **manuelles}, slots_pp, amphis, salles, None, 30, remplacer, jum)
+        msgs += msgs_auto
+        nouvelles = {**manuelles, **auto}
         anciennes = {k: cfg[k] for k in nouvelles if k in cfg}
         if anciennes:   # historique : les anciennes affectations sont conservées
             params.setdefault("historique_lieux", []).append(
@@ -36108,6 +36192,8 @@ def _pe_affecter_lieux(store, params, df_edt, dept, dept_label, cibles, remplace
         cfg.update(nouvelles)
         if nouvelles:
             _au_cfg_sauver()
+        if jum_modifie:
+            _au_jumelages_sauver(dept or "", jum)
         return "success", (f"Lieux affectés à {len(nouvelles)} promotion(s)."
                            + "".join("\n- " + m for m in msgs))
     except Exception as exc:
@@ -36684,6 +36770,55 @@ def run_programmation_examens():
     _toutes = "Toutes les promotions"
     _cible = st.selectbox("🎓 Promotion à affecter", [_toutes] + list(promos), key="pe_auto_cible")
     _remplacer = st.checkbox("Remplacer les lieux déjà configurés", value=False, key="pe_auto_remplacer")
+    with st.expander("🏛️ Choisir moi-même les lieux (grands amphis partagés par plusieurs promotions)", expanded=False):
+        _cle_dm = _pe_norm(dept) or "TOUS"
+        _lm_all = params.setdefault("lieux_manuels", {})
+        _lm = _lm_all.setdefault(_cle_dm, [])
+        _label_dm = labels_dept.get(dept, dept) if dept else ""
+        _am_m, _sa_m = _au_lieux_departement(df_edt, dept, _label_dm)
+        st.caption("Regroupez des promotions et choisissez vous-même leurs amphithéâtres / salles : par exemple "
+                   "ING2 + ING2RSE dans le même amphi, ou M1CE + M1ME + M1RE + M1ER dans un grand amphi. "
+                   "Chaque promotion garde ses étudiants, ses listes, ses PV et son EDT. Ces choix sont appliqués "
+                   "en priorité par « Affecter créneaux + lieux » ; les autres promotions sont réparties "
+                   "automatiquement dans les locaux restants. Une promotion seule est aussi acceptée.")
+        _mp = st.multiselect("🎓 Promotions du groupe (mêmes lieux)", promos, key=f"pe_lm_promos_{ver}_{len(_lm)}")
+        _ma = st.multiselect(f"🏛️ Amphithéâtres ({len(_am_m)} disponible(s))", _am_m,
+                             format_func=_au_libelle_local_capacite, key=f"pe_lm_amphis_{ver}_{len(_lm)}")
+        _ms = st.multiselect(f"🏫 Salles ({len(_sa_m)} disponible(s))", _sa_m, key=f"pe_lm_salles_{ver}_{len(_lm)}")
+        _eff_m = _pe_effectifs_promos(_mp) if _mp else {}
+        _tot_m = sum(int(_eff_m.get(p, 0) or 0) for p in _mp)
+        _cap_m = sum(_au_capacite_local(l) for l in _ma + _ms)
+        if _mp:
+            st.caption(f"Effectif du groupe : {_tot_m} étudiant(s) (" + " · ".join(
+                f"{p} {int(_eff_m.get(p, 0) or 0)}" for p in _mp) + f") — capacité choisie : {_cap_m} places.")
+            if _ma + _ms and _tot_m > _cap_m:
+                st.error("Capacité insuffisante : ajoutez un amphi ou une salle.")
+        _x1, _x2 = st.columns(2)
+        _nbx = int(_x1.number_input("Surveillants supplémentaires par local (1 = 3 surveillants)", 0, 5,
+                                    1 if len(_mp) > 1 else 0, key=f"pe_lm_extra_{ver}_{len(_lm)}"))
+        _opts_x = ["Permanent", "Vacataire", "Au choix"]
+        _stx = _x2.selectbox("Statut du surveillant supplémentaire", _opts_x, key=f"pe_lm_stat_{ver}_{len(_lm)}")
+        if st.button("💾 Enregistrer et appliquer ce choix", type="primary", key=f"pe_lm_save_{ver}_{len(_lm)}",
+                     disabled=not (_mp and (_ma or _ms))):
+            _cles_n = {_pe_norm(p) for p in _mp}
+            _lm[:] = [g for g in _lm if not ({_pe_norm(p) for p in g.get("promos", [])} & _cles_n)]
+            _lm.append({"promos": list(_mp), "lieux": list(_ma) + list(_ms), "nb_extra": _nbx, "statut_extra": _stx})
+            _pe_sauver(store)
+            _pe_flash(*_pe_affecter_lieux(store, params, df_edt, dept, _label_dm, list(_mp), False))
+            st.session_state["pe_ver"] = ver + 1
+            st.rerun()
+        if _lm:
+            st.markdown("**Choix manuels enregistrés**")
+            st.dataframe(pd.DataFrame([{"Promotions": " + ".join(g["promos"]), "Lieux": ", ".join(g["lieux"])}
+                                       for g in _lm]), hide_index=True, use_container_width=True)
+            _lm_del = st.multiselect("Supprimer des choix manuels", [" + ".join(g["promos"]) for g in _lm],
+                                     key=f"pe_lm_del_{ver}_{len(_lm)}")
+            if st.button("🗑️ Supprimer la sélection", key=f"pe_lm_rm_{ver}_{len(_lm)}", disabled=not _lm_del):
+                _lm[:] = [g for g in _lm if " + ".join(g["promos"]) not in _lm_del]
+                _pe_sauver(store)
+                _pe_flash("success", "Choix manuel supprimé (les lieux déjà affectés restent en place jusqu'à la "
+                                     "prochaine affectation avec « Remplacer les lieux déjà configurés »).")
+                st.rerun()
     _avec_lieux = st.button("🪄 Affecter créneaux + lieux", type="primary", use_container_width=True,
                             key="pe_auto_lieux")
     if _avec_lieux:
