@@ -42020,7 +42020,8 @@ def _au_ui_jumelage(dept_tag, promos_ok, lieux_possibles, personnel, quota_par_n
                               f"{_au_promos_ligne(groupe[i_eq])[0]} surveille le local.")
                     st.rerun()
 
-    _au_ui_jumelage_total(onglets[2], historique, dept_tag, promos_ok)
+    _au_ui_jumelage_total(onglets[2], historique, dept_tag, promos_ok, lieux_possibles,
+                          personnel, quota_par_nom, exclus, unites, responsables)
     _au_ui_changer_lieu_commun(onglets[3], historique, dept_tag, promos_ok, lieux_possibles)
     with onglets[1]:
         jumelees = [r for r in lignes if _pe_txt(r.get("Lieu commun avec", ""))]
@@ -42080,63 +42081,196 @@ def _au_ui_jumelage(dept_tag, promos_ok, lieux_possibles, personnel, quota_par_n
 
 
 
-def _au_ui_jumelage_total(onglet, historique, dept_tag, promos_ok):
-    """Onglet : jumeler d'un coup les promotions dont toutes les matières sont communes."""
+def _au_jumeler_promotions_un_amphi(historique, dept_tag, promos, amphi, equipe):
+    """Réunit toutes les promotions 100 % communes dans un seul amphithéâtre.
+
+    Une ligne distincte est conservée par promotion et par épreuve : les matricules,
+    listes, PV et EDT restent donc séparés. Le lieu et l'équipe sont communs.
+    """
+    cles_p = {_pe_norm(p) for p in promos}
+    exams = defaultdict(lambda: defaultdict(list))
+    for r in historique:
+        if r.get("Département", "") != dept_tag or len(_au_promos_ligne(r)) != 1:
+            continue
+        promo = _au_promos_ligne(r)[0]
+        if _pe_norm(promo) in cles_p and _au_nb_etudiants_ligne(r):
+            exams[_au_cle_examen_ligne(r)][_pe_norm(promo)].append(r)
+
+    nouvelles, supprimer = [], set()
+    for cle, par in exams.items():
+        if not cles_p.issubset(set(par)):
+            continue
+        for pk, rows in par.items():
+            base = dict(rows[0])
+            matricules = []
+            for row in rows:
+                matricules.extend(x for x in _pe_txt(row.get("Matricules", "")).split(";") if x)
+                supprimer.add(id(row))
+            # Dédupliquer sans modifier l'ordre de la liste d'origine.
+            matricules = list(dict.fromkeys(matricules))
+            promo = _au_promos_ligne(rows[0])[0]
+            base.update({
+                "Promotion": promo,
+                "Lieu": amphi,
+                "Type de lieu": "Amphi",
+                "Capacité": len(matricules),
+                "Matricules": ";".join(matricules),
+                "Effectifs par promotion": f"{promo}: {len(matricules)}",
+                "Listes de matricules par promotion": f"{promo} ({len(matricules)}) : " + ";".join(matricules),
+                "Matricules par promotion JSON": json.dumps({promo: matricules}, ensure_ascii=False),
+            })
+            _au_appliquer_equipe(base, [dict(m) for m in equipe])
+            nouvelles.append(base)
+
+    historique[:] = [r for r in historique if id(r) not in supprimer] + nouvelles
+    _au_rafraichir_jumelages(historique)
+    return len(nouvelles)
+
+
+def _au_ui_jumelage_total(onglet, historique, dept_tag, promos_ok, lieux_possibles,
+                          personnel, quota_par_nom, exclus, unites, responsables):
+    """Option magique : promotions 100 % communes dans un seul grand amphithéâtre."""
     with onglet:
         groupes = _au_promos_100_communes(historique, dept_tag, promos_ok)
         if not groupes:
             st.info("Aucune promotion n'a 100 % de matières communes (mêmes matières, mêmes dates et mêmes heures) "
                     "avec une autre promotion dans les affectations générées.")
             return
-        st.caption("Ces promotions passent exactement les mêmes épreuves aux mêmes créneaux. Vous pouvez les jumeler pour "
-                   "TOUTES leurs matières : elles partagent les locaux et l'équipe de la promotion de référence, mais "
-                   "gardent leurs étudiants, leurs listes et leurs PV séparés.")
+        st.caption("OPTION MAGIQUE — Toutes les promotions sélectionnées passent exactement les mêmes épreuves. "
+                   "L'objectif prioritaire est de les réunir dans UN SEUL grand amphithéâtre, avec une équipe "
+                   "commune de 2 permanents et 1 vacataire. Chaque promotion conserve ses propres étudiants, listes, PV et EDT.")
         i_g = st.selectbox("🎓 Groupe de promotions 100 % communes", list(range(len(groupes))),
-                           format_func=lambda i: " + ".join(groupes[i]), key=_surv_cle("au_jt_groupe", [tuple(g) for g in groupes]))
-        choisies = st.multiselect("Promotions à jumeler (2 ou plus)", groupes[i_g], default=groupes[i_g],
-                                  key=_surv_cle("au_jt_promos", groupes[i_g]))
+                           format_func=lambda i: " + ".join(groupes[i]),
+                           key=_surv_cle("au_jt_groupe", [tuple(g) for g in groupes]))
+        choisies = st.multiselect("Promotions à réunir dans le même amphithéâtre", groupes[i_g],
+                                  default=groupes[i_g], key=_surv_cle("au_jt_promos", groupes[i_g]))
         if len(choisies) < 2:
             st.caption("Choisissez au moins deux promotions.")
             return
-        ref = st.selectbox("📍 Promotion de référence (ses locaux et son équipe sont conservés)", choisies,
-                           key=_surv_cle("au_jt_ref", choisies))
-        essai = [dict(r) for r in historique]
-        _au_jumeler_promotions_totalement(essai, dept_tag, choisies, ref)
-        cles_c = {_pe_norm(p) for p in choisies}
-        apres = [r for r in essai if r.get("Département", "") == dept_tag and len(_au_promos_ligne(r)) == 1
-                 and _pe_norm(_au_promos_ligne(r)[0]) in cles_c and _pe_txt(r.get("Lieu commun avec", ""))]
-        cap_a, cap_s = None, int(st.session_state.get("au_cap_salle", 30))
-        resume = {}
-        for r in apres:
-            k = (_pe_txt(r.get("Date", "")), _pe_txt(r.get("Heure", "")), _pe_txt(r.get("Lieu", "")))
-            d = resume.setdefault(k, {"Date": k[0], "Heure": k[1], "Local": k[2], "Promotions": [], "Étudiants": 0,
-                                      "Matière(s)": []})
-            d["Promotions"].append(f"{_au_promos_ligne(r)[0]} ({_au_nb_etudiants_ligne(r)})")
-            d["Étudiants"] += _au_nb_etudiants_ligne(r)
-            if _pe_txt(r.get("Matière", "")) not in d["Matière(s)"]:
-                d["Matière(s)"].append(_pe_txt(r.get("Matière", "")))
-        lignes = []
-        for d in sorted(resume.values(), key=lambda x: (_surv_info_date(x["Date"])[0], x["Heure"], _pe_cle_nat(x["Local"]))):
-            cap = _au_capacite_local(d["Local"], cap_s)
-            lignes.append({"Date": d["Date"], "Heure": d["Heure"], "Local": d["Local"],
-                           "Promotions réunies": " + ".join(d["Promotions"]), "Étudiants": d["Étudiants"],
-                           "Matière(s)": " / ".join(d["Matière(s)"]),
-                           "Contrôle capacité": f"⚠️ > {cap} (indicatif)" if d["Étudiants"] > cap else "✅"})
-        st.markdown("**Aperçu après jumelage (aucun chevauchement : seuls les locaux de la promotion de référence sont utilisés)**")
-        st.dataframe(pd.DataFrame(lignes), hide_index=True, use_container_width=True)
-        trop = sum(1 for l in lignes if l["Contrôle capacité"].startswith("⚠️"))
-        if trop:
-            st.warning(f"{trop} local(aux) dépassent la capacité indicative définie dans la proposition automatique "
-                       "(modifiable). Choisissez une référence avec de plus grands locaux ou ajustez ensuite les locaux.")
-        if st.button(f"🎓 Jumeler {' + '.join(choisies)} pour toutes les matières", key="au_jt_go", type="primary"):
-            n = _au_jumeler_promotions_totalement(historique, dept_tag, choisies, ref)
+
+        cles_p = {_pe_norm(p) for p in choisies}
+        exams = defaultdict(list)
+        for r in historique:
+            if r.get("Département", "") != dept_tag or len(_au_promos_ligne(r)) != 1:
+                continue
+            if _pe_norm(_au_promos_ligne(r)[0]) in cles_p and _au_nb_etudiants_ligne(r):
+                exams[_au_cle_examen_ligne(r)].append(r)
+        examens_valides = []
+        for cle, rows in exams.items():
+            promos_presentes = {_pe_norm(_au_promos_ligne(r)[0]) for r in rows}
+            if cles_p.issubset(promos_presentes):
+                examens_valides.append((cle, rows))
+        if not examens_valides:
+            st.error("Les affectations ne contiennent pas toutes les promotions pour les mêmes épreuves. Aucun changement possible.")
+            return
+
+        effectifs = {}
+        for _cle, rows in examens_valides:
+            total = sum(_au_nb_etudiants_ligne(r) for r in rows)
+            effectifs[_cle] = total
+        max_effectif = max(effectifs.values(), default=0)
+        st.metric("Effectif maximal à accueillir dans l'amphithéâtre", max_effectif)
+
+        amphis = sorted({l for l in (lieux_possibles or []) if _au_local_est_amphi(l)},
+                        key=lambda l: (-_au_capacite_local(l), _pe_cle_nat(l)))
+        amphis_capables = [a for a in amphis if _au_capacite_local(a) >= max_effectif]
+        amphi_defaut = amphis_capables[0] if amphis_capables else (amphis[0] if amphis else None)
+        if not amphis:
+            st.error("Aucun amphithéâtre n'est configuré dans les lieux disponibles.")
+            return
+        amphi = st.selectbox("🏛️ Amphithéâtre commun (priorité au plus grand amphithéâtre disponible)", amphis,
+                             index=amphis.index(amphi_defaut), format_func=_au_libelle_local_capacite,
+                             key=_surv_cle("au_jt_amphi", [tuple(choisies), tuple(amphis)]))
+        capacite = _au_capacite_local(amphi)
+        if max_effectif > capacite:
+            st.error(f"Capacité insuffisante : {amphi} accueille {capacite} étudiants, mais il en faut {max_effectif}. "
+                     "Choisissez un autre amphithéâtre ou utilisez la solution de secours à 2 ou 3 locaux.")
+            return
+
+        # Les candidats doivent être disponibles sur l'ensemble des examens du groupe.
+        lignes_controle = [rows[0] for _cle, rows in examens_valides]
+        # Exclure du contrôle les anciennes affectations des promotions ciblées
+        # pour ces mêmes épreuves : leur équipe sera remplacée par la nouvelle.
+        lignes_cibles = {id(r) for _cle, rows in examens_valides for r in rows}
+        historique_controle = [r for r in historique if id(r) not in lignes_cibles]
+        candidats = {"Permanent": [], "Vacataire": []}
+        charge = defaultdict(int)
+        for r in historique:
+            date_h = (_pe_norm(r.get("Date", "")), _pe_norm(r.get("Heure", "")), _pe_norm(r.get("Lieu", "")))
+            for nom in set(_pe_norm(n) for n in _au_noms_surveillants(r)):
+                charge[nom] += 1
+        for cle, personne in (personnel or {}).items():
+            statut = _pe_txt(personne.get("statut", ""))
+            if statut not in candidats or cle in (exclus or set()):
+                continue
+            quota = int((quota_par_nom or {}).get(cle, 0) or 0)
+            if quota and charge[cle] >= quota:
+                continue
+            disponible = True
+            for ligne in lignes_controle:
+                if _au_conflits_enseignant(personne.get("nom", ""), ligne, historique_controle, unites, responsables):
+                    disponible = False
+                    break
+            if disponible:
+                candidats[statut].append(personne.get("nom", ""))
+        candidats["Permanent"] = sorted(set(candidats["Permanent"]), key=_pe_cle_nat)
+        candidats["Vacataire"] = sorted(set(candidats["Vacataire"]), key=_pe_cle_nat)
+        if len(candidats["Permanent"]) < 2 or not candidats["Vacataire"]:
+            st.error("Équipe par défaut impossible à constituer : il faut 2 permanents et 1 vacataire disponibles "
+                     "sur tous les créneaux, en respectant les quotas, exclusions et conflits.")
+            st.caption(f"Permanents disponibles : {len(candidats['Permanent'])} ; vacataires disponibles : {len(candidats['Vacataire'])}.")
+            return
+
+        st.markdown("**👥 Équipe de surveillance commune — configuration par défaut : 2 permanents + 1 vacataire**")
+        p1 = st.selectbox("Permanent responsable", candidats["Permanent"], key=_surv_cle("au_jt_p1", choisies))
+        p2_options = [p for p in candidats["Permanent"] if _pe_norm(p) != _pe_norm(p1)]
+        p2 = st.selectbox("Deuxième permanent", p2_options, key=_surv_cle("au_jt_p2", choisies + [p1]))
+        v_options = [v for v in candidats["Vacataire"] if _pe_norm(v) not in {_pe_norm(p1), _pe_norm(p2)}]
+        vac = st.selectbox("Vacataire", v_options, key=_surv_cle("au_jt_v", choisies + [p1, p2]))
+        equipe = [
+            {"nom": p1, "statut": "Permanent", "fonction": "Responsable du lieu"},
+            {"nom": p2, "statut": "Permanent", "fonction": "Co-surveillant"},
+            {"nom": vac, "statut": "Vacataire", "fonction": "Surveillant supplémentaire"},
+        ]
+
+        # Vérifier que le local n'est pas occupé par une autre affectation sur l'un des créneaux.
+        conflits_locaux = []
+        cles_exams = {cle for cle, _rows in examens_valides}
+        for _cle, rows in examens_valides:
+            date_ex, heure_ex = _pe_txt(rows[0].get("Date", "")), _pe_txt(rows[0].get("Heure", ""))
+            for autre in historique:
+                if (autre.get("Département", "") == dept_tag
+                        and _pe_norm(autre.get("Lieu", "")) == _pe_norm(amphi)
+                        and not (len(_au_promos_ligne(autre)) == 1
+                                 and _pe_norm(_au_promos_ligne(autre)[0]) in cles_p
+                                 and _au_cle_examen_ligne(autre) in cles_exams)
+                        and _au_creneaux_se_chevauchent((_pe_norm(date_ex), "", _au_plage(heure_ex)),
+                                                        (_pe_norm(autre.get("Date", "")), "", _au_plage(autre.get("Heure", ""))))):
+                    conflits_locaux.append({"Date": date_ex, "Heure": heure_ex,
+                                            "Conflit": f"{autre.get('Promotion', '')} — {autre.get('Matière', '')} — {autre.get('Lieu', '')}"})
+        if conflits_locaux:
+            st.error(f"{amphi} est déjà réservé sur {len(conflits_locaux)} créneau(x) qui se chevauchent.")
+            st.dataframe(pd.DataFrame(conflits_locaux), hide_index=True, use_container_width=True)
+            return
+
+        resume = []
+        for cle, rows in sorted(examens_valides, key=lambda x: (_surv_info_date(x[1][0].get("Date", ""))[0],
+                                                                 _pe_txt(x[1][0].get("Heure", "")))):
+            resume.append({"Date": rows[0].get("Date", ""), "Heure": rows[0].get("Heure", ""),
+                           "Matière": rows[0].get("Matière", ""), "Promotions": " + ".join(choisies),
+                           "Effectif total": effectifs[cle], "Amphithéâtre": amphi,
+                           "Capacité": capacite, "Contrôle": "✅ Capacité suffisante"})
+        st.dataframe(pd.DataFrame(resume), hide_index=True, use_container_width=True)
+        st.success(f"Aperçu valide : {len(resume)} épreuve(s), {max_effectif} étudiants au maximum, "
+                   f"{amphi} ({capacite} places), équipe 2P + 1V.")
+        if st.button(f"✨ Réunir toutes les promotions dans {amphi}", key="au_jt_go", type="primary"):
+            n = _au_jumeler_promotions_un_amphi(historique, dept_tag, choisies, amphi, equipe)
             _hist_surv_sauver(historique)
             for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pvr_pdf", "au_pvr_zip"):
                 st.session_state.pop(k, None)
-            _au_flash(f"Jumelage total effectué : {' + '.join(choisies)} dans les locaux de {ref} ({n} ligne(s) de local "
-                      "créée(s)). Listes et PV restent séparés par promotion.")
+            _au_flash(f"Option magique appliquée : {' + '.join(choisies)} réunies dans {amphi} avec 2 permanents et 1 vacataire "
+                      f"({n} ligne(s) de promotion conservées séparément).")
             st.rerun()
-
 
 
 def _au_ui_changer_lieu_commun(onglet, historique, dept_tag, promos_ok, lieux_possibles):
