@@ -32608,13 +32608,33 @@ def _pe_ui_promotions_departement(df_edt, dept, dept_label):
     tous = sorted((i["label"] for i in info.values()), key=_pe_cle_nat)
     auto = sorted((i["label"] for i in info.values() if i["proprio"] in ("", dept)), key=_pe_cle_nat)
     memo = st.session_state.setdefault("pe_promos_ok", {})
-    defaut = [l for l in tous if _pe_norm(l) in memo[dept]] if dept in memo else auto
+    vues = st.session_state.setdefault("pe_promos_vues", {})
+    if dept in memo:
+        # Choix mémorisé + toute promotion apparue depuis (sinon la liste reste figée sur l'ancien jeu de promotions).
+        _deja_vues = vues.get(dept, set())
+        defaut = [l for l in tous if _pe_norm(l) in memo[dept]
+                  or (_pe_norm(l) not in _deja_vues and l in auto)]
+    else:
+        defaut = auto
+    vues[dept] = {_pe_norm(l) for l in tous}
     with st.expander(f"🎓 Promotions du département {dept_label} : {len(defaut)} retenue(s) sur {len(tous)}",
                      expanded=False):
         st.caption("Une promotion appartient au département indiqué par la liste des étudiants (à défaut, par l'EDT). "
                    "Les promotions d'autres départements (ex. L2AUTO, TLC, ELN) sont exclues ; vous pouvez ajuster la liste.")
-        choix = st.multiselect("Promotions retenues", tous, default=defaut,
-                               key=_surv_cle(f"pe_promos_dept_{re.sub(chr(92) + 'W+', '', dept)[:16]}", tous))
+        _cle_ms = _surv_cle(f"pe_promos_dept_{re.sub(chr(92) + 'W+', '', dept)[:16]}", tous)
+
+        def _tout_selectionner(_k=_cle_ms, _t=list(tous)):
+            st.session_state[_k] = _t
+
+        st.button(f"✅ Tout sélectionner ({len(tous)} promotions)", key=_cle_ms + "_tout",
+                  on_click=_tout_selectionner)
+        if _cle_ms in st.session_state:
+            choix = st.multiselect("Promotions retenues", tous, key=_cle_ms)
+        else:
+            choix = st.multiselect("Promotions retenues", tous, default=defaut, key=_cle_ms)
+        _exclues = [l for l in tous if l not in choix]
+        if _exclues:
+            st.warning("Promotions NON retenues (absentes des listes déroulantes) : " + ", ".join(_exclues))
         lignes = []
         for p, i in sorted(info.items(), key=lambda kv: _pe_cle_nat(kv[1]["label"])):
             lignes.append({
@@ -42134,7 +42154,9 @@ def _au_ui_jumelage_total(onglet, historique, dept_tag, promos_ok, lieux_possibl
                           personnel, quota_par_nom, exclus, unites, responsables):
     """Option magique : promotions 100 % communes dans un seul grand amphithéâtre."""
     with onglet:
-        groupes = _au_promos_100_communes(historique, dept_tag, promos_ok)
+        # Pas de filtre promos_ok ici : les lignes de l'historique sont déjà limitées au département,
+        # et le filtre faisait disparaître M1CE/M1ER/M1ME/M1RE des listes.
+        groupes = _au_promos_100_communes(historique, dept_tag, None)
         if not groupes:
             st.info("Aucune promotion n'a 100 % de matières communes (mêmes matières, mêmes dates et mêmes heures) "
                     "avec une autre promotion dans les affectations générées.")
