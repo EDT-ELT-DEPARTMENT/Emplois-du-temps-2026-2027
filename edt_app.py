@@ -34431,9 +34431,13 @@ def _surv_lignes_promotion(df_planning, promo, portee="tout", communes=None, mat
     communes_n = None if communes is None else {_pe_norm(c) for c in communes}
     matieres_n = None if matieres is None else {_pe_norm(m) for m in matieres}
     masque = []
+    # Lignes de substitution (promotion jumelée sans lignes propres) : seulement si la promotion n'en a aucune.
+    _a_propres = any(cle in {_pe_norm(p) for p in _surv_parts_promotion(v)} for v in df_planning["Promotion"])
     for _, r in df_planning.iterrows():
         parts = _surv_parts_promotion(r.get("Promotion"))
-        if cle not in {_pe_norm(p) for p in _surv_promos_ligne_liees(r)}:
+        _ens = ({_pe_norm(p) for p in parts} if _a_propres
+                else {_pe_norm(p) for p in _surv_promos_ligne_liees(r)})
+        if cle not in _ens:
             masque.append(False)
             continue
         est_commune = (len(parts) > 1 or bool(_pe_txt(r.get("Matière commune avec")))
@@ -34996,8 +35000,7 @@ def _surv_afficher_grilles(df_planning, dept_label=""):
              if cle_promo in {_pe_norm(p) for p in _surv_parts_promotion(r.get("Promotion"))}},
             key=_pe_cle_nat)
         communes_dispo = [c for c in combos if len(_surv_parts_promotion(c)) > 1]
-        _lignes_promo_sel = df_planning[df_planning.apply(
-            lambda r: cle_promo in {_pe_norm(p) for p in _surv_promos_ligne_liees(r)}, axis=1)]
+        _lignes_promo_sel = _surv_lignes_promotion(df_planning, promo_sel)
         _a_communes_liees = ("Matière commune avec" in df_planning.columns
                              and _lignes_promo_sel["Matière commune avec"].map(_pe_txt).ne("").any())
 
