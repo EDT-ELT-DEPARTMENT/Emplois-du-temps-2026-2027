@@ -36770,7 +36770,7 @@ def run_programmation_examens():
     _toutes = "Toutes les promotions"
     _cible = st.selectbox("🎓 Promotion à affecter", [_toutes] + list(promos), key="pe_auto_cible")
     _remplacer = st.checkbox("Remplacer les lieux déjà configurés", value=False, key="pe_auto_remplacer")
-    with st.expander("🏛️ Choisir moi-même les lieux (grands amphis partagés par plusieurs promotions)", expanded=False):
+    with st.expander("🏛️ Choisir moi-même les lieux (grands amphis partagés par plusieurs promotions)", expanded=True):
         _cle_dm = _pe_norm(dept) or "TOUS"
         _lm_all = params.setdefault("lieux_manuels", {})
         _lm = _lm_all.setdefault(_cle_dm, [])
@@ -36778,9 +36778,10 @@ def run_programmation_examens():
         _am_m, _sa_m = _au_lieux_departement(df_edt, dept, _label_dm)
         st.caption("Regroupez des promotions et choisissez vous-même leurs amphithéâtres / salles : par exemple "
                    "ING2 + ING2RSE dans le même amphi, ou M1CE + M1ME + M1RE + M1ER dans un grand amphi. "
-                   "Chaque promotion garde ses étudiants, ses listes, ses PV et son EDT. Ces choix sont appliqués "
-                   "en priorité par « Affecter créneaux + lieux » ; les autres promotions sont réparties "
-                   "automatiquement dans les locaux restants. Une promotion seule est aussi acceptée.")
+                   "Chaque promotion garde ses étudiants, ses listes, ses PV et son EDT. Le bouton « 🪄 Affecter "
+                   "créneaux + lieux » ci-dessous ENREGISTRE la sélection en cours puis applique tous vos choix manuels "
+                   "en priorité (ils sont aussi repris par la génération et par l'option magique) ; les autres "
+                   "promotions sont réparties automatiquement dans les locaux restants.")
         _mp = st.multiselect("🎓 Promotions du groupe (mêmes lieux)", promos, key=f"pe_lm_promos_{ver}_{len(_lm)}")
         _ma = st.multiselect(f"🏛️ Amphithéâtres ({len(_am_m)} disponible(s))", _am_m,
                              format_func=_au_libelle_local_capacite, key=f"pe_lm_amphis_{ver}_{len(_lm)}")
@@ -36814,6 +36815,12 @@ def run_programmation_examens():
             _lm_del = st.multiselect("Supprimer des choix manuels", [" + ".join(g["promos"]) for g in _lm],
                                      key=f"pe_lm_del_{ver}_{len(_lm)}")
             if st.button("🗑️ Supprimer la sélection", key=f"pe_lm_rm_{ver}_{len(_lm)}", disabled=not _lm_del):
+                _cfg_del = _au_cfg_dept(dept or "")
+                for g in _lm:
+                    if " + ".join(g["promos"]) in _lm_del:
+                        for p_del in g["promos"]:
+                            (_cfg_del.get(_pe_norm(p_del)) or {}).pop("manuel", None)   # redevient remplaçable
+                _au_cfg_sauver()
                 _lm[:] = [g for g in _lm if " + ".join(g["promos"]) not in _lm_del]
                 _pe_sauver(store)
                 _pe_flash("success", "Choix manuel supprimé (les lieux déjà affectés restent en place jusqu'à la "
@@ -36823,6 +36830,13 @@ def run_programmation_examens():
                             key="pe_auto_lieux")
     if _avec_lieux:
         portee = list(promos) if _cible == _toutes else [_cible]
+        if _mp and (_ma or _ms):    # la sélection manuelle en cours est enregistrée par ce même bouton
+            _cles_n2 = {_pe_norm(p) for p in _mp}
+            _lm[:] = [g for g in _lm if not ({_pe_norm(p) for p in g.get("promos", [])} & _cles_n2)]
+            _lm.append({"promos": list(_mp), "lieux": list(_ma) + list(_ms), "nb_extra": _nbx, "statut_extra": _stx})
+            _pe_sauver(store)
+        # Tous les choix manuels enregistrés sont appliqués, quelle que soit la promotion ciblée.
+        portee = list(dict.fromkeys(portee + [p for g in _lm for p in g.get("promos", []) if p in promos]))
     _cfg_aff = _au_cfg_dept(dept or "")
     _aff = [{"Promotion": p, "Lieux affectés": ", ".join(_cfg_aff[_pe_norm(p)].get("lieux", []))}
             for p in promos if (_cfg_aff.get(_pe_norm(p)) or {}).get("lieux")]
@@ -38196,6 +38210,9 @@ def _au_proposer_configuration(promos, etu_par_promo, cfg_dept, slots_par_promo,
         pk = _pe_norm(p)
         if pk in gid:
             msgs.append(f"{p} : promotion jumelée, ses locaux se règlent dans son jumelage.")
+            continue
+        if (travail.get(pk) or {}).get("manuel"):
+            msgs.append(f"{p} : lieux choisis manuellement conservés (supprimez le choix manuel pour les remplacer).")
             continue
         if pk in travail and not ecraser and (travail[pk] or {}).get("lieux"):
             continue
@@ -42357,6 +42374,19 @@ def _au_ui_jumelage_total(onglet, historique, dept_tag, promos_ok, lieux_possibl
         if not amphis:
             st.error("Aucun amphithéâtre n'est configuré dans les lieux disponibles.")
             return
+        # Le choix manuel de l'étape ⑤ (Programmation des examens) est prioritaire sur la proposition automatique.
+        try:
+            _gm = (_pe_store()["params"].get("lieux_manuels") or {}).get(_pe_norm(dept_tag) or "TOUS") or []
+            for _g in _gm:
+                if cles_p & {_pe_norm(x) for x in _g.get("promos", [])}:
+                    _ch = [l for l in _g.get("lieux", []) if l in amphis]
+                    _ch_ok = [l for l in _ch if _au_capacite_local(l) >= max_effectif] or _ch
+                    if _ch_ok:
+                        amphi_defaut = _ch_ok[0]
+                        st.caption(f"🖐️ Amphi proposé selon votre choix manuel : {amphi_defaut}.")
+                    break
+        except Exception:
+            pass
         amphi = st.selectbox("🏛️ Amphithéâtre commun (priorité au plus grand amphithéâtre disponible)", amphis,
                              index=amphis.index(amphi_defaut), format_func=_au_libelle_local_capacite,
                              key=_surv_cle("au_jt_amphi", [tuple(choisies), tuple(amphis)]))
