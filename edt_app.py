@@ -37867,6 +37867,24 @@ def _au_manque_quota(unites_cible, plans, conserves, personnel, quota_par_nom, e
     return res
 
 
+def _au_quota_ideal(unites_cible, plans, conserves, personnel, exclus, regles=None, jumelages=None):
+    """Seuil d'affectation (quota par défaut) nécessaire par statut, d'après les locaux et les effectifs d'étudiants :
+    (besoin en surveillances + déjà affectées) / enseignants retenus, arrondi au supérieur (maximum 50)."""
+    besoin = _au_besoin_equipes(unites_cible, plans, regles, jumelages)
+    deja = defaultdict(int)
+    for r in conserves:
+        for nom_n in _au_noms_surveillants(r):
+            deja[_pe_norm(nom_n)] += 1
+    ideal = {}
+    for statut in ("Permanent", "Vacataire"):
+        retenus = [c for c, p in personnel.items() if p["statut"] == statut and c not in exclus]
+        if not retenus:
+            continue
+        total = besoin[statut] + sum(deja.get(c, 0) for c in retenus)
+        ideal[statut] = max(0, min(50, -(-total // len(retenus))))
+    return ideal
+
+
 def _au_precontrole(unites_cible, plans, cfg_dept, slots_par_promo, conserves, personnel,
                     quota_par_nom, exclus, regles=None, jumelages=None):
     """Contrôles AVANT génération. Retourne une liste d'anomalies {Niveau, Promotion, Détail}."""
@@ -38049,9 +38067,9 @@ _AU_REGLES_DEFAUT = {
     "extra_amphi": 0,                # surveillants supplémentaires par amphi
     "extra_salle": 0,                # surveillants supplémentaires par salle
     "statut_extra": "Permanent",     # "Au choix" | "Permanent" | "Vacataire"
-    "seuil_effectif": 51,            # 0 = désactivé ; sinon +extra_seuil si le local a au moins N étudiants (51 = « plus de 50 »)
-    "extra_seuil": 1,                # par défaut : 3 surveillants = 2 Permanents + 1 Vacataire au-delà de 50 étudiants
-    "_v": 3,
+    "seuil_effectif": 31,            # 0 = désactivé ; sinon +extra_seuil si le local a au moins N étudiants (31 = « plus de 30 »)
+    "extra_seuil": 1,                # par défaut : 3 surveillants = 2 Permanents + 1 Vacataire au-delà de 30 étudiants
+    "_v": 4,
 }
 
 
@@ -38088,7 +38106,7 @@ def _au_regles_lire(dept_tag):
     brut = (store.get("_regles") or {}).get(_pe_norm(dept_tag) or "TOUS")
     if isinstance(brut, dict) and brut.get("_v") != _AU_REGLES_DEFAUT["_v"]:
         # Anciennes règles enregistrées : on applique la règle par défaut « 3 surveillants (2 Permanents + 1 Vacataire)
-        # dès que le local dépasse 50 étudiants » (modifiable ensuite).
+        # dès que le local dépasse 30 étudiants » (modifiable ensuite).
         brut = {**brut, "seuil_effectif": _AU_REGLES_DEFAUT["seuil_effectif"], "extra_seuil": _AU_REGLES_DEFAUT["extra_seuil"],
                 "statut_extra": _AU_REGLES_DEFAUT["statut_extra"], "_v": _AU_REGLES_DEFAUT["_v"]}
     return _au_regles_completes(brut)
@@ -40409,22 +40427,36 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
         st.success("Contrôle préalable : configuration cohérente (locaux, effectifs et quotas).")
     manque_q = _au_manque_quota(unites_cible, plans, conserves, personnel, quota_par_nom, exclus, regles, jumelages) \
         if promos_gen else {}
+    ideal_q = _au_quota_ideal(unites_cible, plans, conserves, personnel, exclus, regles, jumelages) if promos_gen else {}
     if any(v["manque"] for v in manque_q.values()):
-        lignes_m = []
+        # 🎯 Ajustement AUTOMATIQUE des quotas selon les lieux et l'effectif des étudiants.
         nouveaux_seuils = {}
         for statut_m, v in manque_q.items():
             if v["manque"]:
                 cle_def = f"au_quota_def_{statut_m.lower()}"
                 actuel = int(st.session_state.get(cle_def, 5))
-                nouveaux_seuils[statut_m.lower()] = min(50, actuel + max(1, v["reco"]))
-                lignes_m.append(f"**{statut_m}s** : {v['besoin']} surveillance(s) nécessaire(s) pour {v['dispo']} disponible(s) "
-                                f"→ il en manque **{v['manque']}** (seuil actuel {actuel}, conseillé **{nouveaux_seuils[statut_m.lower()]}**)")
-        st.warning("⚠️ **Quotas insuffisants pour affecter toutes les surveillances de façon équilibrée.** "
-                   "Veuillez ajouter le seuil d'affectation de surveillance (section 4, « Seuil d'affectation ») :\n\n- "
-                   + "\n- ".join(lignes_m))
-        if st.button("➕ Ajouter le seuil d'affectation conseillé", key="au_appliquer_seuils"):
+                cible_q = min(50, max(actuel + 1, ideal_q.get(statut_m, actuel)))
+                if cible_q > actuel:
+                    nouveaux_seuils[statut_m.lower()] = cible_q
+        garde = tuple(sorted(nouveaux_seuils.items()))
+        if nouveaux_seuils and st.session_state.get("au_auto_quota_garde") != garde:
+            st.session_state["au_auto_quota_garde"] = garde
             st.session_state["au_quota_def_pending"] = nouveaux_seuils
+            _au_flash("🎯 Quotas ajustés automatiquement selon les lieux et l'effectif des étudiants : "
+                      + ", ".join(f"{k}s → {v} surveillances par enseignant" for k, v in nouveaux_seuils.items()))
             st.rerun()
+        st.warning("⚠️ Les quotas restent insuffisants même au maximum (50) ou avec les exclusions actuelles : "
+                   + " ; ".join(f"{k}s : {v['besoin']} nécessaires pour {v['dispo']} disponibles (manque {v['manque']})"
+                                for k, v in manque_q.items() if v["manque"])
+                   + ". Réduisez les exclusions ou ajoutez des enseignants.")
+    else:
+        st.session_state.pop("au_auto_quota_garde", None)
+    if ideal_q and st.button("🎯 Ajuster les quotas à ce qui est nécessaire (selon les lieux et l'effectif)",
+                             key="au_ajuster_quotas",
+                             help="Seuil par défaut = (surveillances nécessaires + déjà affectées) / enseignants retenus."):
+        st.session_state["au_quota_def_pending"] = {k.lower(): v for k, v in ideal_q.items()}
+        _au_flash("🎯 Quotas ajustés : " + ", ".join(f"{k}s → {v}" for k, v in ideal_q.items()))
+        st.rerun()
     st.caption("Les enseignants, les locaux, les quotas, les exclusions et les anciennes affectations sont pris en compte. "
                "Les chargés de matière sont identifiés à partir des lignes COURS du fichier DATA. "
                "Le planning n'est PAS publié : la publication reste manuelle (« Surveillances Examens »).")
@@ -40595,7 +40627,7 @@ def _au_ui_regles(dept_tag):
                      help="Seuls les locaux du type choisi sont proposés, configurables et utilisés par la génération. "
                           "Toutes les autres règles (créneaux, quotas, binômes, chargés de matière…) s'appliquent ensuite.")
         st.markdown("**Surveillants supplémentaires** (en plus du binôme obligatoire : 1 Permanent responsable + "
-                    "1 Vacataire co-surveillant). **Par défaut : plus de 50 étudiants dans un local = 3 surveillants "
+                    "1 Vacataire co-surveillant). **Par défaut : plus de 30 étudiants dans un local = 3 surveillants "
                     "(2 Permanents + 1 Vacataire).**")
         c1, c2, c3 = st.columns(3)
         ea = c1.number_input("Supplémentaires par amphi", 0, 10, int(regles["extra_amphi"]), key=f"au_r_ea_{dtag}")
@@ -40606,7 +40638,7 @@ def _au_ui_regles(dept_tag):
         c4, c5 = st.columns(2)
         seuil = c4.number_input("Seuil d'effectif : nombre minimal d'étudiants du local (0 = désactivé)", 0, 2000,
                                 int(regles["seuil_effectif"]), key=f"au_r_seuil_{dtag}",
-                                help="Par défaut 51 : dès que le local dépasse 50 étudiants, un surveillant supplémentaire "
+                                help="Par défaut 31 : dès que le local dépasse 30 étudiants, un surveillant supplémentaire "
                                      "est ajouté (3 surveillants : 2 Permanents + 1 Vacataire).")
         ex_seuil = c5.number_input("Supplémentaires au-delà du seuil", 0, 10, int(regles["extra_seuil"]),
                                    key=f"au_r_exs_{dtag}")
@@ -40699,7 +40731,7 @@ def _au_ui_recap_lieux(dept_tag, promos_ok, personnel, quota_par_nom, exclus, un
         eq = _au_equipe_ligne(r, personnel)
         perm = sum(1 for m in eq if _au_est_permanent(m["statut"], m["fonction"]))
         eff = _au_effectif_groupe([r])
-        cible = 3 if eff > 50 else 2
+        cible = 3 if eff > 30 else 2
         for promo in (_au_promos_ligne(r) or [""]):
             a = agg.setdefault((promo, _pe_txt(r.get("Lieu", ""))), {
                 "Promotion": promo, "Lieu": _pe_txt(r.get("Lieu", "")), "Type": _pe_txt(r.get("Type de lieu", "")),
@@ -40719,7 +40751,7 @@ def _au_ui_recap_lieux(dept_tag, promos_ok, personnel, quota_par_nom, exclus, un
                     "Effectif max": a["Effectif max"],
                     "Surveillants / examen": f"{a['Min/exam']}" if a["Min/exam"] == a["Max/exam"] else f"{a['Min/exam']} à {a['Max/exam']}",
                     "Permanents": a["Perm."], "Vacataires": a["Vac."], "Total affecté": a["Total"],
-                    "Cible (3 si > 50 étudiants, sinon 2)": a["Cible"], "Manquants": manque,
+                    "Cible (3 si > 30 étudiants, sinon 2)": a["Cible"], "Manquants": manque,
                     "État": "✅ complet" if not manque else f"⚠️ {manque} manquant(s)"})
     df = pd.DataFrame(tab)
     m1, m2, m3 = st.columns(3)
@@ -40732,14 +40764,14 @@ def _au_ui_recap_lieux(dept_tag, promos_ok, personnel, quota_par_nom, exclus, un
                      .sum().reset_index(), hide_index=True, use_container_width=True)
 
     st.markdown("**⚡ Affectation directe : 2 Permanents + 1 Vacataire par local**")
-    tous = st.checkbox("Appliquer aussi aux locaux de 50 étudiants ou moins", value=False, key="au_recap_tous",
-                       help="Par défaut, seuls les locaux de plus de 50 étudiants reçoivent 3 surveillants.")
+    tous = st.checkbox("Appliquer aussi aux locaux de 30 étudiants ou moins", value=False, key="au_recap_tous",
+                       help="Par défaut, seuls les locaux de plus de 30 étudiants reçoivent 3 surveillants.")
     st.caption("Complète les équipes sans liste déroulante : quotas jamais dépassés, exclusions, préférences, "
                "chevauchements et chargés de matière respectés ; les enseignants les moins chargés passent en premier.")
     if st.button("⚡ Affecter directement 2 Permanents + 1 Vacataire", type="primary", use_container_width=True,
                  key="au_recap_affecter"):
         n, manques, details = _au_completer_equipes(historique, dept_tag, promos_ok, personnel, quota_par_nom, exclus,
-                                                    unites, responsables, 2, 1, 0 if tous else 50)
+                                                    unites, responsables, 2, 1, 0 if tous else 30)
         if n:
             _hist_surv_sauver(historique, motif="Affectation directe 2 Permanents + 1 Vacataire")
             st.session_state.pop("au_archive", None)
