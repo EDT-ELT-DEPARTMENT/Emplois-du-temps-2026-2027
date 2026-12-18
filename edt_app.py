@@ -32920,12 +32920,12 @@ def _surv_etudiant_est_affecte_ligne(ligne, promotion, matricule):
 
 
 def _surv_afficher_planning_etudiant(preview_student=None):
-    """Affiche uniquement les dates, horaires, matières et chargés de matière de l'étudiant."""
+    """Affiche les dates, horaires, matières, chargés de matière et lieux attribués à l'étudiant."""
     import html as _html_exam_etu
 
     st.markdown("## 🗓️ Mon planning des examens")
     st.caption(
-        "Planning individuel publié par l'administration : matière, chargé de matière, date et horaire. "
+        "Planning individuel publié par l'administration : matière, chargé de matière, date, horaire et lieu attribué. "
         "Aucune information relative aux surveillants ou aux affectations internes n'est affichée."
     )
 
@@ -32963,7 +32963,7 @@ def _surv_afficher_planning_etudiant(preview_student=None):
         return
 
     df = pd.DataFrame(lignes)
-    for col in ("Matière", "Date", "Heure", "Jour"):
+    for col in ("Matière", "Date", "Heure", "Jour", "Lieu"):
         if col not in df.columns:
             df[col] = ""
 
@@ -32995,12 +32995,20 @@ def _surv_afficher_planning_etudiant(preview_student=None):
     df["Date"] = df["Date"].fillna("").astype(str).str.strip()
     df["Heure"] = df["Heure"].fillna("").astype(str).str.strip()
     df["Jour"] = df["Jour"].fillna("").astype(str).str.strip()
+    df["Lieu"] = df["Lieu"].fillna("").astype(str).str.strip()
+    df["Lieu"] = df["Lieu"].replace({"nan": "", "None": ""})
+    df["Lieu"] = df["Lieu"].where(df["Lieu"].ne(""), "Lieu non renseigné")
 
     df["_date_tri"] = pd.to_datetime(df["Date"], dayfirst=True, errors="coerce")
     df = df.sort_values(["_date_tri", "Heure", "Matière"], kind="stable")
-    # Une matière commune peut apparaître sur plusieurs lignes/localisations :
-    # l'étudiant ne voit qu'une seule épreuve pour sa promotion et son matricule.
-    df = df.drop_duplicates(subset=["Matière", "Date", "Heure", "Promotion"], keep="first")
+    # Conserver le local attribué à l'étudiant : une matière commune peut être
+    # répartie dans plusieurs locaux, avec des listes de matricules distinctes.
+    # Le filtre promotion + matricule a déjà isolé le local de cet étudiant.
+    # On ne dédoublonne donc que les répétitions strictement identiques, local inclus.
+    df = df.drop_duplicates(
+        subset=["Matière", "Date", "Heure", "Promotion", "Lieu"],
+        keep="first"
+    )
 
     st.success(f"{len(df)} examen(s) publié(s) pour **{promotion}**.")
     st.caption(
@@ -33067,7 +33075,9 @@ def _surv_afficher_planning_etudiant(preview_student=None):
                     "<div style='font-weight:800;color:" + accent + ";margin-bottom:5px'>" +
                     _html_exam_etu.escape(matiere) + "</div>"
                     "<div style='font-size:12px;color:#334155'><b>Chargé de matière :</b> " +
-                    _html_exam_etu.escape(charge) + "</div></div>"
+                    _html_exam_etu.escape(charge) + "</div>"
+                    "<div style='font-size:12px;color:#0f172a;margin-top:4px'><b>📍 Lieu :</b> " +
+                    _html_exam_etu.escape(str(ligne.get("Lieu", "Lieu non renseigné"))) + "</div></div>"
                 )
             contenu = "".join(blocs) if blocs else "<span style='color:#94a3b8'>—</span>"
             cellules_html.append(
@@ -33139,9 +33149,11 @@ def _surv_afficher_planning_etudiant(preview_student=None):
                 for ligne in cellules.get((date_txt, jour_txt, heure), []):
                     matiere = str(ligne.get("Matière", "")).strip() or "Matière non renseignée"
                     charge = str(ligne.get("Chargé de matière", "")).strip() or "Non renseigné"
+                    lieu = str(ligne.get("Lieu", "Lieu non renseigné")).strip() or "Lieu non renseigné"
                     morceaux.append(
                         f"<b>{_html_exam_etu.escape(matiere)}</b><br/>"
-                        f"Chargé : {_html_exam_etu.escape(charge)}"
+                        f"Chargé : {_html_exam_etu.escape(charge)}<br/>"
+                        f"Lieu : {_html_exam_etu.escape(lieu)}"
                     )
                 row_pdf.append(Paragraph("<br/><br/>".join(morceaux) if morceaux else "—", cellule_style))
             data_pdf.append(row_pdf)
