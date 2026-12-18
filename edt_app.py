@@ -34398,11 +34398,26 @@ def _surv_parts_promotion(valeur):
     return [p for p in re.split(r"\s*/\s*", _pe_txt(valeur)) if p]
 
 
+def _surv_promos_ligne_liees(r):
+    """Promotions d'une ligne : celles de la colonne « Promotion » + celles jumelées dans le même local
+    (« Lieu commun avec »). Permet de choisir séparément M1CE, M1ER, M1ME… même si leurs lignes
+    n'existent que sous la promotion de référence."""
+    parts = list(_surv_parts_promotion(r.get("Promotion")))
+    for p in re.split(r"\s*,\s*|\s*/\s*", _pe_txt(r.get("Lieu commun avec"))):
+        if p and p not in parts:
+            parts.append(p)
+    return parts
+
+
 def _surv_promos_individuelles(df_planning):
-    """Promotions individuelles (les cellules combinées « A / B » sont éclatées)."""
+    """Promotions individuelles (les cellules combinées « A / B » sont éclatées ; les promotions jumelées
+    dans un même local sont toutes proposées, chacune pouvant être choisie séparément)."""
     if df_planning is None or df_planning.empty or "Promotion" not in df_planning.columns:
         return []
-    return sorted({p for v in df_planning["Promotion"] for p in _surv_parts_promotion(v)}, key=_pe_cle_nat)
+    res = set()
+    for _, r in df_planning.iterrows():
+        res.update(_surv_promos_ligne_liees(r))
+    return sorted(res, key=_pe_cle_nat)
 
 
 def _surv_lignes_promotion(df_planning, promo, portee="tout", communes=None, matieres=None):
@@ -34418,10 +34433,11 @@ def _surv_lignes_promotion(df_planning, promo, portee="tout", communes=None, mat
     masque = []
     for _, r in df_planning.iterrows():
         parts = _surv_parts_promotion(r.get("Promotion"))
-        if cle not in {_pe_norm(p) for p in parts}:
+        if cle not in {_pe_norm(p) for p in _surv_promos_ligne_liees(r)}:
             masque.append(False)
             continue
-        est_commune = len(parts) > 1 or bool(_pe_txt(r.get("Matière commune avec")))
+        est_commune = (len(parts) > 1 or bool(_pe_txt(r.get("Matière commune avec")))
+                       or cle not in {_pe_norm(p) for p in parts})
         if portee == "propres" and est_commune:
             masque.append(False)
         elif portee == "communes" and not est_commune:
@@ -34976,12 +34992,12 @@ def _surv_afficher_grilles(df_planning, dept_label=""):
         promo_sel = st.selectbox("🎓 Choisir la promotion", promos, key=_surv_cle("exam_grille_promo", promos))
         cle_promo = _pe_norm(promo_sel)
         combos = sorted(
-            {_pe_txt(v) for v in df_planning["Promotion"]
-             if cle_promo in {_pe_norm(p) for p in _surv_parts_promotion(v)}},
+            {_pe_txt(r.get("Promotion")) for _, r in df_planning.iterrows()
+             if cle_promo in {_pe_norm(p) for p in _surv_parts_promotion(r.get("Promotion"))}},
             key=_pe_cle_nat)
         communes_dispo = [c for c in combos if len(_surv_parts_promotion(c)) > 1]
-        _lignes_promo_sel = df_planning[df_planning["Promotion"].map(
-            lambda v: cle_promo in {_pe_norm(p) for p in _surv_parts_promotion(v)})]
+        _lignes_promo_sel = df_planning[df_planning.apply(
+            lambda r: cle_promo in {_pe_norm(p) for p in _surv_promos_ligne_liees(r)}, axis=1)]
         _a_communes_liees = ("Matière commune avec" in df_planning.columns
                              and _lignes_promo_sel["Matière commune avec"].map(_pe_txt).ne("").any())
 
