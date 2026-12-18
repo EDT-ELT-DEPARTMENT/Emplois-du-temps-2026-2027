@@ -40936,13 +40936,30 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
                 unites_cible, unites, plans, personnel, quota_par_nom, exclus,
                 responsables, resp_par_matiere, conserves, dept_tag, regles, jumelages)
             erreurs = list(erreurs) + _au_doublons_surveillance(conserves + planning)
-            _hist_surv_sauver(conserves + planning, motif="Génération automatique complète")
+            donnees_generation = conserves + planning
+            sauvegarde_ok = _hist_surv_sauver(donnees_generation, motif="Génération automatique complète")
+            erreur_sauvegarde = str(st.session_state.get("_exam_hist_supabase_error", "") or "").strip()
+            # Conserver le résultat calculé dans la session admin si Supabase refuse l'écriture.
+            # Cela évite que le rerun recharge une ancienne table vide et affiche 0 affectation.
+            st.session_state["_au_generation_auto_session"] = donnees_generation
+            st.session_state["_au_generation_auto_session_dept"] = dept_tag
+            st.session_state["_au_generation_auto_session_saved"] = bool(sauvegarde_ok)
+            st.session_state["_au_generation_auto_session_error"] = erreur_sauvegarde
             # Une nouvelle génération n'est jamais visible automatiquement : la publication reste manuelle.
-            _hist_surv_publication_sauver(False)
+            publication_ok = _hist_surv_publication_sauver(False)
+            erreur_publication = str(st.session_state.get("_exam_hist_publication_error", "") or "").strip()
         st.session_state["au_erreurs"] = pd.DataFrame(erreurs)
         st.session_state.pop("au_archive", None)
         _msg_fin = (f"Génération terminée : {len(planning)} binôme(s) affecté(s) pour {len(promos_gen)} promotion(s) ; "
                     f"{len(erreurs)} point(s) non résolu(s). Le planning n'est pas publié.")
+        if not sauvegarde_ok:
+            _msg_fin += " ⚠️ Les affectations ont été calculées mais leur enregistrement partagé a échoué. "                         "Le résultat reste visible dans cette session administrateur."
+            if erreur_sauvegarde:
+                _msg_fin += " Erreur Supabase : " + erreur_sauvegarde[:900]
+        if not publication_ok:
+            _msg_fin += " ⚠️ L'état ‘non publié’ n'a pas pu être confirmé dans Supabase."
+            if erreur_publication:
+                _msg_fin += " Erreur publication : " + erreur_publication[:500]
         if any(v["manque"] for v in manque_q.values()):
             _msg_fin += " ⚠️ Quotas insuffisants : ajoutez le seuil d'affectation de surveillance puis relancez la génération."
         _au_flash(_msg_fin)
@@ -40950,6 +40967,37 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
 
     # ── Résultats ─────────────────────────────────────────────────────────
     hist_tout = _hist_surv_charger()
+    # Si la sauvegarde Supabase a échoué pendant la génération, utiliser les lignes
+    # calculées conservées dans la session courante au lieu d'afficher un faux résultat vide.
+    generation_session = st.session_state.get("_au_generation_auto_session")
+    generation_session_dept = st.session_state.get("_au_generation_auto_session_dept")
+    generation_session_saved = bool(st.session_state.get("_au_generation_auto_session_saved", False))
+    session_a_utiliser = (
+        generation_session_dept == dept_tag
+        and isinstance(generation_session, list) and bool(generation_session)
+        and (not generation_session_saved
+             or not any(r.get("Département", "") == dept_tag for r in hist_tout))
+    )
+    if session_a_utiliser:
+        hist_tout = [r for r in hist_tout if r.get("Département", "") != dept_tag] + generation_session
+        if not generation_session_saved:
+            st.warning(
+                "⚠️ Le planning généré est conservé dans cette session administrateur, mais Supabase n'a pas confirmé "
+                "son enregistrement. Il ne sera pas partagé avec les autres comptes tant que l'erreur de sauvegarde "
+                "n'est pas corrigée. " + str(st.session_state.get("_au_generation_auto_session_error", ""))[:700]
+            )
+        else:
+            st.warning(
+                "⚠️ Supabase a confirmé l'écriture, mais la lecture de l'historique ne retourne pas les lignes "
+                "du département. Affichage provisoire du résultat de génération de cette session ; vérifiez les "
+                "droits SELECT/RLS de la table surveillances_examens_store."
+            )
+    elif generation_session_saved and generation_session_dept == dept_tag:
+        # La base a confirmé l'écriture : la source officielle redevient Supabase.
+        st.session_state.pop("_au_generation_auto_session", None)
+        st.session_state.pop("_au_generation_auto_session_dept", None)
+        st.session_state.pop("_au_generation_auto_session_saved", None)
+        st.session_state.pop("_au_generation_auto_session_error", None)
     hist_dept = [r for r in hist_tout if r.get("Département", "") == dept_tag]
     df_planning = pd.DataFrame([
         r for r in hist_dept
