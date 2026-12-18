@@ -36080,6 +36080,132 @@ def _pe_ui_architecture(store, params, promos, df_edt, dept, dtag):
                        "sans conserver les examens, ou corrigez à la main :\n" + "\n".join("- " + c for c in conflits[:10]))
 
 
+def _pe_matieres_communes(store):
+    """Matières communes (liées entre plusieurs promotions) :
+    [{matiere, promos, date, creneau, programme}] triées par date puis matière."""
+    act = dict(_pe_actives(store))
+    vus, res = set(), []
+    for k, e in act.items():
+        g = e.get("groupe")
+        if not g or g in vus:
+            continue
+        vus.add(g)
+        membres = [kk for kk in _pe_membres(store, k) if kk in act]
+        promos_m = sorted({act[kk]["promo"] for kk in membres}, key=_pe_cle_nat)
+        if len(promos_m) < 2:
+            continue
+        res.append({"matiere": e.get("matiere", ""), "promos": promos_m, "date": e.get("date", ""),
+                    "creneau": e.get("creneau", ""), "programme": bool(_pe_est_programme(e)), "groupe": g})
+    res.sort(key=lambda r: (r["date"] or "9999", _pe_plage(r["creneau"]) or (9999, 9999), _pe_norm(r["matiere"])))
+    return res
+
+
+def _pe_groupes_100_communes(store):
+    """Groupes de promotions dont TOUTES les épreuves sont communes entre elles : [[promos]]."""
+    sets, solo = {}, set()
+    act = dict(_pe_actives(store))
+    for k, e in act.items():
+        pk = e["promo"]
+        g = e.get("groupe")
+        if not g or len([kk for kk in _pe_membres(store, k) if kk in act]) < 2:
+            solo.add(pk)
+        sets.setdefault(pk, set()).add(g or ("solo", k))
+    grp = {}
+    for pk, ens in sets.items():
+        if pk not in solo:
+            grp.setdefault(frozenset(ens), []).append(pk)
+    return sorted((sorted(v, key=_pe_cle_nat) for v in grp.values() if len(v) > 1), key=lambda g: _pe_cle_nat(g[0]))
+
+
+def _pe_proposer_lieux_groupe(effectif, amphis, salles, pris):
+    """Lieux proposés pour regrouper `effectif` étudiants : UN SEUL amphi (le plus petit suffisant) en priorité,
+    sinon plusieurs amphis, puis des salles. Retourne (lieux, capacité, statut)."""
+    libres_a = [a for a in amphis if a not in pris]
+    libres_s = [x for x in salles if x not in pris]
+    seuls = sorted([a for a in libres_a if _au_capacite_local(a) >= effectif],
+                   key=lambda a: (_au_capacite_local(a), _pe_cle_nat(a)))
+    if seuls:
+        return [seuls[0]], _au_capacite_local(seuls[0]), "✅ 1 seul amphi"
+    choix, cap = _au_suggestion_amphis(effectif, libres_a)
+    for x in libres_s:
+        if cap >= effectif:
+            break
+        choix.append(x)
+        cap += _au_capacite_local(x)
+    if not choix:
+        return [], 0, "❌ aucun local libre"
+    if cap < effectif:
+        return choix, cap, "❌ capacité insuffisante"
+    return choix, cap, ("⚠️ plusieurs amphis" if all(_au_local_est_amphi(c) for c in choix) else "⚠️ amphis + salles")
+
+
+def _pe_slots_promos(store):
+    """{promotion normalisée: [(date, créneau normalisé, plage)]} des épreuves programmées."""
+    slots_pp = {}
+    for _k, e in _pe_actives(store):
+        if _pe_est_programme(e):
+            slots_pp.setdefault(_pe_norm(e["promo"]), []).append(
+                (e["date"], _pe_norm(e["creneau"]), _au_plage(e["creneau"])))
+    return slots_pp
+
+
+def _pe_chevauchements_groupe(store, membres):
+    """Épreuves DIFFÉRENTES de promotions d'un même groupe placées simultanément : elles ne peuvent pas partager
+    un local (seule une même matière commune le permet). Retourne la liste des problèmes."""
+    cles = {_pe_norm(p) for p in membres}
+    items = []
+    for k, e in _pe_actives(store):
+        if _pe_est_programme(e) and _pe_norm(e["promo"]) in cles:
+            try:
+                ident = tuple(sorted(_pe_membres(store, k)))
+            except Exception:
+                ident = (k,)
+            items.append((e["promo"], e["date"], _au_plage(e["creneau"]), ident, e.get("matiere", ""), e["creneau"]))
+    pb = []
+    for i, a in enumerate(items):
+        for b in items[i + 1:]:
+            if a[3] == b[3] or (a[0] != b[0] and _pe_norm(a[4]) == _pe_norm(b[4])
+                                and _pe_norm(a[5]) == _pe_norm(b[5])):
+                continue        # même épreuve commune : partager un local n'est pas un chevauchement
+            if _au_creneaux_se_chevauchent((a[1], "", a[2]), (b[1], "", b[2])):
+                pb.append(f"{_pe_label_date(a[1])} : {a[0]} « {a[4]} » ({a[5]}) et {b[0]} « {b[4]} » ({b[5]}) "
+                          "sont des épreuves différentes au même moment")
+    return list(dict.fromkeys(pb))[:12]
+
+
+def _au_audit_chevauchements(lignes):
+    """Contrôle final d'un planning de surveillance (liste de dict).
+    Retourne (conflits de lieux, conflits d'enseignants) sous forme de listes de dict."""
+    sess = {}
+    for r in lignes:
+        d, h, l = _pe_norm(r.get("Date", "")), _pe_txt(r.get("Heure", "")), _pe_txt(r.get("Lieu", ""))
+        if not l:
+            continue
+        s_ = sess.setdefault((d, _pe_norm(h), _pe_norm(l)), {"date": r.get("Date", ""), "heure": h, "lieu": l,
+                                                              "plage": _au_plage(h), "mats": set(), "noms": {}})
+        s_["mats"].add(_au_matiere_base(r.get("Matière", "")))
+        for n in _au_noms_surveillants(r):
+            s_["noms"].setdefault(_pe_norm(n), n)
+    cl, ce = [], []
+    for k, v in sess.items():
+        if len(v["mats"]) > 1:
+            cl.append({"Date": v["date"], "Lieu": v["lieu"], "Créneau": v["heure"],
+                       "Problème": "Plusieurs épreuves différentes dans le même local : " + " / ".join(sorted(v["mats"]))})
+    cles = sorted(sess)
+    for i, ka in enumerate(cles):
+        for kb in cles[i + 1:]:
+            a, b = sess[ka], sess[kb]
+            if ka[0] != kb[0] or not _au_creneaux_se_chevauchent((ka[0], "", a["plage"]), (kb[0], "", b["plage"])):
+                continue
+            if ka[2] == kb[2]:
+                cl.append({"Date": a["date"], "Lieu": a["lieu"], "Créneau": f"{a['heure']} / {b['heure']}",
+                           "Problème": "Local occupé par deux créneaux qui se recoupent"})
+            for n in set(a["noms"]) & set(b["noms"]):
+                ce.append({"Enseignant": a["noms"][n], "Date": a["date"],
+                           "Affectation 1": f"{a['lieu']} ({a['heure']})", "Affectation 2": f"{b['lieu']} ({b['heure']})"})
+    return cl, ce
+
+
 def _pe_affecter_lieux(store, params, df_edt, dept, dept_label, cibles, remplacer):
     """⑤ Affecte les lieux aux promotions, selon leurs créneaux programmés.
 
@@ -36094,11 +36220,7 @@ def _pe_affecter_lieux(store, params, df_edt, dept, dept_label, cibles, remplace
         if not manuels and not (params.get("lieux_selection") or {}).get(cle):
             return "warning", "Lieux non affectés : enregistrez d'abord vos lieux à l'étape ②."
         amphis, salles = _au_lieux_departement(df_edt, dept, dept_label)
-        slots_pp = {}
-        for _k, e in _pe_actives(store):
-            if _pe_est_programme(e):
-                slots_pp.setdefault(_pe_norm(e["promo"]), []).append(
-                    (e["date"], _pe_norm(e["creneau"]), _au_plage(e["creneau"])))
+        slots_pp = _pe_slots_promos(store)
         cibles_toutes = {_pe_norm(p) for p in cibles}
         cibles = [p for p in cibles if _pe_norm(p) in slots_pp]
         etu = _etu_standard(_au_lire_excel(FILE_ETUDIANTS))
@@ -36113,6 +36235,10 @@ def _pe_affecter_lieux(store, params, df_edt, dept, dept_label, cibles, remplace
             if not membres or not lieux_g or not ({_pe_norm(p) for p in membres} & cibles_toutes):
                 continue
             nom_g = " + ".join(membres)
+            pb_int = _pe_chevauchements_groupe(store, membres)
+            if pb_int:
+                msgs.append(f"⚠️ {nom_g} : choix manuel NON appliqué — " + " ; ".join(pb_int[:3]))
+                continue
             gid_t = {_pe_norm(p): 0 for p in membres}
             cfg_tmp = {**cfg, **manuelles}
             conflits = {}
@@ -36770,37 +36896,61 @@ def run_programmation_examens():
     _toutes = "Toutes les promotions"
     _cible = st.selectbox("🎓 Promotion à affecter", [_toutes] + list(promos), key="pe_auto_cible")
     _remplacer = st.checkbox("Remplacer les lieux déjà configurés", value=False, key="pe_auto_remplacer")
-    with st.expander("🏛️ Choisir moi-même les lieux (grands amphis partagés par plusieurs promotions)", expanded=True):
+    with st.expander("🏛️ Choisir moi-même les lieux de promotions (sans chevauchement)", expanded=True):
         _cle_dm = _pe_norm(dept) or "TOUS"
         _lm_all = params.setdefault("lieux_manuels", {})
         _lm = _lm_all.setdefault(_cle_dm, [])
         _label_dm = labels_dept.get(dept, dept) if dept else ""
         _am_m, _sa_m = _au_lieux_departement(df_edt, dept, _label_dm)
-        st.caption("Regroupez des promotions et choisissez vous-même leurs amphithéâtres / salles : par exemple "
-                   "ING2 + ING2RSE dans le même amphi, ou M1CE + M1ME + M1RE + M1ER dans un grand amphi. "
-                   "Chaque promotion garde ses étudiants, ses listes, ses PV et son EDT. Le bouton « 🪄 Affecter "
-                   "créneaux + lieux » ci-dessous ENREGISTRE la sélection en cours puis applique tous vos choix manuels "
-                   "en priorité (ils sont aussi repris par la génération et par l'option magique) ; les autres "
-                   "promotions sont réparties automatiquement dans les locaux restants.")
-        _mp = st.multiselect("🎓 Promotions du groupe (mêmes lieux)", promos, key=f"pe_lm_promos_{ver}_{len(_lm)}")
-        _ma = st.multiselect(f"🏛️ Amphithéâtres ({len(_am_m)} disponible(s))", _am_m,
-                             format_func=_au_libelle_local_capacite, key=f"pe_lm_amphis_{ver}_{len(_lm)}")
-        _ms = st.multiselect(f"🏫 Salles ({len(_sa_m)} disponible(s))", _sa_m, key=f"pe_lm_salles_{ver}_{len(_lm)}")
+        st.caption("① Sélectionnez une ou plusieurs promotions dans la liste déroulante. ② Choisissez un ou plusieurs "
+                   "lieux : seuls les lieux libres sur leurs créneaux sont proposés (aucun chevauchement de lieu). "
+                   "③ Cliquez sur « 🪄 Affecter créneaux + lieux » : la sélection est enregistrée et appliquée en "
+                   "priorité, puis reprise par la génération (une seule équipe par local, aucun enseignant sur deux "
+                   "examens simultanés). Plusieurs promotions dans le même lieu = même équipe, listes séparées.")
+        _mp = st.multiselect("🎓 Promotions", promos, key=f"pe_lm_promos_{ver}_{len(_lm)}")
+        _slots_m = _pe_slots_promos(store)
+        _cfg_m = _au_cfg_dept(dept or "")
+        _gid_m = {_pe_norm(p): 0 for p in _mp}
+        _bloques, _remplacables = {}, {}
+        for p in _mp:
+            for l, ps in _au_locaux_pris_par_autres(_cfg_m, _slots_m, _pe_norm(p), _gid_m).items():
+                for x in ps:
+                    c_x = _cfg_m.get(_pe_norm(x)) or {}
+                    if x != "Exclu sur ce créneau" and c_x and not c_x.get("manuel") and not c_x.get("jumele"):
+                        _remplacables.setdefault(l, set()).add(x)
+                    else:
+                        _bloques.setdefault(l, set()).add(x)
+        _pb_int = _pe_chevauchements_groupe(store, _mp) if len(_mp) > 1 else []
+        if _bloques:
+            st.warning("Lieux indisponibles (chevauchement) : " + " ; ".join(
+                f"{l} ({', '.join(sorted(ps))})" for l, ps in sorted(_bloques.items(), key=lambda kv: _pe_cle_nat(kv[0]))))
+        if _remplacables:
+            st.info("Lieux repris à une affectation automatique (cette promotion sera réaffectée ailleurs) : " + " ; ".join(
+                f"{l} ({', '.join(sorted(ps))})" for l, ps in sorted(_remplacables.items(), key=lambda kv: _pe_cle_nat(kv[0]))))
+        if _pb_int:
+            st.error("Ces promotions ne peuvent pas partager un local : " + " ; ".join(_pb_int[:4]))
+        _op_a = [l for l in _am_m if l not in _bloques]
+        _op_s = [l for l in _sa_m if l not in _bloques]
+        _ma = st.multiselect(f"🏛️ Amphithéâtres libres ({len(_op_a)})", _op_a,
+                             format_func=_au_libelle_local_capacite, key=f"pe_lm_amphis_{ver}_{len(_lm)}_{len(_mp)}")
+        _ms = st.multiselect(f"🏫 Salles libres ({len(_op_s)})", _op_s, key=f"pe_lm_salles_{ver}_{len(_lm)}_{len(_mp)}")
         _eff_m = _pe_effectifs_promos(_mp) if _mp else {}
         _tot_m = sum(int(_eff_m.get(p, 0) or 0) for p in _mp)
         _cap_m = sum(_au_capacite_local(l) for l in _ma + _ms)
+        _cap_ok = not (_ma + _ms) or _tot_m <= _cap_m
         if _mp:
-            st.caption(f"Effectif du groupe : {_tot_m} étudiant(s) (" + " · ".join(
+            st.caption(f"Effectif : {_tot_m} étudiant(s) (" + " · ".join(
                 f"{p} {int(_eff_m.get(p, 0) or 0)}" for p in _mp) + f") — capacité choisie : {_cap_m} places.")
-            if _ma + _ms and _tot_m > _cap_m:
+            if not _cap_ok:
                 st.error("Capacité insuffisante : ajoutez un amphi ou une salle.")
+        _ok_manuel = bool(_mp and (_ma or _ms) and _cap_ok and not _pb_int)
         _x1, _x2 = st.columns(2)
         _nbx = int(_x1.number_input("Surveillants supplémentaires par local (1 = 3 surveillants)", 0, 5,
                                     1 if len(_mp) > 1 else 0, key=f"pe_lm_extra_{ver}_{len(_lm)}"))
         _opts_x = ["Permanent", "Vacataire", "Au choix"]
         _stx = _x2.selectbox("Statut du surveillant supplémentaire", _opts_x, key=f"pe_lm_stat_{ver}_{len(_lm)}")
         if st.button("💾 Enregistrer et appliquer ce choix", type="primary", key=f"pe_lm_save_{ver}_{len(_lm)}",
-                     disabled=not (_mp and (_ma or _ms))):
+                     disabled=not _ok_manuel):
             _cles_n = {_pe_norm(p) for p in _mp}
             _lm[:] = [g for g in _lm if not ({_pe_norm(p) for p in g.get("promos", [])} & _cles_n)]
             _lm.append({"promos": list(_mp), "lieux": list(_ma) + list(_ms), "nb_extra": _nbx, "statut_extra": _stx})
@@ -36826,11 +36976,91 @@ def run_programmation_examens():
                 _pe_flash("success", "Choix manuel supprimé (les lieux déjà affectés restent en place jusqu'à la "
                                      "prochaine affectation avec « Remplacer les lieux déjà configurés »).")
                 st.rerun()
+    with st.expander("🔗 Matières communes : nombre, regroupement et lieux proposés (priorité aux amphis)", expanded=False):
+        _mc = _pe_matieres_communes(store)
+        _g100 = _pe_groupes_100_communes(store)
+        _eff_all = _pe_effectifs_promos(promos)
+        _slots_c = _pe_slots_promos(store)
+        _cfg_c = _au_cfg_dept(dept or "")
+        _label_c = labels_dept.get(dept, dept) if dept else ""
+        _am_c, _sa_c = _au_lieux_departement(df_edt, dept, _label_c)
+        k1c, k2c, k3c = st.columns(3)
+        k1c.metric("🔗 Matières communes", len(_mc))
+        k2c.metric("🎓 Groupes 100 % communes", len(_g100))
+        k3c.metric("Promotions concernées", len({p for r in _mc for p in r["promos"]}))
+        if not _mc:
+            st.info("Aucune matière commune n'est liée pour le moment (liez-les dans « 🔗 Matières communes » de chaque promotion).")
+        else:
+            # Propositions pour les groupes 100 % communes (un seul lieu pour tout le groupe), sans double réservation.
+            _travail = {k: dict(v) for k, v in _cfg_c.items()}
+            _prop_g = {}
+            for g in sorted(_g100, key=lambda g: -sum(int(_eff_all.get(x, 0) or 0) for x in g)):
+                for x in g:
+                    _travail.pop(_pe_norm(x), None)
+                _gid_c = {_pe_norm(x): 0 for x in g}
+                _pris_c = {}
+                for x in g:
+                    _pris_c.update(_au_locaux_pris_par_autres(_travail, _slots_c, _pe_norm(x), _gid_c))
+                _tot_c = sum(int(_eff_all.get(x, 0) or 0) for x in g)
+                _lx, _cp, _st = _pe_proposer_lieux_groupe(_tot_c, _am_c, _sa_c, _pris_c)
+                _prop_g[tuple(g)] = (_tot_c, _lx, _cp, _st)
+                for x in g:
+                    _travail[_pe_norm(x)] = {"promo": x, "lieux": list(_lx)}
+            _par_promo = {}
+            for g, v in _prop_g.items():
+                for x in g:
+                    _par_promo[x] = g
+            lignes_c = []
+            for r in _mc:
+                g100 = next((g for g in _prop_g if set(r["promos"]) <= set(g)), None)
+                tot = sum(int(_eff_all.get(x, 0) or 0) for x in r["promos"])
+                if g100 and set(r["promos"]) == set(g100):
+                    _t, lx, cp, st_ = _prop_g[g100]
+                else:
+                    gid_r = {_pe_norm(x): 0 for x in r["promos"]}
+                    pris_r = {}
+                    for x in r["promos"]:
+                        pris_r.update(_au_locaux_pris_par_autres(_cfg_c, _slots_c, _pe_norm(x), gid_r))
+                    lx, cp, st_ = _pe_proposer_lieux_groupe(tot, _am_c, _sa_c, pris_r)
+                lignes_c.append({
+                    "Matière": r["matiere"], "Promotions": " + ".join(r["promos"]), "Nb promotions": len(r["promos"]),
+                    "Date": _pe_label_date(r["date"]) if r["programme"] else "non programmée",
+                    "Créneau": r["creneau"] if r["programme"] else "—", "Effectif total": tot,
+                    "Lieu(x) proposé(s)": ", ".join(lx) or "—", "Capacité": cp, "Statut": st_})
+            st.markdown("**Toutes les matières communes**")
+            st.dataframe(pd.DataFrame(lignes_c), hide_index=True, use_container_width=True)
+            if _g100:
+                st.markdown("**Groupes de promotions 100 % communes — un seul lieu pour tout le groupe**")
+                st.dataframe(pd.DataFrame([{
+                    "Groupe": " + ".join(g), "Nb matières communes": sum(1 for r in _mc if set(r["promos"]) == set(g)),
+                    "Effectif total": v[0], "Lieu(x) proposé(s)": ", ".join(v[1]) or "—", "Capacité": v[2], "Statut": v[3]}
+                    for g, v in _prop_g.items()]), hide_index=True, use_container_width=True)
+                _noms_g = [" + ".join(g) for g, v in _prop_g.items() if v[1] and v[3].startswith(("✅", "⚠️"))]
+                _ret = st.multiselect("Groupes dont je retiens la proposition", _noms_g, key=f"pe_mc_ret_{ver}_{len(_lm)}")
+                if st.button("✅ Retenir ces propositions (choix manuels appliqués)", key=f"pe_mc_go_{ver}_{len(_lm)}",
+                             disabled=not _ret, type="primary"):
+                    _tous_m = []
+                    for g, v in _prop_g.items():
+                        if " + ".join(g) in _ret:
+                            _cn = {_pe_norm(x) for x in g}
+                            _lm[:] = [h for h in _lm if not ({_pe_norm(x) for x in h.get("promos", [])} & _cn)]
+                            _lm.append({"promos": list(g), "lieux": list(v[1]), "nb_extra": 1, "statut_extra": "Permanent"})
+                            _tous_m += list(g)
+                    _pe_sauver(store)
+                    _pe_flash(*_pe_affecter_lieux(store, params, df_edt, dept, _label_c, _tous_m, False))
+                    st.session_state["pe_ver"] = ver + 1
+                    st.rerun()
+            st.caption("Règle : on cherche d'abord UN SEUL amphi libre (le plus petit qui suffit), puis plusieurs amphis, "
+                       "puis des salles. Les promotions d'un groupe 100 % communes partagent le même lieu sans que ce "
+                       "soit un chevauchement (même équipe de surveillance, listes séparées).")
     _avec_lieux = st.button("🪄 Affecter créneaux + lieux", type="primary", use_container_width=True,
                             key="pe_auto_lieux")
     if _avec_lieux:
         portee = list(promos) if _cible == _toutes else [_cible]
-        if _mp and (_ma or _ms):    # la sélection manuelle en cours est enregistrée par ce même bouton
+        if _mp and (_ma or _ms) and not _ok_manuel:
+            _pe_flash("warning", "La sélection manuelle en cours n'a pas été enregistrée (chevauchement ou capacité "
+                                 "insuffisante) : corrigez-la ci-dessus.")
+        if _ok_manuel:    # la sélection manuelle en cours est enregistrée par ce même bouton
             _cles_n2 = {_pe_norm(p) for p in _mp}
             _lm[:] = [g for g in _lm if not ({_pe_norm(p) for p in g.get("promos", [])} & _cles_n2)]
             _lm.append({"promos": list(_mp), "lieux": list(_ma) + list(_ms), "nb_extra": _nbx, "statut_extra": _stx})
@@ -40710,8 +40940,16 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
         with st.expander("📋 Détails complets des affectations (tableau)", expanded=False):
             st.dataframe(_au_renommer_surveillants(df_planning.drop(columns=["Matricules"], errors="ignore").copy()),
                          use_container_width=True, hide_index=True)
-        st.success("Contrôle de cohérence appliqué pendant chaque affectation : un enseignant et un local ne sont "
-                   "réservés qu'une seule fois sur des créneaux qui se recouvrent.")
+        _cl_a, _ce_a = _au_audit_chevauchements(df_planning.to_dict("records"))
+        if not _cl_a and not _ce_a:
+            st.success("✅ Contrôle final : aucun chevauchement de lieu ni d'enseignant (un local jumelé compte une "
+                       "seule équipe pour toutes ses promotions).")
+        else:
+            st.error(f"❌ Contrôle final : {len(_cl_a)} chevauchement(s) de lieu et {len(_ce_a)} d'enseignant(s).")
+            if _cl_a:
+                st.dataframe(pd.DataFrame(_cl_a), hide_index=True, use_container_width=True)
+            if _ce_a:
+                st.dataframe(pd.DataFrame(_ce_a), hide_index=True, use_container_width=True)
         df_stats = _au_stats_enseignants(personnel, compteurs, quota_par_nom, exclus)
         st.markdown("#### Compteur de surveillances par enseignant")
         st.dataframe(df_stats, use_container_width=True, hide_index=True)
