@@ -30175,6 +30175,7 @@ STUDENT_NAV = {
     ],
     "Mon emploi du temps": [
         ("Consulter mon emploi du temps", "📅 Mon emploi du temps étudiant"),
+        ("Consulter le planning des examens", "🗓️ Mon planning des examens"),
     ],
     "Mes absences et justificatifs": [
         ("Consulter mes absences et justificatifs", "📝 Suivi d'Assiduité"),
@@ -32757,7 +32758,6 @@ def _hist_surv_charger(force_refresh=True):
     st.session_state["_exam_hist_supabase_error"] = erreur_supabase
     return resultat
 
-
 FICHIER_INSTANTANES_SURVEILLANCES = str(_BASE_DIR / "instantanes_surveillances.json")
 
 
@@ -32818,7 +32818,6 @@ def _hist_surv_sauver(lignes, motif=""):
         pass
     return sauvegarde_supabase or sauvegarde_locale
 
-
 def _hist_surv_publication_lire():
     """Indique si le dernier planning est publié aux comptes enseignants."""
     valeur = None
@@ -32843,7 +32842,6 @@ def _hist_surv_publication_lire():
     st.session_state["_exam_hist_publication_error"] = erreur
     st.session_state["_exam_hist_publication_active"] = bool(valeur)
     return bool(valeur)
-
 
 def _hist_surv_publication_sauver(active):
     """Publie ou retire le planning pour tous les comptes enseignants."""
@@ -32875,8 +32873,6 @@ def _hist_surv_publication_sauver(active):
     st.session_state["_exam_hist_publication_active"] = active if sauvegarde else False
     return sauvegarde
 
-
-
 def _surv_norm_promotion_etudiant(valeur):
     """Normalise une promotion pour les comparaisons exactes côté étudiant."""
     texte = unicodedata.normalize("NFKD", str(valeur or ""))
@@ -32904,7 +32900,8 @@ def _surv_etudiant_est_affecte_ligne(ligne, promotion, matricule):
                 cle_trouvee = next((k for k in detail if _surv_norm_promotion_etudiant(k) == promo_cle), None)
                 if cle_trouvee is not None:
                     liste = detail.get(cle_trouvee) or []
-                    return matricule in {str(x).strip() for x in liste} if matricule else bool(liste)
+                    normaliser_mat = lambda x: re.sub(r"\s+", "", str(x or "").strip()).upper()
+                    return normaliser_mat(matricule) in {normaliser_mat(x) for x in liste} if matricule else bool(liste)
         except Exception:
             pass
 
@@ -32923,256 +32920,283 @@ def _surv_etudiant_est_affecte_ligne(ligne, promotion, matricule):
 
 
 def _surv_afficher_planning_etudiant(preview_student=None):
-    """Affiche à l'étudiant sa grille d'examens publiée, avec les équipes par local."""
+    """Affiche uniquement les dates, horaires, matières et chargés de matière de l'étudiant."""
+    import html as _html_exam_etu
+
     st.markdown("## 🗓️ Mon planning des examens")
     st.caption(
-        "Grille individuelle des examens : matière, chargé de matière, date, horaire et local. "
-        "Les équipes de surveillance affectées aux locaux ne sont pas affichées dans le compte étudiant."
+        "Planning individuel publié par l'administration : matière, chargé de matière, date et horaire. "
+        "Aucune information relative aux surveillants ou aux affectations internes n'est affichée."
     )
 
     fiche = _pfe_etudiant_connecte(preview_student=preview_student)
     if not fiche:
-        st.info("Votre fiche officielle n'a pas pu être identifiée. Vérifiez votre matricule étudiant.")
+        st.error("Votre fiche officielle n'a pas pu être identifiée. Vérifiez votre matricule étudiant.")
         return
 
-    promotion = str(fiche.get("promotion", "")).strip()
-    matricule = str(fiche.get("matricule", "")).strip()
-    departement = str(fiche.get("departement", "")).strip()
+    promotion = str(fiche.get("promotion", "") or "").strip()
+    matricule = str(fiche.get("matricule", "") or "").strip()
     if not promotion:
         st.warning("Votre promotion n'est pas renseignée dans la fiche officielle.")
         return
 
     publie = _hist_surv_publication_lire()
     if not publie:
-        st.info("Le planning des examens n'a pas encore été validé et publié par l'administration. Il apparaîtra ici après sa publication.")
+        erreur_pub = st.session_state.get("_exam_hist_publication_error", "")
+        st.info("Le planning des examens n'est pas encore publié ou sa publication partagée n'est pas accessible.")
+        if erreur_pub:
+            st.warning(f"État de publication Supabase : {erreur_pub}")
         return
 
     historique = _hist_surv_charger(force_refresh=True)
-    lignes = []
-    dept_cle = _surv_norm_promotion_etudiant(departement)
-    for ligne in historique:
-        if not _surv_etudiant_est_affecte_ligne(ligne, promotion, matricule):
-            continue
-        dept_ligne = str(ligne.get("Département", "") or "").strip()
-        if dept_cle and dept_ligne:
-            dept_ligne_cle = _surv_norm_promotion_etudiant(dept_ligne)
-            if dept_cle != dept_ligne_cle and dept_cle not in dept_ligne_cle and dept_ligne_cle not in dept_cle:
-                continue
-        lignes.append(dict(ligne))
+    lignes = [
+        dict(ligne) for ligne in historique
+        if _surv_etudiant_est_affecte_ligne(ligne, promotion, matricule)
+    ]
 
     if not lignes:
-        st.info(f"Aucun examen publié n'a été trouvé pour votre promotion **{promotion}**.")
+        st.info(
+            f"Aucun examen publié n'a été trouvé pour votre promotion **{promotion}** "
+            f"et votre matricule. Si votre promotion participe à une épreuve commune, "
+            "vérifiez la liste des matricules enregistrée pour cette épreuve."
+        )
         return
 
     df = pd.DataFrame(lignes)
-    for col in ("Matière", "Date", "Heure", "Lieu", "Jour"):
+    for col in ("Matière", "Date", "Heure", "Jour"):
         if col not in df.columns:
             df[col] = ""
 
-    def _surv_valeur_colonne_etudiant(noms, defaut=""):
-        for nom in noms:
-            if nom in df.columns:
-                return df[nom].fillna("").astype(str).str.strip()
-        return pd.Series([defaut] * len(df), index=df.index, dtype=str)
+    # Le chargé de matière est le responsable pédagogique de l'épreuve,
+    # et non le responsable du local ou un surveillant.
+    charge_prioritaire = (
+        df["Responsable du cours (prioritaire)"]
+        if "Responsable du cours (prioritaire)" in df.columns
+        else pd.Series([""] * len(df), index=df.index)
+    )
+    charge_secondaire = (
+        df["Chargé de matière"]
+        if "Chargé de matière" in df.columns
+        else pd.Series([""] * len(df), index=df.index)
+    )
+    charge_tertiaire = (
+        df["Chargé de cours"]
+        if "Chargé de cours" in df.columns
+        else pd.Series([""] * len(df), index=df.index)
+    )
+    df["Chargé de matière"] = (
+        charge_prioritaire.fillna("").astype(str).str.strip()
+        .where(lambda s: s.ne(""), charge_secondaire.fillna("").astype(str).str.strip())
+        .where(lambda s: s.ne(""), charge_tertiaire.fillna("").astype(str).str.strip())
+        .replace({"nan": "Non renseigné", "None": "Non renseigné", "": "Non renseigné"})
+    )
 
-    df["Chargé de matière"] = _surv_valeur_colonne_etudiant(
-        ["Responsable du cours (prioritaire)", "Chargé de matière", "Chargé de cours"], "Non renseigné"
-    )
-    df["Responsable"] = _surv_valeur_colonne_etudiant(
-        ["Permanent responsable du lieu", "Responsable"], "Non renseigné"
-    )
-    df["Co-surveillant"] = _surv_valeur_colonne_etudiant(
-        ["Vacataire co-surveillant", "Co-surveillant"], "Non renseigné"
-    )
-    for col in ("Chargé de matière", "Responsable", "Co-surveillant"):
-        df.loc[df[col].eq("") | df[col].str.lower().isin({"nan", "none"}), col] = "Non renseigné"
+    df["Matière"] = df["Matière"].fillna("").astype(str).str.strip()
+    df["Date"] = df["Date"].fillna("").astype(str).str.strip()
+    df["Heure"] = df["Heure"].fillna("").astype(str).str.strip()
+    df["Jour"] = df["Jour"].fillna("").astype(str).str.strip()
 
     df["_date_tri"] = pd.to_datetime(df["Date"], dayfirst=True, errors="coerce")
-    df = df.sort_values(["_date_tri", "Heure", "Matière", "Lieu"], kind="stable")
-    df = df.drop_duplicates(subset=["Matière", "Date", "Heure", "Lieu", "Promotion"])
+    df = df.sort_values(["_date_tri", "Heure", "Matière"], kind="stable")
+    # Une matière commune peut apparaître sur plusieurs lignes/localisations :
+    # l'étudiant ne voit qu'une seule épreuve pour sa promotion et son matricule.
+    df = df.drop_duplicates(subset=["Matière", "Date", "Heure", "Promotion"], keep="first")
 
-    st.success(f"{len(df)} affectation(s) d'examen publiée(s) pour **{promotion}**.")
-    st.caption(f"Étudiant : {fiche.get('nom_complet', fiche.get('nom', ''))} · Promotion : {promotion}")
+    st.success(f"{len(df)} examen(s) publié(s) pour **{promotion}**.")
+    st.caption(
+        f"Étudiant : {fiche.get('nom_complet', fiche.get('nom', ''))} · "
+        f"Promotion : {promotion} · Matricule : {matricule}"
+    )
+
+    def _cle_heure_exam(valeur):
+        nums = re.findall(r"\d+", str(valeur))
+        return tuple(int(n) for n in nums[:2]) if nums else (9999, 9999)
 
     creneaux = sorted(
-        {str(x).strip() or "Horaire non précisé" for x in df["Heure"].tolist()},
-        key=lambda x: tuple(int(n) for n in re.findall(r"\d+", x)[:2]) if re.findall(r"\d+", x) else (9999, 9999),
+        {h or "Horaire non précisé" for h in df["Heure"].tolist()},
+        key=_cle_heure_exam,
     )
+
     dates = []
-    for _, r in df.iterrows():
-        d = str(r.get("Date", "")).strip()
-        j = str(r.get("Jour", "")).strip()
-        cle = (d, j)
+    for _, ligne in df.iterrows():
+        date_txt = str(ligne.get("Date", "")).strip() or "Date non précisée"
+        jour_txt = str(ligne.get("Jour", "")).strip()
+        if not jour_txt and pd.notna(ligne.get("_date_tri")):
+            jour_txt = ligne["_date_tri"].strftime("%A")
+        cle = (date_txt, jour_txt)
         if cle not in dates:
             dates.append(cle)
 
-    grille = []
-    for date_txt, jour_txt in dates:
-        ligne_grille = {"JOUR / DATE": f"{jour_txt + ' · ' if jour_txt else ''}{date_txt}"}
-        for heure in creneaux:
-            sous = df[df["Heure"].astype(str).str.strip().eq(heure)].copy()
-            sous = sous[sous["Date"].astype(str).str.strip().eq(date_txt)]
-            blocs = []
-            for _, r in sous.iterrows():
-                matiere = str(r.get("Matière", "")).strip() or "Matière non renseignée"
-                charge = str(r.get("Chargé de matière", "")).strip() or "Non renseigné"
-                lieu = str(r.get("Lieu", "")).strip() or "Local non renseigné"
-                blocs.append(
-                    f"📘 {matiere} ({charge})\n"
-                    f"📍 Lieu : {lieu}"
-                )
-            ligne_grille[heure] = "\n\n────────────\n\n".join(blocs) if blocs else "—"
-        grille.append(ligne_grille)
+    palette_exam = [
+        ("#DBEAFE", "#1D4ED8"), ("#DCFCE7", "#15803D"),
+        ("#FCE7F3", "#BE185D"), ("#FEF3C7", "#B45309"),
+        ("#EDE9FE", "#6D28D9"), ("#CFFAFE", "#0E7490"),
+        ("#FFE4E6", "#BE123C"), ("#E2E8F0", "#334155"),
+    ]
+    matieres_uniques = list(dict.fromkeys(df["Matière"].tolist()))
+    couleurs_matiere = {
+        m: palette_exam[i % len(palette_exam)] for i, m in enumerate(matieres_uniques)
+    }
 
-    df_grille = pd.DataFrame(grille, columns=["JOUR / DATE"] + creneaux)
-    st.markdown("### 📅 Grille de mes examens")
-    st.dataframe(
-        df_grille,
-        use_container_width=True,
-        hide_index=True,
-        height=min(850, max(260, 115 + 190 * len(df_grille))),
-        column_config={
-            "JOUR / DATE": st.column_config.TextColumn("📅 JOUR / DATE", width="medium"),
-            **{h: st.column_config.TextColumn(h, width="large") for h in creneaux},
-        },
+    cellules = {}
+    for _, ligne in df.iterrows():
+        date_txt = str(ligne.get("Date", "")).strip() or "Date non précisée"
+        jour_txt = str(ligne.get("Jour", "")).strip()
+        if not jour_txt and pd.notna(ligne.get("_date_tri")):
+            jour_txt = ligne["_date_tri"].strftime("%A")
+        heure = str(ligne.get("Heure", "")).strip() or "Horaire non précisé"
+        cellules.setdefault((date_txt, jour_txt, heure), []).append(ligne)
+
+    entetes = "".join(
+        f"<th style='background:#1e3a8a;color:#fff;padding:10px 8px;border:1px solid #cbd5e1'>{_html_exam_etu.escape(h)}</th>"
+        for h in creneaux
     )
+    lignes_html = []
+    for date_txt, jour_txt in dates:
+        date_label = f"{jour_txt} · {date_txt}" if jour_txt else date_txt
+        cellules_html = []
+        for heure in creneaux:
+            blocs = []
+            for ligne in cellules.get((date_txt, jour_txt, heure), []):
+                matiere = str(ligne.get("Matière", "")).strip() or "Matière non renseignée"
+                charge = str(ligne.get("Chargé de matière", "")).strip() or "Non renseigné"
+                fond, accent = couleurs_matiere.get(matiere, palette_exam[0])
+                blocs.append(
+                    "<div style='background:" + fond + ";border-left:5px solid " + accent +
+                    ";border-radius:7px;padding:9px 10px;margin:4px 0;text-align:left'>"
+                    "<div style='font-weight:800;color:" + accent + ";margin-bottom:5px'>" +
+                    _html_exam_etu.escape(matiere) + "</div>"
+                    "<div style='font-size:12px;color:#334155'><b>Chargé de matière :</b> " +
+                    _html_exam_etu.escape(charge) + "</div></div>"
+                )
+            contenu = "".join(blocs) if blocs else "<span style='color:#94a3b8'>—</span>"
+            cellules_html.append(
+                "<td style='vertical-align:top;min-width:190px;padding:6px;border:1px solid #cbd5e1'>" +
+                contenu + "</td>"
+            )
+        lignes_html.append(
+            "<tr><th style='background:#eff6ff;color:#1e3a8a;padding:10px 8px;"
+            "border:1px solid #cbd5e1;min-width:135px'>" +
+            _html_exam_etu.escape(date_label) + "</th>" + "".join(cellules_html) + "</tr>"
+        )
 
-    st.markdown("### 📋 Détail des examens")
-    colonnes = ["Matière", "Chargé de matière", "Date", "Jour", "Heure", "Lieu"]
-    for col in colonnes:
-        if col not in df.columns:
-            df[col] = ""
-    df_detail = df[colonnes].copy()
-    _edt_lig_etu = _edt_lignes_etudiant(df.to_dict("records"))
-    _edt_tit_etu = f"Emploi du temps des examens — {promotion}"
-    _e1, _e2 = st.columns(2)
+    grille_html = (
+        "<div style='width:100%;overflow-x:auto'><table style='width:100%;min-width:760px;"
+        "border-collapse:collapse;table-layout:fixed;font-family:Arial,sans-serif'>"
+        "<thead><tr><th style='background:#1e3a8a;color:#fff;padding:10px 8px;"
+        "border:1px solid #cbd5e1'>DATE</th>" + entetes + "</tr></thead><tbody>" +
+        "".join(lignes_html) + "</tbody></table></div>"
+    )
+    st.markdown("### 📅 Grille des examens")
+    st.markdown(grille_html, unsafe_allow_html=True)
+
+    # PDF : exactement les quatre informations autorisées dans le compte étudiant.
     try:
-        _e1.download_button("📥 Télécharger en Excel", _edt_xlsx_etudiant(_edt_lig_etu, _edt_tit_etu),
-                            f"Examens_{re.sub(r'[^A-Za-z0-9_-]+', '_', str(promotion))}.xlsx",
-                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True, key="etu_exam_dl_xlsx")
-        _e2.download_button("📄 Télécharger en PDF", _edt_pdf_etudiant(_edt_lig_etu, _edt_tit_etu),
-                            f"Examens_{re.sub(r'[^A-Za-z0-9_-]+', '_', str(promotion))}.pdf", "application/pdf",
-                            use_container_width=True, key="etu_exam_dl_pdf")
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A3, landscape
+        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.enums import TA_CENTER, TA_LEFT
+        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+        from reportlab.lib.units import mm
+
+        buffer_pdf = io.BytesIO()
+        doc = SimpleDocTemplate(
+            buffer_pdf, pagesize=landscape(A3),
+            rightMargin=9 * mm, leftMargin=9 * mm, topMargin=10 * mm, bottomMargin=10 * mm,
+            title=f"Planning des examens - {promotion}",
+            author="Département d'Électrotechnique - FGE/UDL-SBA",
+        )
+        styles = getSampleStyleSheet()
+        titre_style = ParagraphStyle(
+            "TitrePlanningEtudiant", parent=styles["Title"], fontName="Helvetica-Bold",
+            fontSize=16, leading=19, alignment=TA_CENTER,
+            textColor=colors.HexColor("#1E3A8A"), spaceAfter=4 * mm,
+        )
+        info_style = ParagraphStyle(
+            "InfoPlanningEtudiant", parent=styles["Normal"], fontSize=9,
+            leading=12, alignment=TA_CENTER, spaceAfter=4 * mm,
+        )
+        entete_style = ParagraphStyle(
+            "EntetePlanningEtudiant", parent=styles["Normal"], fontName="Helvetica-Bold",
+            fontSize=8, leading=10, alignment=TA_CENTER, textColor=colors.white,
+        )
+        cellule_style = ParagraphStyle(
+            "CellulePlanningEtudiant", parent=styles["Normal"], fontName="Helvetica",
+            fontSize=7.5, leading=10, alignment=TA_LEFT, wordWrap="CJK",
+        )
+        date_style = ParagraphStyle(
+            "DatePlanningEtudiant", parent=cellule_style, fontName="Helvetica-Bold",
+            alignment=TA_CENTER, textColor=colors.HexColor("#1E3A8A"),
+        )
+
+        data_pdf = [[Paragraph("DATE", entete_style)] +
+                    [Paragraph(_html_exam_etu.escape(h), entete_style) for h in creneaux]]
+        for date_txt, jour_txt in dates:
+            date_label = f"{jour_txt} · {date_txt}" if jour_txt else date_txt
+            row_pdf = [Paragraph(_html_exam_etu.escape(date_label), date_style)]
+            for heure in creneaux:
+                morceaux = []
+                for ligne in cellules.get((date_txt, jour_txt, heure), []):
+                    matiere = str(ligne.get("Matière", "")).strip() or "Matière non renseignée"
+                    charge = str(ligne.get("Chargé de matière", "")).strip() or "Non renseigné"
+                    morceaux.append(
+                        f"<b>{_html_exam_etu.escape(matiere)}</b><br/>"
+                        f"Chargé : {_html_exam_etu.escape(charge)}"
+                    )
+                row_pdf.append(Paragraph("<br/><br/>".join(morceaux) if morceaux else "—", cellule_style))
+            data_pdf.append(row_pdf)
+
+        largeur_page = landscape(A3)[0] - 18 * mm
+        largeur_date = 34 * mm
+        largeur_creneau = (largeur_page - largeur_date) / max(1, len(creneaux))
+        table_pdf = Table(
+            data_pdf, colWidths=[largeur_date] + [largeur_creneau] * len(creneaux),
+            repeatRows=1, hAlign="CENTER",
+        )
+        styles_table = [
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#94A3B8")),
+            ("BACKGROUND", (0, 1), (0, -1), colors.HexColor("#EFF6FF")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("TOPPADDING", (0, 0), (-1, -1), 7),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ]
+        for row_index, (date_txt, jour_txt) in enumerate(dates, start=1):
+            for col_index, heure in enumerate(creneaux, start=1):
+                examens = cellules.get((date_txt, jour_txt, heure), [])
+                if examens:
+                    matiere = str(examens[0].get("Matière", "")).strip()
+                    fond, _accent = couleurs_matiere.get(matiere, palette_exam[0])
+                    styles_table.append((
+                        "BACKGROUND", (col_index, row_index), (col_index, row_index),
+                        colors.HexColor(fond),
+                    ))
+        table_pdf.setStyle(TableStyle(styles_table))
+        doc.build([
+            Paragraph("PLANNING INDIVIDUEL DES EXAMENS", titre_style),
+            Paragraph(
+                f"Étudiant : {_html_exam_etu.escape(str(fiche.get('nom_complet', fiche.get('nom', ''))))}"
+                f" · Promotion : {_html_exam_etu.escape(promotion)}"
+                f" · Matricule : {_html_exam_etu.escape(matricule)}",
+                info_style,
+            ),
+            Spacer(1, 2 * mm),
+            table_pdf,
+        ])
+        buffer_pdf.seek(0)
+        nom_fichier = re.sub(r"[^A-Za-z0-9_-]+", "_", str(fiche.get("nom_complet", matricule) or matricule))
+        st.download_button(
+            "📄 Télécharger mon planning des examens (PDF)",
+            buffer_pdf.getvalue(),
+            f"Planning_Examens_{nom_fichier}.pdf",
+            "application/pdf",
+            use_container_width=True,
+            key=f"surv_etu_pdf_{matricule}",
+        )
     except Exception as exc:
-        st.warning(f"Export indisponible : {exc}")
-    df_detail.insert(0, "Index", range(1, len(df_detail) + 1))
-    st.dataframe(df_detail, use_container_width=True, hide_index=True)
-
-    # Téléchargements étudiants : mêmes informations que l'affichage web.
-    # Les responsables et co-surveillants restent réservés aux comptes enseignant/administration.
-    st.markdown("### 📥 Télécharger mon planning")
-    col_excel_etu, col_pdf_etu = st.columns(2)
-    nom_fichier_etu = re.sub(r"[^A-Za-z0-9_-]+", "_", str(fiche.get("nom_complet", matricule) or matricule))
-    with col_excel_etu:
-        try:
-            import openpyxl
-            from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-            from openpyxl.utils import get_column_letter
-            buffer_excel_etu = io.BytesIO()
-            with pd.ExcelWriter(buffer_excel_etu, engine="openpyxl") as writer:
-                df_grille.to_excel(writer, sheet_name="Grille examens", index=False)
-                df_detail.to_excel(writer, sheet_name="Détails examens", index=False)
-                for nom_feuille in ("Grille examens", "Détails examens"):
-                    ws = writer.sheets[nom_feuille]
-                    ws.freeze_panes = "B2" if nom_feuille == "Grille examens" else "A2"
-                    ws.sheet_view.showGridLines = False
-                    ws.auto_filter.ref = ws.dimensions
-                    for cell in ws[1]:
-                        cell.font = Font(bold=True, color="FFFFFF", size=10)
-                        cell.fill = PatternFill("solid", fgColor="1E3A8A")
-                        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-                    ws.row_dimensions[1].height = 32
-                    for row in ws.iter_rows(min_row=2):
-                        max_lines = 1
-                        for cell in row:
-                            value = "" if cell.value is None else str(cell.value)
-                            cell.alignment = Alignment(vertical="center", horizontal="left", wrap_text=True)
-                            max_lines = max(max_lines, value.count("\n") + 1)
-                        ws.row_dimensions[row[0].row].height = min(220, max(30, 16 * max_lines + 12))
-                    for col in ws.columns:
-                        letter = get_column_letter(col[0].column)
-                        if nom_feuille == "Grille examens":
-                            ws.column_dimensions[letter].width = 20 if col[0].column == 1 else 48
-                        else:
-                            ws.column_dimensions[letter].width = min(34, max(16, max(len(str(c.value or "")) for c in col) + 2))
-                    if nom_feuille == "Grille examens":
-                        ws.sheet_properties.pageSetUpPr.fitToPage = True
-                        ws.page_setup.orientation = "landscape"
-                        ws.page_setup.fitToWidth = 1
-                        ws.page_setup.fitToHeight = 0
-                        ws.print_title_rows = "1:1"
-            buffer_excel_etu.seek(0)
-            st.download_button(
-                "📊 Télécharger Excel",
-                buffer_excel_etu.getvalue(),
-                f"Planning_Examens_{nom_fichier_etu}.xlsx",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-                key=f"surv_etu_excel_{matricule}",
-            )
-        except Exception as exc:
-            st.error(f"La préparation du fichier Excel a échoué : {exc}")
-
-    with col_pdf_etu:
-        try:
-            from reportlab.lib import colors
-            from reportlab.lib.pagesizes import A3, landscape
-            from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-            from reportlab.lib.enums import TA_CENTER, TA_LEFT
-            from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
-            from reportlab.lib.units import mm
-            buffer_pdf_etu = io.BytesIO()
-            doc_pdf_etu = SimpleDocTemplate(
-                buffer_pdf_etu, pagesize=landscape(A3),
-                rightMargin=9*mm, leftMargin=9*mm, topMargin=10*mm, bottomMargin=10*mm,
-                title=f"Planning des examens - {promotion}",
-                author="Département d'Électrotechnique - FGE/UDL-SBA",
-            )
-            styles_etu = getSampleStyleSheet()
-            titre_etu = ParagraphStyle("TitrePlanningExamensEtu", parent=styles_etu["Title"], fontName="Helvetica-Bold", fontSize=15, leading=18, alignment=TA_CENTER, textColor=colors.HexColor("#1E3A8A"), spaceAfter=4*mm)
-            entete_etu = ParagraphStyle("EntetePlanningExamensEtu", parent=styles_etu["Normal"], fontName="Helvetica-Bold", fontSize=8, leading=10, alignment=TA_CENTER, textColor=colors.white)
-            cellule_etu = ParagraphStyle("CellulePlanningExamensEtu", parent=styles_etu["Normal"], fontName="Helvetica", fontSize=7, leading=9, alignment=TA_LEFT, wordWrap="CJK")
-            date_etu = ParagraphStyle("DatePlanningExamensEtu", parent=cellule_etu, fontName="Helvetica-Bold", alignment=TA_CENTER, textColor=colors.HexColor("#1E3A8A"))
-            data_pdf_etu = [[Paragraph("JOUR / DATE", entete_etu)] + [Paragraph(str(h), entete_etu) for h in creneaux]]
-            for _, row in df_grille.iterrows():
-                ligne_pdf = [Paragraph(str(row.get("JOUR / DATE", "")).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>"), date_etu)]
-                for h in creneaux:
-                    valeur = str(row.get(h, "—"))
-                    valeur = re.sub(r"[\U0001F000-\U0001FAFF\U00002600-\U000027BF]", "", valeur)
-                    valeur = valeur.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>")
-                    ligne_pdf.append(Paragraph(valeur, cellule_etu))
-                data_pdf_etu.append(ligne_pdf)
-            largeur_page_etu = landscape(A3)[0] - 18*mm
-            largeur_date_etu = 28*mm
-            largeur_creneau_etu = max(30*mm, (largeur_page_etu-largeur_date_etu)/max(1, len(creneaux)))
-            table_pdf_etu = Table(data_pdf_etu, colWidths=[largeur_date_etu]+[largeur_creneau_etu]*len(creneaux), repeatRows=1, hAlign="CENTER")
-            table_pdf_etu.setStyle(TableStyle([
-                ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#1E3A8A")),
-                ("TEXTCOLOR", (0,0), (-1,0), colors.white),
-                ("GRID", (0,0), (-1,-1), 0.45, colors.HexColor("#94A3B8")),
-                ("BACKGROUND", (0,1), (0,-1), colors.HexColor("#E8EEF8")),
-                ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
-                ("LEFTPADDING", (0,0), (-1,-1), 4), ("RIGHTPADDING", (0,0), (-1,-1), 4),
-                ("TOPPADDING", (0,0), (-1,-1), 5), ("BOTTOMPADDING", (0,0), (-1,-1), 5),
-            ]))
-            doc_pdf_etu.build([
-                Paragraph("PLANNING INDIVIDUEL DES EXAMENS", titre_etu),
-                Paragraph(f"Étudiant : {str(fiche.get('nom_complet', fiche.get('nom', '')))} · Matricule : {matricule} · Promotion : {promotion}", styles_etu["Normal"]),
-                Spacer(1, 4*mm), table_pdf_etu,
-            ])
-            buffer_pdf_etu.seek(0)
-            st.download_button(
-                "📄 Télécharger PDF",
-                buffer_pdf_etu.getvalue(),
-                f"Planning_Examens_{nom_fichier_etu}.pdf",
-                "application/pdf",
-                use_container_width=True,
-                key=f"surv_etu_pdf_{matricule}",
-            )
-        except Exception as exc:
-            st.error(f"La préparation du fichier PDF a échoué : {exc}")
-
+        st.error(f"La préparation du PDF a échoué : {exc}")
 
 def _surv_norm_enseignant(valeur):
     """Normalisation des noms pour comparer les affectations sans sous-chaînes."""
@@ -40889,13 +40913,30 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
                 unites_cible, unites, plans, personnel, quota_par_nom, exclus,
                 responsables, resp_par_matiere, conserves, dept_tag, regles, jumelages)
             erreurs = list(erreurs) + _au_doublons_surveillance(conserves + planning)
-            _hist_surv_sauver(conserves + planning, motif="Génération automatique complète")
+            donnees_generation = conserves + planning
+            sauvegarde_ok = _hist_surv_sauver(donnees_generation, motif="Génération automatique complète")
+            erreur_sauvegarde = str(st.session_state.get("_exam_hist_supabase_error", "") or "").strip()
+            # Conserver le résultat calculé dans la session admin si Supabase refuse l'écriture.
+            # Cela évite que le rerun recharge une ancienne table vide et affiche 0 affectation.
+            st.session_state["_au_generation_auto_session"] = donnees_generation
+            st.session_state["_au_generation_auto_session_dept"] = dept_tag
+            st.session_state["_au_generation_auto_session_saved"] = bool(sauvegarde_ok)
+            st.session_state["_au_generation_auto_session_error"] = erreur_sauvegarde
             # Une nouvelle génération n'est jamais visible automatiquement : la publication reste manuelle.
-            _hist_surv_publication_sauver(False)
+            publication_ok = _hist_surv_publication_sauver(False)
+            erreur_publication = str(st.session_state.get("_exam_hist_publication_error", "") or "").strip()
         st.session_state["au_erreurs"] = pd.DataFrame(erreurs)
         st.session_state.pop("au_archive", None)
         _msg_fin = (f"Génération terminée : {len(planning)} binôme(s) affecté(s) pour {len(promos_gen)} promotion(s) ; "
                     f"{len(erreurs)} point(s) non résolu(s). Le planning n'est pas publié.")
+        if not sauvegarde_ok:
+            _msg_fin += " ⚠️ Les affectations ont été calculées mais leur enregistrement partagé a échoué. "                         "Le résultat reste visible dans cette session administrateur."
+            if erreur_sauvegarde:
+                _msg_fin += " Erreur Supabase : " + erreur_sauvegarde[:900]
+        if not publication_ok:
+            _msg_fin += " ⚠️ L'état ‘non publié’ n'a pas pu être confirmé dans Supabase."
+            if erreur_publication:
+                _msg_fin += " Erreur publication : " + erreur_publication[:500]
         if any(v["manque"] for v in manque_q.values()):
             _msg_fin += " ⚠️ Quotas insuffisants : ajoutez le seuil d'affectation de surveillance puis relancez la génération."
         _au_flash(_msg_fin)
@@ -40903,6 +40944,37 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
 
     # ── Résultats ─────────────────────────────────────────────────────────
     hist_tout = _hist_surv_charger()
+    # Si la sauvegarde Supabase a échoué pendant la génération, utiliser les lignes
+    # calculées conservées dans la session courante au lieu d'afficher un faux résultat vide.
+    generation_session = st.session_state.get("_au_generation_auto_session")
+    generation_session_dept = st.session_state.get("_au_generation_auto_session_dept")
+    generation_session_saved = bool(st.session_state.get("_au_generation_auto_session_saved", False))
+    session_a_utiliser = (
+        generation_session_dept == dept_tag
+        and isinstance(generation_session, list) and bool(generation_session)
+        and (not generation_session_saved
+             or not any(r.get("Département", "") == dept_tag for r in hist_tout))
+    )
+    if session_a_utiliser:
+        hist_tout = [r for r in hist_tout if r.get("Département", "") != dept_tag] + generation_session
+        if not generation_session_saved:
+            st.warning(
+                "⚠️ Le planning généré est conservé dans cette session administrateur, mais Supabase n'a pas confirmé "
+                "son enregistrement. Il ne sera pas partagé avec les autres comptes tant que l'erreur de sauvegarde "
+                "n'est pas corrigée. " + str(st.session_state.get("_au_generation_auto_session_error", ""))[:700]
+            )
+        else:
+            st.warning(
+                "⚠️ Supabase a confirmé l'écriture, mais la lecture de l'historique ne retourne pas les lignes "
+                "du département. Affichage provisoire du résultat de génération de cette session ; vérifiez les "
+                "droits SELECT/RLS de la table surveillances_examens_store."
+            )
+    elif generation_session_saved and generation_session_dept == dept_tag:
+        # La base a confirmé l'écriture : la source officielle redevient Supabase.
+        st.session_state.pop("_au_generation_auto_session", None)
+        st.session_state.pop("_au_generation_auto_session_dept", None)
+        st.session_state.pop("_au_generation_auto_session_saved", None)
+        st.session_state.pop("_au_generation_auto_session_error", None)
     hist_dept = [r for r in hist_tout if r.get("Département", "") == dept_tag]
     df_planning = pd.DataFrame([
         r for r in hist_dept
@@ -46847,7 +46919,8 @@ if df is not None:
                         if _hist_surv_publication_sauver(False):
                             st.success("Publication retirée. Les enseignants et les étudiants ne voient plus leur planning.")
                         else:
-                            st.error("Impossible d'enregistrer le retrait de publication. Vérifiez Supabase.")
+                            _err_pub = st.session_state.get("_exam_hist_publication_error", "")
+                            st.error("Impossible d'enregistrer le retrait de publication dans Supabase. " + str(_err_pub))
                         st.rerun()
                 else:
                     _pub_c1.warning("Le planning est enregistré, mais il n'est pas encore visible par les enseignants ni les étudiants.")
@@ -46855,7 +46928,8 @@ if df is not None:
                         if _hist_surv_publication_sauver(True):
                             st.success("Planning publié. Chaque enseignant verra ses surveillances et chaque étudiant verra sa grille d’examens avec son propre local.")
                         else:
-                            st.error("Impossible d'enregistrer la publication. Vérifiez Supabase et le script SQL.")
+                            _err_pub = st.session_state.get("_exam_hist_publication_error", "")
+                            st.error("Publication non enregistrée dans la base partagée. " + str(_err_pub))
                         st.rerun()
             else:
                 st.info("Générez d'abord un planning avant de pouvoir le publier.")
@@ -52233,6 +52307,11 @@ if is_admin and portail == "👥 Portail Enseignants":
 # Pages dédiées du portail étudiant : chaque entrée de navigation ouvre son propre contenu.
 if portail == "👤 Mon compte étudiant":
     _portail_afficher_compte_etudiant(preview_student=_preview_student if _is_admin_auth else None)
+    st.stop()
+elif portail == "🗓️ Mon planning des examens":
+    _surv_afficher_planning_etudiant(
+        preview_student=_preview_student if _is_admin_auth else None
+    )
     st.stop()
 elif portail == "📅 Mon emploi du temps étudiant":
     _portail_afficher_edt_etudiant(
