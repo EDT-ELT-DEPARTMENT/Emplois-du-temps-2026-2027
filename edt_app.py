@@ -42081,11 +42081,12 @@ def _au_ui_jumelage(dept_tag, promos_ok, lieux_possibles, personnel, quota_par_n
 
 
 
-def _au_jumeler_promotions_un_amphi(historique, dept_tag, promos, amphi, equipe):
-    """Réunit toutes les promotions 100 % communes dans un seul amphithéâtre.
+def _au_jumeler_promotions_un_amphi(historique, dept_tag, promos, amphi, equipe_par_jour):
+    """Réunit les promotions dans un amphithéâtre avec une équipe générée par jour.
 
     Une ligne distincte est conservée par promotion et par épreuve : les matricules,
-    listes, PV et EDT restent donc séparés. Le lieu et l'équipe sont communs.
+    listes, PV et EDT restent séparés. Les lignes d'une même journée partagent
+    l'équipe du jour ; les équipes sont renouvelées d'un jour à l'autre.
     """
     cles_p = {_pe_norm(p) for p in promos}
     exams = defaultdict(lambda: defaultdict(list))
@@ -42119,7 +42120,9 @@ def _au_jumeler_promotions_un_amphi(historique, dept_tag, promos, amphi, equipe)
                 "Listes de matricules par promotion": f"{promo} ({len(matricules)}) : " + ";".join(matricules),
                 "Matricules par promotion JSON": json.dumps({promo: matricules}, ensure_ascii=False),
             })
-            _au_appliquer_equipe(base, [dict(m) for m in equipe])
+            cle_jour = _pe_norm(base.get("Date", ""))
+            equipe_jour = equipe_par_jour.get(cle_jour, []) if isinstance(equipe_par_jour, dict) else equipe_par_jour
+            _au_appliquer_equipe(base, [dict(m) for m in equipe_jour])
             nouvelles.append(base)
 
     historique[:] = [r for r in historique if id(r) not in supprimer] + nouvelles
@@ -42187,51 +42190,98 @@ def _au_ui_jumelage_total(onglet, historique, dept_tag, promos_ok, lieux_possibl
                      "Choisissez un autre amphithéâtre ou utilisez la solution de secours à 2 ou 3 locaux.")
             return
 
-        # Les candidats doivent être disponibles sur l'ensemble des examens du groupe.
-        lignes_controle = [rows[0] for _cle, rows in examens_valides]
-        # Exclure du contrôle les anciennes affectations des promotions ciblées
-        # pour ces mêmes épreuves : leur équipe sera remplacée par la nouvelle.
+        # Génération automatique d'une équipe par journée : aucune équipe fixe
+        # n'est réutilisée d'un jour à l'autre. Les membres d'une équipe journalière
+        # doivent être disponibles sur tous les examens de cette journée.
         lignes_cibles = {id(r) for _cle, rows in examens_valides for r in rows}
         historique_controle = [r for r in historique if id(r) not in lignes_cibles]
-        candidats = {"Permanent": [], "Vacataire": []}
-        charge = defaultdict(int)
-        for r in historique:
-            date_h = (_pe_norm(r.get("Date", "")), _pe_norm(r.get("Heure", "")), _pe_norm(r.get("Lieu", "")))
-            for nom in set(_pe_norm(n) for n in _au_noms_surveillants(r)):
-                charge[nom] += 1
-        for cle, personne in (personnel or {}).items():
-            statut = _pe_txt(personne.get("statut", ""))
-            if statut not in candidats or cle in (exclus or set()):
-                continue
-            quota = int((quota_par_nom or {}).get(cle, 0) or 0)
-            if quota and charge[cle] >= quota:
-                continue
-            disponible = True
-            for ligne in lignes_controle:
-                if _au_conflits_enseignant(personne.get("nom", ""), ligne, historique_controle, unites, responsables):
-                    disponible = False
-                    break
-            if disponible:
-                candidats[statut].append(personne.get("nom", ""))
-        candidats["Permanent"] = sorted(set(candidats["Permanent"]), key=_pe_cle_nat)
-        candidats["Vacataire"] = sorted(set(candidats["Vacataire"]), key=_pe_cle_nat)
-        if len(candidats["Permanent"]) < 2 or not candidats["Vacataire"]:
-            st.error("Équipe par défaut impossible à constituer : il faut 2 permanents et 1 vacataire disponibles "
-                     "sur tous les créneaux, en respectant les quotas, exclusions et conflits.")
-            st.caption(f"Permanents disponibles : {len(candidats['Permanent'])} ; vacataires disponibles : {len(candidats['Vacataire'])}.")
+        jours = defaultdict(list)
+        for cle, rows in examens_valides:
+            jour = _pe_norm(rows[0].get("Date", ""))
+            jours[jour].append((cle, rows))
+
+        c1, c2 = st.columns(2)
+        nb_perm = int(c1.number_input("Permanents par équipe et par jour", min_value=0, max_value=10,
+                                      value=2, step=1, key=_surv_cle("au_jt_nb_perm", choisies)))
+        nb_vac = int(c2.number_input("Vacataires par équipe et par jour", min_value=0, max_value=10,
+                                     value=1, step=1, key=_surv_cle("au_jt_nb_vac", choisies)))
+        if nb_perm + nb_vac < 1:
+            st.error("Une équipe doit comporter au moins un surveillant.")
             return
 
-        st.markdown("**👥 Équipe de surveillance commune — configuration par défaut : 2 permanents + 1 vacataire**")
-        p1 = st.selectbox("Permanent responsable", candidats["Permanent"], key=_surv_cle("au_jt_p1", choisies))
-        p2_options = [p for p in candidats["Permanent"] if _pe_norm(p) != _pe_norm(p1)]
-        p2 = st.selectbox("Deuxième permanent", p2_options, key=_surv_cle("au_jt_p2", choisies + [p1]))
-        v_options = [v for v in candidats["Vacataire"] if _pe_norm(v) not in {_pe_norm(p1), _pe_norm(p2)}]
-        vac = st.selectbox("Vacataire", v_options, key=_surv_cle("au_jt_v", choisies + [p1, p2]))
-        equipe = [
-            {"nom": p1, "statut": "Permanent", "fonction": "Responsable du lieu"},
-            {"nom": p2, "statut": "Permanent", "fonction": "Co-surveillant"},
-            {"nom": vac, "statut": "Vacataire", "fonction": "Surveillant supplémentaire"},
-        ]
+        charge = defaultdict(int)
+        for r in historique_controle:
+            for nom in set(_pe_norm(n) for n in _au_noms_surveillants(r)):
+                charge[nom] += 1
+
+        equipe_par_jour = {}
+        erreurs_equipes = []
+        noms_deja_utilises = set()
+        for jour, examens_jour in sorted(jours.items(), key=lambda item: min(
+                _surv_info_date(rows[0].get("Date", ""))[0] for _cle, rows in item[1])):
+            lignes_jour = [rows[0] for _cle, rows in examens_jour]
+            candidats_jour = {"Permanent": [], "Vacataire": []}
+            for cle_personnel, personne in (personnel or {}).items():
+                statut = _pe_txt(personne.get("statut", ""))
+                nom = _pe_txt(personne.get("nom", ""))
+                cle_nom = _pe_norm(nom or cle_personnel)
+                if statut not in candidats_jour or not nom or cle_personnel in (exclus or set()) or cle_nom in noms_deja_utilises:
+                    continue
+                quota = int((quota_par_nom or {}).get(cle_personnel, 0) or 0)
+                if quota and charge[cle_nom] >= quota:
+                    continue
+                libre_toute_journee = True
+                for ligne_jour in lignes_jour:
+                    if _au_conflits_enseignant(nom, ligne_jour, historique_controle, unites, responsables):
+                        libre_toute_journee = False
+                        break
+                if libre_toute_journee:
+                    candidats_jour[statut].append((charge[cle_nom], _pe_norm(nom), nom))
+
+            for statut in candidats_jour:
+                candidats_jour[statut].sort(key=lambda x: (x[0], x[1]))
+            if len(candidats_jour["Permanent"]) < nb_perm or len(candidats_jour["Vacataire"]) < nb_vac:
+                erreurs_equipes.append(
+                    f"{lignes_jour[0].get('Date', jour)} : {len(candidats_jour['Permanent'])} permanent(s) et "
+                    f"{len(candidats_jour['Vacataire'])} vacataire(s) disponibles ; "
+                    f"besoin de {nb_perm} + {nb_vac}."
+                )
+                continue
+
+            selection = []
+            for _charge, _norm, nom in candidats_jour["Permanent"][:nb_perm]:
+                selection.append({"nom": nom, "statut": "Permanent", "fonction": "Responsable du lieu" if not selection else "Co-surveillant"})
+            for _charge, _norm, nom in candidats_jour["Vacataire"][:nb_vac]:
+                selection.append({"nom": nom, "statut": "Vacataire", "fonction": "Surveillant supplémentaire"})
+            equipe_par_jour[jour] = selection
+            noms_deja_utilises.update(_pe_norm(m["nom"]) for m in selection)
+            for m in selection:
+                charge[_pe_norm(m["nom"])] += len(examens_jour)
+
+        if erreurs_equipes:
+            st.error("La rotation quotidienne ne peut pas être constituée pour toutes les dates. "
+                     "Aucune modification ne sera enregistrée.")
+            for erreur in erreurs_equipes:
+                st.warning(erreur)
+            st.caption("La génération ne réutilise pas un surveillant d'une journée à l'autre. "
+                       "Ajustez le nombre de permanents/vacataires ou les disponibilités, exclusions et quotas.")
+            return
+
+        st.markdown("**👥 Équipes de surveillance générées automatiquement — rotation quotidienne**")
+        st.caption(f"Composition par jour : {nb_perm} permanent(s) + {nb_vac} vacataire(s). "
+                   "Une nouvelle équipe est constituée pour chaque date ; aucun choix manuel d'une équipe unique.")
+        apercu_equipes = []
+        for jour, examens_jour in sorted(jours.items(), key=lambda item: min(
+                _surv_info_date(rows[0].get("Date", ""))[0] for _cle, rows in item[1])):
+            date_aff = examens_jour[0][1][0].get("Date", jour)
+            equipe_jour = equipe_par_jour[jour]
+            apercu_equipes.append({
+                "Date": date_aff,
+                "Permanents": " / ".join(m["nom"] for m in equipe_jour if m["statut"] == "Permanent") or "—",
+                "Vacataires": " / ".join(m["nom"] for m in equipe_jour if m["statut"] == "Vacataire") or "—",
+                "Examens du jour": len(examens_jour),
+            })
+        st.dataframe(pd.DataFrame(apercu_equipes), hide_index=True, use_container_width=True)
 
         # Vérifier que le local n'est pas occupé par une autre affectation sur l'un des créneaux.
         conflits_locaux = []
@@ -42262,13 +42312,15 @@ def _au_ui_jumelage_total(onglet, historique, dept_tag, promos_ok, lieux_possibl
                            "Capacité": capacite, "Contrôle": "✅ Capacité suffisante"})
         st.dataframe(pd.DataFrame(resume), hide_index=True, use_container_width=True)
         st.success(f"Aperçu valide : {len(resume)} épreuve(s), {max_effectif} étudiants au maximum, "
-                   f"{amphi} ({capacite} places), équipe 2P + 1V.")
-        if st.button(f"✨ Réunir toutes les promotions dans {amphi}", key="au_jt_go", type="primary"):
-            n = _au_jumeler_promotions_un_amphi(historique, dept_tag, choisies, amphi, equipe)
+                   f"{amphi} ({capacite} places), {len(equipe_par_jour)} équipe(s) quotidienne(s) distincte(s).")
+        if st.button(f"✨ Réunir toutes les promotions dans {amphi} et générer les équipes par jour",
+                     key="au_jt_go", type="primary"):
+            n = _au_jumeler_promotions_un_amphi(historique, dept_tag, choisies, amphi, equipe_par_jour)
             _hist_surv_sauver(historique)
             for k in ("au_archive", "au_pv_pdf", "au_pv_zip", "au_pvr_pdf", "au_pvr_zip"):
                 st.session_state.pop(k, None)
-            _au_flash(f"Option magique appliquée : {' + '.join(choisies)} réunies dans {amphi} avec 2 permanents et 1 vacataire "
+            _au_flash(f"Option magique appliquée : {' + '.join(choisies)} réunies dans {amphi}, avec "
+                      f"{len(equipe_par_jour)} équipes quotidiennes générées automatiquement "
                       f"({n} ligne(s) de promotion conservées séparément).")
             st.rerun()
 
