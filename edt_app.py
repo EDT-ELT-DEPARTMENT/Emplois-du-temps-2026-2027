@@ -40513,6 +40513,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
             _edt_boutons_surveillances(_edt_fiches(_hist_dl, _noms_dl, personnel), "Surveillances_par_enseignant", "au_dl_ens")
         else:
             st.info("Aucune surveillance à exporter pour le moment.")
+        _au_ui_recap_lieux(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
         _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
         _au_ui_ajout_surveillants_locaux(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
         _au_ui_equilibrage_quotas(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables_ed)
@@ -40623,6 +40624,133 @@ def _au_ui_regles(dept_tag):
 # ─────────────────────────────────────────────────────────────────────────────
 # ✏️ MODIFICATION DES ÉQUIPES DE SURVEILLANCE (changer, ajouter, retirer)
 # ─────────────────────────────────────────────────────────────────────────────
+def _au_effectif_groupe(rows):
+    """Effectif d'un local à un créneau (les promotions réunies dans un local jumelé s'additionnent)."""
+    tot = 0
+    for r in rows:
+        try:
+            tot += int(float(r.get("Effectif du lieu", r.get("Capacité", 0)) or 0))
+        except Exception:
+            pass
+    return tot
+
+
+def _au_completer_equipes(historique, dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables,
+                          cible_perm=2, cible_vac=1, seuil=0):
+    """Complète directement les équipes pour atteindre `cible_perm` Permanents + `cible_vac` Vacataire par local.
+
+    Respecte : quotas (jamais dépassés), exclusions, préférences, chevauchements, chargés de matière.
+    `seuil` : n'agit que sur les locaux de plus de `seuil` étudiants (0 = tous).
+    Retourne (nb_ajouts, manques {"Permanent": n, "Vacataire": n}, détails)."""
+    nb = _au_compter_surveillances(historique)
+    groupes = {}
+    for r in historique:
+        if r.get("Département", "") != dept_tag:
+            continue
+        if promos_ok is not None and not any(_pe_norm(p) in promos_ok for p in _au_promos_ligne(r)):
+            continue
+        groupes.setdefault((_pe_norm(r.get("Date", "")), _pe_norm(r.get("Heure", "")), _pe_norm(r.get("Lieu", ""))), []).append(r)
+    ordre = sorted(groupes.values(), key=lambda g: (_surv_info_date(g[0].get("Date", ""))[0], _pe_txt(g[0].get("Heure", "")),
+                                                   _pe_cle_nat(g[0].get("Lieu", ""))))
+    ajouts, manques, details = 0, {"Permanent": 0, "Vacataire": 0}, []
+    for g in ordre:
+        if seuil and _au_effectif_groupe(g) <= seuil:
+            continue
+        ref = g[0]
+        equipe = _au_equipe_ligne(ref, personnel)
+        for statut, cible in (("Permanent", cible_perm), ("Vacataire", cible_vac)):
+            deja = sum(1 for m in equipe if (_au_est_permanent(m["statut"], m["fonction"]) == (statut == "Permanent")))
+            for _ in range(max(0, cible - deja)):
+                cands = []
+                for cle, p in personnel.items():
+                    if p["statut"] != statut or cle in exclus or nb.get(cle, 0) >= quota_par_nom.get(cle, 0):
+                        continue
+                    if any(_pe_norm(m["nom"]) == cle for m in equipe):
+                        continue
+                    if _au_conflits_enseignant(p["nom"], ref, historique, unites, responsables):
+                        continue
+                    q = max(1, quota_par_nom.get(cle, 0))
+                    cands.append((nb.get(cle, 0) / q, nb.get(cle, 0), p["nom"], cle))
+                if not cands:
+                    manques[statut] += 1
+                    continue
+                _r, _n, nom, cle = min(cands)
+                equipe = equipe + [{"nom": nom, "statut": statut, "fonction": "Surveillant supplémentaire"}]
+                for r in g:
+                    _au_appliquer_equipe(r, [dict(m) for m in equipe])
+                equipe = _au_equipe_ligne(ref, personnel)
+                nb[cle] = nb.get(cle, 0) + 1
+                ajouts += 1
+                details.append(f"{nom} → {ref.get('Lieu', '')} ({ref.get('Date', '')} {ref.get('Heure', '')})")
+    return ajouts, manques, details
+
+
+def _au_ui_recap_lieux(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables):
+    """Récapitulatif des surveillants par promotion et par lieu + bouton d'affectation directe (2 Permanents + 1 Vacataire)."""
+    st.subheader("📍 Récapitulatif des lieux : surveillants affectés par promotion et par lieu")
+    historique = _hist_surv_charger()
+    lignes = [r for r in historique if r.get("Département", "") == dept_tag
+              and (promos_ok is None or any(_pe_norm(p) in promos_ok for p in _au_promos_ligne(r)))]
+    if not lignes:
+        st.info("Aucune affectation à récapituler.")
+        return
+    agg = {}
+    for r in lignes:
+        eq = _au_equipe_ligne(r, personnel)
+        perm = sum(1 for m in eq if _au_est_permanent(m["statut"], m["fonction"]))
+        eff = _au_effectif_groupe([r])
+        cible = 3 if eff > 50 else 2
+        for promo in (_au_promos_ligne(r) or [""]):
+            a = agg.setdefault((promo, _pe_txt(r.get("Lieu", ""))), {
+                "Promotion": promo, "Lieu": _pe_txt(r.get("Lieu", "")), "Type": _pe_txt(r.get("Type de lieu", "")),
+                "Examens": 0, "Effectif max": 0, "Perm.": 0, "Vac.": 0, "Total": 0, "Cible": 0, "Min/exam": 99, "Max/exam": 0})
+            a["Examens"] += 1
+            a["Effectif max"] = max(a["Effectif max"], eff)
+            a["Perm."] += perm
+            a["Vac."] += len(eq) - perm
+            a["Total"] += len(eq)
+            a["Cible"] += cible
+            a["Min/exam"] = min(a["Min/exam"], len(eq))
+            a["Max/exam"] = max(a["Max/exam"], len(eq))
+    tab = []
+    for a in sorted(agg.values(), key=lambda x: (_pe_cle_nat(x["Promotion"]), _pe_cle_nat(x["Lieu"]))):
+        manque = max(0, a["Cible"] - a["Total"])
+        tab.append({"Promotion": a["Promotion"], "Lieu": a["Lieu"], "Type": a["Type"], "Examens": a["Examens"],
+                    "Effectif max": a["Effectif max"],
+                    "Surveillants / examen": f"{a['Min/exam']}" if a["Min/exam"] == a["Max/exam"] else f"{a['Min/exam']} à {a['Max/exam']}",
+                    "Permanents": a["Perm."], "Vacataires": a["Vac."], "Total affecté": a["Total"],
+                    "Cible (3 si > 50 étudiants, sinon 2)": a["Cible"], "Manquants": manque,
+                    "État": "✅ complet" if not manque else f"⚠️ {manque} manquant(s)"})
+    df = pd.DataFrame(tab)
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Locaux (promotion × lieu)", len(df))
+    m2.metric("Surveillants affectés (total)", int(df["Total affecté"].sum()))
+    m3.metric("Manquants par rapport à la cible", int(df["Manquants"].sum()))
+    st.dataframe(df, hide_index=True, use_container_width=True, height=min(520, 60 + 36 * len(df)))
+    with st.expander("Total par promotion", expanded=False):
+        st.dataframe(df.groupby("Promotion", sort=False)[["Examens", "Permanents", "Vacataires", "Total affecté", "Manquants"]]
+                     .sum().reset_index(), hide_index=True, use_container_width=True)
+
+    st.markdown("**⚡ Affectation directe : 2 Permanents + 1 Vacataire par local**")
+    tous = st.checkbox("Appliquer aussi aux locaux de 50 étudiants ou moins", value=False, key="au_recap_tous",
+                       help="Par défaut, seuls les locaux de plus de 50 étudiants reçoivent 3 surveillants.")
+    st.caption("Complète les équipes sans liste déroulante : quotas jamais dépassés, exclusions, préférences, "
+               "chevauchements et chargés de matière respectés ; les enseignants les moins chargés passent en premier.")
+    if st.button("⚡ Affecter directement 2 Permanents + 1 Vacataire", type="primary", use_container_width=True,
+                 key="au_recap_affecter"):
+        n, manques, details = _au_completer_equipes(historique, dept_tag, promos_ok, personnel, quota_par_nom, exclus,
+                                                    unites, responsables, 2, 1, 0 if tous else 50)
+        if n:
+            _hist_surv_sauver(historique, motif="Affectation directe 2 Permanents + 1 Vacataire")
+            st.session_state.pop("au_archive", None)
+        msg = f"⚡ {n} surveillant(s) ajouté(s) pour compléter les équipes."
+        if manques["Permanent"] or manques["Vacataire"]:
+            msg += (f" ⚠️ Quota insuffisant : il manque {manques['Permanent']} Permanent(s) et {manques['Vacataire']} Vacataire(s). "
+                    "Veuillez ajouter le seuil d'affectation de surveillance (section 4) puis relancer.")
+        _au_flash(msg)
+        st.rerun()
+
+
 def _au_ui_edition_equipes(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables):
     st.subheader("✏️ Modifier les surveillants d'un local")
     st.caption("Changez le surveillant principal ou son binôme, ajoutez un surveillant (Permanent ou Vacataire) dans un "
