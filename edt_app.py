@@ -1337,7 +1337,7 @@ FICHIER_ENS_S1_ANCIEN = "Permanents-Vacataires-ELT2-2026-2027.xlsx"
 SEMESTRES_CONFIG = {
     "Semestre 01": {
         "code": "S1",
-        "fichiers_edt": ["dataEDT-ELT-S1-2027.xlsx", "dataEDT-ELT-S1-2027(1).xlsx"],
+        "fichiers_edt": ["dataEDT-ELT-S1-2027.xlsx", "dataEDT-ELT-S1-2027(1).xlsx", "dataEDT-ELT-S2-2026.xlsx"],
         "fichiers_ens": [FICHIER_ENS_MIXTE, FICHIER_ENS_S1_ANCIEN],
         "feuille_ens": "S1",
         "table_edt": "edt_data",
@@ -1361,19 +1361,29 @@ def _premier_fichier_existant(noms):
 
 
 def _nom_feuille_excel(chemin, souhaitee):
-    """Trouve la feuille voulue (S1 / S2) sans tenir compte de la casse ni des espaces.
-    Retourne 0 (première feuille) si le classeur n'a pas de feuille portant ce nom."""
+    """Trouve la feuille voulue (S1 / S2 / Semestre 1 / Semestre 02...) sans tenir compte de la casse
+    ni des espaces. Retourne 0 (première feuille) si aucune feuille ne correspond."""
     try:
         feuilles = pd.ExcelFile(chemin).sheet_names
     except Exception:
         return 0
-    cible = re.sub(r"[^a-z0-9]", "", str(souhaitee).casefold())
+
+    def _n(x):
+        return re.sub(r"[^a-z0-9]", "", str(x).casefold())
+
+    cible = _n(souhaitee)
     for f in feuilles:
-        if re.sub(r"[^a-z0-9]", "", str(f).casefold()) == cible:
+        if _n(f) == cible:
             return f
     for f in feuilles:
-        if cible and cible in re.sub(r"[^a-z0-9]", "", str(f).casefold()):
+        if cible and cible in _n(f):
             return f
+    chiffre = re.sub(r"\D", "", cible)
+    if chiffre:
+        motif = re.compile(r"(?:s|sem|semestre)0*" + re.escape(chiffre) + r"(?!\d)")
+        for f in feuilles:
+            if motif.search(_n(f)):
+                return f
     return 0
 
 
@@ -1406,6 +1416,55 @@ TABLE_EDT_DATA = _CFG_SEM["table_edt"]
 FILE_EDT = _premier_fichier_existant(_CFG_SEM["fichiers_edt"])
 FILE_ENS = _premier_fichier_existant(_CFG_SEM["fichiers_ens"])
 FEUILLE_ENS = _nom_feuille_excel(FILE_ENS, _CFG_SEM["feuille_ens"])
+FEUILLE_EDT = _nom_feuille_excel(FILE_EDT, SEMESTRE_CODE)
+
+# Lecture automatique de la bonne feuille (S1 / S2) pour les fichiers sources du semestre :
+# installée une seule fois pour le processus, le semestre étant lu dans la session de chaque utilisateur.
+if not hasattr(pd, "_read_excel_original"):
+    pd._read_excel_original = pd.read_excel
+
+    def _read_excel_semestre(io, *args, **kwargs):
+        try:
+            if isinstance(io, (str, os.PathLike)) and not args and kwargs.get("sheet_name", 0) == 0:
+                _cfg = SEMESTRES_CONFIG.get(st.session_state.get("semestre_choisi"))
+                if _cfg:
+                    _p = os.path.abspath(str(io))
+                    for _nom in _cfg["fichiers_edt"]:
+                        if _p == os.path.abspath(str(_BASE_DIR / _nom)):
+                            kwargs["sheet_name"] = _nom_feuille_excel(_p, _cfg["code"])
+                    for _nom in _cfg["fichiers_ens"]:
+                        if _p == os.path.abspath(str(_BASE_DIR / _nom)):
+                            kwargs["sheet_name"] = _nom_feuille_excel(_p, _cfg["feuille_ens"])
+        except Exception:
+            pass
+        return pd._read_excel_original(io, *args, **kwargs)
+
+    pd.read_excel = _read_excel_semestre
+
+
+def _ecrire_excel_semestre(df_ecrit, chemin):
+    """Enregistre le DataFrame dans la feuille du semestre (S1 / S2) sans effacer les autres feuilles du classeur."""
+    chemin = str(chemin)
+    if os.path.exists(chemin) and chemin.lower().endswith((".xlsx", ".xlsm")):
+        try:
+            noms_feuilles = pd.ExcelFile(chemin).sheet_names
+        except Exception:
+            noms_feuilles = []
+        if noms_feuilles:
+            if os.path.abspath(chemin) == os.path.abspath(FILE_EDT):
+                feuille = _nom_feuille_excel(chemin, SEMESTRE_CODE)
+            elif os.path.abspath(chemin) == os.path.abspath(FILE_ENS):
+                feuille = FEUILLE_ENS
+            else:
+                feuille = 0
+            if isinstance(feuille, int):
+                feuille = noms_feuilles[feuille]
+            with pd.ExcelWriter(chemin, engine="openpyxl", mode="a", if_sheet_exists="replace") as ecrivain:
+                df_ecrit.to_excel(ecrivain, sheet_name=feuille, index=False)
+            return None
+    df_ecrit.to_excel(chemin, index=False)
+    return None
+
 NOM_FICHIER_FIXE = FILE_EDT
 NOM_FICHIER_CONTACTS = FILE_ENS
 
@@ -1421,25 +1480,42 @@ def _appliquer_semestre(libelle):
         pass
 
 
+def _surveiller_changement_semestre(cle):
+    """Callback exécuté AVANT le rechargement du script : applique le semestre choisi dans le sélecteur `cle`."""
+    choix = st.session_state.get(cle)
+    if choix in SEMESTRES_CONFIG and choix != st.session_state.get("semestre_choisi"):
+        _appliquer_semestre(choix)
+
+
 def _widget_bascule_semestre(cle):
-    """Sélecteur de semestre affiché dans les espaces Administrateur, Enseignant et Étudiant."""
+    """Sélecteur de semestre affiché dans les espaces Administrateur, Enseignant et Étudiant.
+    Plusieurs sélecteurs peuvent coexister (barre latérale + navigation) : leurs valeurs sont
+    resynchronisées sur le semestre actif à chaque exécution pour éviter tout va-et-vient."""
     options = list(SEMESTRES_CONFIG.keys())
-    choix = st.selectbox(
+    st.session_state[cle] = SEMESTRE_LIBELLE
+    st.selectbox(
         "📅 Semestre",
         options,
-        index=options.index(SEMESTRE_LIBELLE),
         key=cle,
+        on_change=_surveiller_changement_semestre,
+        args=(cle,),
         help="Basculer entre le Semestre 01 et le Semestre 02 : les fichiers sources et l'EDT changent aussitôt.",
     )
-    if choix != SEMESTRE_LIBELLE:
-        _appliquer_semestre(choix)
-        st.rerun()
 
 
 APP_TITLE = APP_TITLE.replace("EDTs-S1-2026", f"EDTs-{SEMESTRE_CODE}-2026")
 
 with st.sidebar:
     _widget_bascule_semestre("bascule_semestre_sidebar")
+    st.caption(
+        f"Source EDT : {os.path.basename(FILE_EDT)} — feuille « {FEUILLE_EDT} »"
+        f"{'' if os.path.exists(FILE_EDT) else ' (FICHIER INTROUVABLE)'}"
+    )
+    st.caption(
+        f"Source personnel : {os.path.basename(FILE_ENS)} — feuille « {FEUILLE_ENS} »"
+        f"{'' if os.path.exists(FILE_ENS) else ' (FICHIER INTROUVABLE)'}"
+    )
+    st.caption(f"Table EDT en ligne : {TABLE_EDT_DATA}")
 
 # ============================================================
 # FICHIER PARTAGÉ DE SECOURS POUR LES DEMANDES EDT
@@ -12097,7 +12173,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                     for colonne_technique in ["h_norm", "j_norm", "Type"]:
                         if colonne_technique in df_sauvegarde.columns:
                             df_sauvegarde = df_sauvegarde.drop(columns=[colonne_technique])
-                    df_sauvegarde.to_excel(NOM_FICHIER_FIXE, index=False)
+                    df_sauvegarde.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
 
                 # Grille interactive : uniquement les créneaux occupés par
                 # les enseignants sélectionnés (df_f_complet, non filtré
@@ -13509,7 +13585,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                     for colonne_technique in ["h_norm", "j_norm", "_type_affichage_admin"]:
                         if colonne_technique in df_sauvegarde.columns:
                             df_sauvegarde = df_sauvegarde.drop(columns=[colonne_technique])
-                    df_sauvegarde.to_excel(NOM_FICHIER_FIXE, index=False)
+                    df_sauvegarde.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
 
                 def _info_ligne_edt(idx_ligne):
                     """Retourne une description courte de la ligne (pour les confirmations)."""
@@ -13988,7 +14064,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                 if colonne_technique in df_retour_dnd.columns:
                                     df_retour_dnd = df_retour_dnd.drop(columns=[colonne_technique])
                             try:
-                                df_retour_dnd.to_excel(NOM_FICHIER_FIXE, index=False)
+                                df_retour_dnd.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
                                 st.session_state["edt_dnd_annuler"] = None
                                 st.session_state["edt_dnd_dernier_deplace"] = None
                                 st.session_state["edt_dnd_message"] = (
@@ -14294,7 +14370,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                      nouvelle_ligne],
                                     ignore_index=True
                                 )
-                                global_df_tmp.to_excel(NOM_FICHIER_FIXE, index=False)
+                                global_df_tmp.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
                                 st.success(
                                     f"\u2705 Ajout\u00e9 : {ajout_enseignement} "
                                     f"({ajout_jour} \u2014 {ajout_horaire})"
@@ -14623,7 +14699,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                         ],
                                         ignore_index=True,
                                     )
-                                    global_df_dup.to_excel(NOM_FICHIER_FIXE, index=False)
+                                    global_df_dup.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
                                     st.success(
                                         f"✅ {len(lignes_dupliquees)} enseignement(s) "
                                         f"dupliqué(s) vers {dup_dest_jour} — "
@@ -14808,7 +14884,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                         ],
                                         ignore_index=True,
                                     )
-                                    global_df_charge.to_excel(NOM_FICHIER_FIXE, index=False)
+                                    global_df_charge.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
                                     st.success(
                                         f"✅ {len(lignes_valides_chargees)} enseignement(s) "
                                         f"généré(s) dans {chargement_dest_jour} — "
@@ -16469,7 +16545,7 @@ td{{word-wrap:break-word;}}
                                         df_a_sauvegarder = df_a_sauvegarder.drop(
                                             columns=[colonne_technique]
                                         )
-                                df_a_sauvegarder.to_excel(chemin_excel_source, index=False)
+                                df_a_sauvegarder.pipe(_ecrire_excel_semestre, chemin_excel_source)
                                 sauvegarde_locale_ok = True
                             except Exception as erreur_locale:
                                 erreur_sauvegarde_locale = erreur_locale
@@ -18332,7 +18408,7 @@ td,th{{border:1px solid #cbd5e1;padding:6px;word-wrap:break-word;}}
             if c1.button("💾 Sauvegarder", use_container_width=True):
                 st.session_state.df_admin = edited
                 try:
-                    edited.to_excel(NOM_FICHIER_FIXE, index=False)
+                    edited.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
                     st.success("✅ Sauvegardé !")
                 except Exception as e:
                     st.error(f"Erreur sauvegarde : {e}")
@@ -26670,7 +26746,7 @@ st.markdown(f"""
 
 # --- CHARGEMENT DES DONNÉES ---
 NOM_FICHIER_FIXE = FILE_EDT
-df = None
+df = df if isinstance(df, pd.DataFrame) else None
 
 def normalize(s):
     if not s or s == "Non défini": 
@@ -31095,7 +31171,7 @@ if is_admin and mode_view == "✍️ Éditeur de données":
                 columns=["h_norm", "j_norm", "_type_affichage_admin", "Chevauchement"],
                 errors="ignore"
             )
-            _df_export.to_excel(NOM_FICHIER_FIXE, index=False)
+            _df_export.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
 
             st.session_state.df_admin = _admin_apres
             df = _df_maitre
@@ -31567,7 +31643,7 @@ if is_admin and mode_view == "✍️ Éditeur de données":
                 _df_save_admin.drop(
                     columns=["h_norm", "j_norm", "_type_affichage_admin", "Chevauchement"],
                     errors="ignore"
-                ).to_excel(NOM_FICHIER_FIXE, index=False)
+                ).pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
                 st.success("✅ Modifications enregistrées dans le fichier EDT source.")
                 st.balloons()
                 st.rerun()
@@ -37786,8 +37862,7 @@ def _au_repartir_equilibre(effectif, lieux):
 
 
 @st.cache_data(show_spinner=False)
-def _au_lire_excel_cache(chemin, mtime):
-    _feuille = FEUILLE_ENS if os.path.abspath(str(chemin)) == os.path.abspath(FILE_ENS) else 0
+def _au_lire_excel_cache(chemin, mtime, _feuille=0):
     d = pd.read_excel(chemin, sheet_name=_feuille)
     d.columns = [str(c).strip() for c in d.columns]
     return d
@@ -37797,7 +37872,8 @@ def _au_lire_excel(chemin):
     if not chemin or not os.path.exists(chemin):
         return pd.DataFrame()
     try:
-        return _au_lire_excel_cache(chemin, os.path.getmtime(chemin)).copy()
+        _feuille_au = FEUILLE_ENS if os.path.abspath(str(chemin)) == os.path.abspath(FILE_ENS) else 0
+        return _au_lire_excel_cache(chemin, os.path.getmtime(chemin), _feuille_au).copy()
     except Exception:
         return pd.DataFrame()
 
