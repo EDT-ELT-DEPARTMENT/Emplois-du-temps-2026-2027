@@ -1328,16 +1328,118 @@ def _afficher_banniere_faculte(chemin_ge, cle):
             st.image(str(code), use_container_width=True)
 
 FILE_ETUDIANTS = str(_BASE_DIR / "Liste des étudiants_2026-2027.xlsx")
-FILE_EDT = str(
-    _BASE_DIR / (
-        "dataEDT-ELT-S1-2027.xlsx"
-        if (_BASE_DIR / "dataEDT-ELT-S1-2027.xlsx").exists()
-        else "dataEDT-ELT-S1-2027(1).xlsx"
+# =============================================================================
+# CHOIX DU SEMESTRE (écran de départ) ET FICHIERS SOURCES ASSOCIÉS
+# =============================================================================
+FICHIER_ENS_MIXTE = "Permanents-Vacataires-ELT2-2026-2027_S1 & S2.xlsx"
+FICHIER_ENS_S1_ANCIEN = "Permanents-Vacataires-ELT2-2026-2027.xlsx"
+
+SEMESTRES_CONFIG = {
+    "Semestre 01": {
+        "code": "S1",
+        "fichiers_edt": ["dataEDT-ELT-S1-2027.xlsx", "dataEDT-ELT-S1-2027(1).xlsx"],
+        "fichiers_ens": [FICHIER_ENS_MIXTE, FICHIER_ENS_S1_ANCIEN],
+        "feuille_ens": "S1",
+        "table_edt": "edt_data",
+    },
+    "Semestre 02": {
+        "code": "S2",
+        "fichiers_edt": ["dataEDT-ELT-S2-2026.xlsx"],
+        "fichiers_ens": [FICHIER_ENS_MIXTE],
+        "feuille_ens": "S2",
+        "table_edt": "edt_data_s2",
+    },
+}
+
+
+def _premier_fichier_existant(noms):
+    """Retourne le chemin du premier fichier présent dans le dépôt (sinon le premier nom)."""
+    for nom in noms:
+        if (_BASE_DIR / nom).exists():
+            return str(_BASE_DIR / nom)
+    return str(_BASE_DIR / noms[0])
+
+
+def _nom_feuille_excel(chemin, souhaitee):
+    """Trouve la feuille voulue (S1 / S2) sans tenir compte de la casse ni des espaces.
+    Retourne 0 (première feuille) si le classeur n'a pas de feuille portant ce nom."""
+    try:
+        feuilles = pd.ExcelFile(chemin).sheet_names
+    except Exception:
+        return 0
+    cible = re.sub(r"[^a-z0-9]", "", str(souhaitee).casefold())
+    for f in feuilles:
+        if re.sub(r"[^a-z0-9]", "", str(f).casefold()) == cible:
+            return f
+    for f in feuilles:
+        if cible and cible in re.sub(r"[^a-z0-9]", "", str(f).casefold()):
+            return f
+    return 0
+
+
+def _choisir_semestre():
+    """Affiche le choix Semestre 01 / Semestre 02 tant qu'il n'est pas fait."""
+    if st.session_state.get("semestre_choisi") in SEMESTRES_CONFIG:
+        return
+    st.markdown("## 📅 Choix du semestre")
+    st.caption("Sélectionnez le semestre : la plateforme utilisera alors les fichiers sources correspondants.")
+    choix = st.radio(
+        "Semestre",
+        list(SEMESTRES_CONFIG.keys()),
+        index=0,
+        key="radio_choix_semestre",
+        horizontal=True,
     )
-)
-FILE_ENS = str(_BASE_DIR / "Permanents-Vacataires-ELT2-2026-2027.xlsx")
+    if st.button("✅ Valider et entrer", key="btn_valider_semestre", type="primary"):
+        st.session_state["semestre_choisi"] = choix
+        st.rerun()
+    st.stop()
+
+
+_choisir_semestre()
+
+SEMESTRE_LIBELLE = st.session_state["semestre_choisi"]
+_CFG_SEM = SEMESTRES_CONFIG[SEMESTRE_LIBELLE]
+SEMESTRE_CODE = _CFG_SEM["code"]
+TABLE_EDT_DATA = _CFG_SEM["table_edt"]
+
+FILE_EDT = _premier_fichier_existant(_CFG_SEM["fichiers_edt"])
+FILE_ENS = _premier_fichier_existant(_CFG_SEM["fichiers_ens"])
+FEUILLE_ENS = _nom_feuille_excel(FILE_ENS, _CFG_SEM["feuille_ens"])
 NOM_FICHIER_FIXE = FILE_EDT
 NOM_FICHIER_CONTACTS = FILE_ENS
+
+def _appliquer_semestre(libelle):
+    """Bascule la plateforme vers le semestre demandé et purge les données propres au semestre."""
+    st.session_state["semestre_choisi"] = libelle
+    for _cle in list(st.session_state.keys()):
+        if str(_cle).startswith(("_edt_data_cache", "pdf_all")):
+            st.session_state.pop(_cle, None)
+    try:
+        st.cache_data.clear()
+    except Exception:
+        pass
+
+
+def _widget_bascule_semestre(cle):
+    """Sélecteur de semestre affiché dans les espaces Administrateur, Enseignant et Étudiant."""
+    options = list(SEMESTRES_CONFIG.keys())
+    choix = st.selectbox(
+        "📅 Semestre",
+        options,
+        index=options.index(SEMESTRE_LIBELLE),
+        key=cle,
+        help="Basculer entre le Semestre 01 et le Semestre 02 : les fichiers sources et l'EDT changent aussitôt.",
+    )
+    if choix != SEMESTRE_LIBELLE:
+        _appliquer_semestre(choix)
+        st.rerun()
+
+
+APP_TITLE = APP_TITLE.replace("EDTs-S1-2026", f"EDTs-{SEMESTRE_CODE}-2026")
+
+with st.sidebar:
+    _widget_bascule_semestre("bascule_semestre_sidebar")
 
 # ============================================================
 # FICHIER PARTAGÉ DE SECOURS POUR LES DEMANDES EDT
@@ -3615,7 +3717,7 @@ def run_Assiduité_apercu(preview_teacher=None, preview_student=None):
             st.error(f"❌ Erreur de chargement EDT : {e}")
             return
         try:
-            df_ens = lire_excel_robuste(FILE_ENS, sheet_name=0)
+            df_ens = lire_excel_robuste(FILE_ENS, sheet_name=FEUILLE_ENS)
             df_ens.columns = df_ens.columns.str.strip()
         except Exception as e:
             st.error(f"❌ Erreur de chargement enseignants : {e}")
@@ -6978,7 +7080,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
             st.error(f"❌ Erreur de chargement EDT : {e}")
             return
         try:
-            df_ens = lire_excel_robuste(FILE_ENS, sheet_name=0)
+            df_ens = lire_excel_robuste(FILE_ENS, sheet_name=FEUILLE_ENS)
             df_ens.columns = df_ens.columns.str.strip()
         except Exception as e:
             st.error(f"❌ Erreur de chargement enseignants : {e}")
@@ -11045,7 +11147,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
 
     if os.path.exists(NOM_FICHIER_CONTACTS):
         try:
-            df_contacts = pd.read_excel(NOM_FICHIER_CONTACTS)
+            df_contacts = pd.read_excel(NOM_FICHIER_CONTACTS, sheet_name=FEUILLE_ENS)
             df_contacts.columns = [str(c).strip() for c in df_contacts.columns]
             for _, row in df_contacts.iterrows():
                 nom_brut = str(row.get('NOM', '')).strip().upper()
@@ -16290,7 +16392,7 @@ td{{word-wrap:break-word;}}
                         # Lecture de la ligne source en ligne et appariement sur les
                         # sept champs métier avant toute mise à jour.
                         try:
-                            reponse_edt_cloud = supabase_edt.table("edt_data").select("*").execute()
+                            reponse_edt_cloud = supabase_edt.table(TABLE_EDT_DATA).select("*").execute()
                             lignes_edt_cloud = reponse_edt_cloud.data or []
                         except Exception as erreur_cloud:
                             raise RuntimeError(
@@ -16321,7 +16423,7 @@ td{{word-wrap:break-word;}}
                         try:
                             if ligne_cloud_cible.get("id") is not None:
                                 # L'identifiant évite de modifier d'autres lignes similaires.
-                                supabase_edt.table("edt_data").update({
+                                supabase_edt.table(TABLE_EDT_DATA).update({
                                     "Lieu": str(nouveau_lieu)
                                 }).eq("id", ligne_cloud_cible["id"]).execute()
                             else:
@@ -16332,7 +16434,7 @@ td{{word-wrap:break-word;}}
                                         "Plusieurs lignes identiques sont présentes en ligne et aucun identifiant "
                                         "unique n'est disponible. Mise à jour automatique annulée par sécurité."
                                     )
-                                requete_update = supabase_edt.table("edt_data").update({
+                                requete_update = supabase_edt.table(TABLE_EDT_DATA).update({
                                     "Lieu": str(nouveau_lieu)
                                 })
                                 for colonne in colonnes_cle_edt:
@@ -18358,7 +18460,7 @@ td,th{{border:1px solid #cbd5e1;padding:6px;word-wrap:break-word;}}
             st.markdown(f"""
                 <div style="background: linear-gradient(135deg, #1E3A8A, #3B82F6); padding: 20px; border-radius: 12px; color: white; margin-bottom: 20px;">
                     <h2 style="margin:0;">👤 {nom_aff}</h2>
-                    <p style="margin:5px 0 0 0; opacity:0.9;">Espace Personnel Enseignant - S1 2026-2027</p>
+                    <p style="margin:5px 0 0 0; opacity:0.9;">Espace Personnel Enseignant - {SEMESTRE_CODE} 2026-2027</p>
                 </div>
             """, unsafe_allow_html=True)
         with col_deco:
@@ -24766,13 +24868,13 @@ def render_download_hub(df_global, user_data, is_admin):
         st.divider()
         st.markdown("**🌍 Export Global (Admin)**")
         cg1, cg2, cg3, cg4 = st.columns(4)
-        pdf_g, _ = generate_pro_pdf(df_propre, "EDT GLOBAL S1-2027", "département d'Electrotechnique - Toutes promotions")
+        pdf_g, _ = generate_pro_pdf(df_propre, f"EDT GLOBAL {SEMESTRE_CODE}-2027", "département d'Electrotechnique - Toutes promotions")
         if pdf_g is not None:
-            cg1.download_button("📄 PDF Global", pdf_g, "EDT_GLOBAL_S1_2027.pdf", "application/pdf", use_container_width=True)
-        html_g = generate_pro_html(df_propre, "EDT Global S1-2027", "département d'Electrotechnique - FGE/UDL-SBA")
-        cg2.download_button("🌐 HTML Global", html_g, "EDT_GLOBAL_S1_2027.html", "text/html", use_container_width=True)
-        xlsx_g = generate_pro_excel(df_propre, "EDT Global S1-2027", "EDT_Global")
-        cg3.download_button("📊 Excel Global", xlsx_g, "EDT_GLOBAL_S1_2027.xlsx",
+            cg1.download_button("📄 PDF Global", pdf_g, f"EDT_GLOBAL_{SEMESTRE_CODE}_2027.pdf", "application/pdf", use_container_width=True)
+        html_g = generate_pro_html(df_propre, f"EDT Global {SEMESTRE_CODE}-2027", "département d'Electrotechnique - FGE/UDL-SBA")
+        cg2.download_button("🌐 HTML Global", html_g, f"EDT_GLOBAL_{SEMESTRE_CODE}_2027.html", "text/html", use_container_width=True)
+        xlsx_g = generate_pro_excel(df_propre, f"EDT Global {SEMESTRE_CODE}-2027", "EDT_Global")
+        cg3.download_button("📊 Excel Global", xlsx_g, f"EDT_GLOBAL_{SEMESTRE_CODE}_2027.xlsx",
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
         zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -24780,7 +24882,7 @@ def render_download_hub(df_global, user_data, is_admin):
                 zf.writestr("EDT_GLOBAL.pdf", pdf_g)
             zf.writestr("EDT_GLOBAL.html", html_g)
             zf.writestr("EDT_GLOBAL.xlsx", xlsx_g)
-        cg4.download_button("🗜️ Pack ZIP", zip_buffer.getvalue(), "Pack_EDT_GLOBAL_S1_2027.zip", "application/zip", use_container_width=True)
+        cg4.download_button("🗜️ Pack ZIP", zip_buffer.getvalue(), f"Pack_EDT_GLOBAL_{SEMESTRE_CODE}_2027.zip", "application/zip", use_container_width=True)
 
     st.divider()
 
@@ -25131,10 +25233,8 @@ st.markdown(f"""
 """, unsafe_allow_html=True)
 
 # --- CHARGEMENT DES DONNÉES ---
-NOM_FICHIER_FIXE = FILE_EDT if os.path.exists(FILE_EDT) else str(
-    Path(__file__).resolve().parent / "dataEDT-ELT-S1-2027(1).xlsx"
-)
-NOM_FICHIER_CONTACTS = "Permanents-Vacataires-ELT2-2026-2027.xlsx"
+NOM_FICHIER_FIXE = FILE_EDT
+NOM_FICHIER_CONTACTS = FILE_ENS
 
 df = None
 repertoire_source = {}        # Pour stocker les Emails : { "NOM": "email" }
@@ -25150,33 +25250,65 @@ def normalize(s):
 
 # --- ÉTAPE 2 : CHARGEMENT DEPUIS LA BASE DE DONNÉES (SUPABASE) ---
 def charger_donnees_supabase():
-    """Charge edt_data avec 3 tentatives, puis retombe sur la dernière copie valide
-    (mémoire de session ou fichier local) si Supabase est indisponible (ex. erreur 522)."""
+    """Charge l'EDT du semestre choisi (table dédiée), avec 2 tentatives, puis retombe sur
+    la dernière copie valide (mémoire de session ou fichier local) si Supabase est indisponible.
+    Pour le Semestre 02, une table vide est initialisée une seule fois depuis le fichier source."""
     import time as _time
     import tempfile as _tmp
-    _cache_fichier = os.path.join(_tmp.gettempdir(), "edt_data_cache.pkl")
+    _cle_session = f"_edt_data_cache_{SEMESTRE_CODE}"
+    _cache_fichier = os.path.join(_tmp.gettempdir(), f"edt_data_cache_{SEMESTRE_CODE}.pkl")
+    colonnes = ['Enseignements', 'Code', 'Enseignants', 'Horaire', 'Jours', 'Lieu', 'Promotion']
+
+    def _normaliser(df_n):
+        df_n['h_norm'] = df_n['Horaire'].apply(normalize)
+        df_n['j_norm'] = df_n['Jours'].apply(normalize)
+        return df_n
+
+    def _lire_fichier_semestre():
+        if not os.path.exists(FILE_EDT):
+            return None
+        df_f = pd.read_excel(FILE_EDT, dtype=str)
+        df_f.columns = [str(c).strip() for c in df_f.columns]
+        for c in colonnes:
+            if c not in df_f.columns:
+                df_f[c] = ""
+        return df_f[colonnes].fillna("")
+
     derniere_erreur = None
     for _essai in range(2):
         try:
-            reponse = supabase.table("edt_data").select("*").execute()
+            reponse = supabase.table(TABLE_EDT_DATA).select("*").execute()
             if reponse.data:
-                df_temp = pd.DataFrame(reponse.data)
-                df_temp['h_norm'] = df_temp['Horaire'].apply(normalize)
-                df_temp['j_norm'] = df_temp['Jours'].apply(normalize)
-                st.session_state["_edt_data_cache"] = df_temp
+                df_temp = _normaliser(pd.DataFrame(reponse.data))
+                st.session_state[_cle_session] = df_temp
                 try:
                     df_temp.to_pickle(_cache_fichier)
                 except Exception:
                     pass
                 return df_temp
-            colonnes = ['Enseignements', 'Code', 'Enseignants', 'Horaire', 'Jours', 'Lieu', 'Promotion']
+            if SEMESTRE_CODE == "S2":
+                df_fichier = _lire_fichier_semestre()
+                if df_fichier is not None and not df_fichier.empty:
+                    try:
+                        enregistrements = df_fichier.to_dict("records")
+                        for _i in range(0, len(enregistrements), 500):
+                            supabase.table(TABLE_EDT_DATA).insert(enregistrements[_i:_i + 500]).execute()
+                    except Exception as e_seed:
+                        derniere_erreur = e_seed
+                    df_temp = _normaliser(df_fichier.copy())
+                    st.session_state[_cle_session] = df_temp
+                    try:
+                        df_temp.to_pickle(_cache_fichier)
+                    except Exception:
+                        pass
+                    return df_temp
             return pd.DataFrame(columns=colonnes)
         except Exception as e:
             derniere_erreur = e
             _time.sleep(1)
 
     # Supabase injoignable : on utilise la dernière copie connue
-    copie = st.session_state.get("_edt_data_cache")
+    copie = st.session_state.get(_cle_session)
     if copie is None:
         try:
             copie = pd.read_pickle(_cache_fichier)
@@ -25186,6 +25318,12 @@ def charger_donnees_supabase():
         st.warning("⚠️ Base de données momentanément injoignable (Supabase). "
                    "Affichage de la dernière version enregistrée — les modifications peuvent ne pas être sauvegardées.")
         return copie
+
+    if SEMESTRE_CODE == "S2":
+        df_fichier = _lire_fichier_semestre()
+        if df_fichier is not None:
+            st.warning("⚠️ Supabase injoignable : l'EDT du Semestre 02 est lu directement depuis le fichier source.")
+            return _normaliser(df_fichier.copy())
 
     st.error("🔌 La base de données Supabase ne répond pas pour le moment (erreur de connexion / timeout). "
              "Ce n'est pas un problème de l'application : réessayez dans quelques minutes.")
@@ -25211,7 +25349,7 @@ repertoire_telephones = {}
 repertoire_departements_affiliation = {}
 df_contacts = None
 
-NOM_FICHIER_CONTACTS = "Permanents-Vacataires-ELT2-2026-2027.xlsx"
+NOM_FICHIER_CONTACTS = FILE_ENS
 
 def extraire_nom_famille(nom_complet):
     """Extrait le nom de famille (premier mot) pour la correspondance."""
@@ -25221,7 +25359,7 @@ def extraire_nom_famille(nom_complet):
 
 if os.path.exists(NOM_FICHIER_CONTACTS):
     try:
-        df_contacts = pd.read_excel(NOM_FICHIER_CONTACTS)
+        df_contacts = pd.read_excel(NOM_FICHIER_CONTACTS, sheet_name=FEUILLE_ENS)
         df_contacts.columns = [str(c).strip() for c in df_contacts.columns]
         _cols_aff_norm = {}
         for _col_aff in df_contacts.columns:
@@ -26531,7 +26669,7 @@ st.markdown(f"""
 """, unsafe_allow_html=True)
 
 # --- CHARGEMENT DES DONNÉES ---
-NOM_FICHIER_FIXE = "dataEDT-ELT-S1-2027.xlsx"
+NOM_FICHIER_FIXE = FILE_EDT
 df = None
 
 def normalize(s):
@@ -30368,6 +30506,11 @@ with st.container():
         portail = ""
         mode_view = "Personnel"
 
+    # Bascule Semestre 01 / Semestre 02 : disponible pour l'administrateur, l'enseignant et l'étudiant.
+    _col_sem_nav, _col_sem_vide = st.columns([1, 3])
+    with _col_sem_nav:
+        _widget_bascule_semestre("bascule_semestre_nav")
+
     # Le bouton Accueil réinitialise la liste globale sur sa première entrée.
     def _reinitialiser_categorie_navigation(_key=_nav_global_key, _options=_navigation_globale):
         if _options:
@@ -30633,7 +30776,7 @@ if portail == "📊 Statistiques & Données" and is_admin:
 
                     # Titre fusionné
                     ws.merge_range(0, 0, 0, len(df_bilan.columns)-1, 
-                                  "BILAN GLOBAL DES HEURES SUPPLÉMENTAIRES — S1 2026-2027", title_fmt)
+                                  f"BILAN GLOBAL DES HEURES SUPPLÉMENTAIRES — {SEMESTRE_CODE} 2026-2027", title_fmt)
                     ws.merge_range(1, 0, 1, len(df_bilan.columns)-1, 
                                   "Charge standard : 7.0 eq/h | Poste supérieur : décharge 3.5 eq/h, seuil 3.5 eq/h",
                                   wb.add_format({'italic': True, 'align': 'center', 'font_size': 10}))
@@ -30838,7 +30981,7 @@ if is_admin and mode_view == "✍️ Éditeur de données":
                     
                     try:
                         # 1. Envoi à la base de données Cloud
-                        supabase.table("edt_data").insert(nouvelle_ligne_db).execute()
+                        supabase.table(TABLE_EDT_DATA).insert(nouvelle_ligne_db).execute()
                         
                         st.success(f"✅ Félicitations ! Le cours de {n_ensg} pour la promotion {n_promo} est désormais enregistré dans la base de données Cloud.")
                         
@@ -36549,7 +36692,7 @@ def run_programmation_examens():
     promos = sorted(mpp.keys(), key=_pe_cle_nat)
     _pe_ui_architecture(store, params, promos, df_edt, dept, dtag)
     try:
-        _fp = str(_BASE_DIR / "Permanents-Vacataires-ELT2-2026-2027.xlsx")
+        _fp = FILE_ENS
         _pers = _au_personnel(_au_lire_excel(_fp), dept, _pe_index_departements(df_edt)[0] if dept else {})[0]
     except Exception:
         _pers = {}
@@ -37644,7 +37787,8 @@ def _au_repartir_equilibre(effectif, lieux):
 
 @st.cache_data(show_spinner=False)
 def _au_lire_excel_cache(chemin, mtime):
-    d = pd.read_excel(chemin)
+    _feuille = FEUILLE_ENS if os.path.abspath(str(chemin)) == os.path.abspath(FILE_ENS) else 0
+    d = pd.read_excel(chemin, sheet_name=_feuille)
     d.columns = [str(c).strip() for c in d.columns]
     return d
 
@@ -40684,10 +40828,10 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
 
     # ── Sources ────────────────────────────────────────────────────────────
     fichier_examens = str(_BASE_DIR / "surveillances_2027.xlsx")
-    fichier_personnel = str(_BASE_DIR / "Permanents-Vacataires-ELT2-2026-2027.xlsx")
-    fichier_edt = str(_BASE_DIR / "dataEDT-ELT-S1-2027.xlsx")
+    fichier_personnel = FILE_ENS
+    fichier_edt = FILE_EDT
     if not os.path.exists(fichier_edt):
-        fichier_edt = str(_BASE_DIR / "dataEDT-ELT-S1-2027(1).xlsx")
+        fichier_edt = FILE_EDT
     df_personnel = _au_lire_excel(fichier_personnel)
     df_edt_exam = _au_lire_excel(fichier_edt)
     df_etu_src = _au_lire_excel(FILE_ETUDIANTS)
@@ -46156,19 +46300,19 @@ if df is not None:
 
         base_stats = Path(__file__).resolve().parent
         df_stats_edt, source_edt_stats = _stats_load_excel([
-            base_stats / "dataEDT-ELT-S1-2027.xlsx",
-            base_stats / "dataEDT-ELT-S1-2027(1).xlsx",
+            Path(FILE_EDT),
+            Path(FILE_EDT),
             globals().get("FILE_EDT"), globals().get("NOM_FICHIER_FIXE"),
-            Path.cwd() / "dataEDT-ELT-S1-2027(1).xlsx"
+            Path(FILE_EDT)
         ])
         df_stats_etu, source_etu_stats = _stats_load_excel([
             base_stats / "Liste des étudiants_2026-2027.xlsx",
             globals().get("FILE_ETUDIANTS")
         ])
         df_stats_ens, source_ens_stats = _stats_load_excel([
-            base_stats / "Permanents-Vacataires-ELT2-2026-2027.xlsx",
+            Path(FILE_ENS),
             globals().get("FILE_ENS"), globals().get("NOM_FICHIER_CONTACTS")
-        ], sheet_name="Permanents-Vacataires")
+        ], sheet_name=FEUILLE_ENS)
 
         if df_stats_edt.empty:
             st.error("Le fichier source de l'emploi du temps est introuvable ou illisible. Vérifiez le fichier Excel EDT.")
@@ -47536,10 +47680,10 @@ if df is not None:
         # CHARGEMENT DES SOURCES : examens, personnel et EDT pédagogique
         # ------------------------------------------------------------------
         fichier_examens = str(_BASE_DIR / "surveillances_2027.xlsx")
-        fichier_personnel = str(_BASE_DIR / "Permanents-Vacataires-ELT2-2026-2027.xlsx")
-        fichier_edt = str(_BASE_DIR / "dataEDT-ELT-S1-2027.xlsx")
+        fichier_personnel = FILE_ENS
+        fichier_edt = FILE_EDT
         if not os.path.exists(fichier_edt):
-            fichier_edt = str(_BASE_DIR / "dataEDT-ELT-S1-2027(1).xlsx")
+            fichier_edt = FILE_EDT
 
         # Source des épreuves : programmation par promotion (module « Programmation des
         # examens ») ou fichier surveillances_2027.xlsx.
@@ -49437,7 +49581,7 @@ if df is not None:
                             nb_tp = df_mail['Enseignements'].str.contains('TP', case=False).sum()
 
                             msg = MIMEMultipart()
-                            msg['Subject'] = f"Votre Emploi du Temps S1-2027 - {row['Enseignant']}"
+                            msg['Subject'] = f"Votre Emploi du Temps {SEMESTRE_CODE}-2027 - {row['Enseignant']}"
                             
                             # --- CORRECTION DES EN-TÊTES ---
                             msg['From'] = f"{nom_affichage} <{expediteur_email}>"
@@ -49454,7 +49598,7 @@ if df is not None:
                                 <p>Sallem M./Mme <b>{row['Enseignant']}</b>,</p>
                                 
                                 <div style="background-color: #f8f9fa; padding: 10px; border: 1px solid #dee2e6; border-radius: 5px; margin-bottom: 15px;">
-                                    <b>📊 Récapitulatif de votre charge (S1-2027) :</b><br>
+                                    <b>📊 Récapitulatif de votre charge ({SEMESTRE_CODE}-2027) :</b><br>
                                     <ul>
                                         <li>Nombre de Cours : <b>{nb_cours}</b></li>
                                         <li>Nombre de TD : <b>{nb_td}</b></li>
@@ -50266,7 +50410,7 @@ if is_admin and portail == "👥 Portail Enseignants":
                 nb_tp = df_mail['Enseignements'].str.contains('TP', case=False).sum()
     
                 msg = MIMEMultipart()
-                msg['Subject'] = f"Votre Emploi du Temps S1-2027 - {nom_ens}"
+                msg['Subject'] = f"Votre Emploi du Temps {SEMESTRE_CODE}-2027 - {nom_ens}"
                 msg['From'] = f"département d'Électrotechnique <{EMAIL_EXPEDITEUR}>"
                 msg['To'] = email_ens
     
@@ -53416,7 +53560,7 @@ def run_edt_intelligent():
     nom_ens_connecte = user.get("nom_officiel", "") if user else ""
 
     base_dir = Path(__file__).parent.resolve()
-    fichier_edt = str(base_dir / "dataEDT-ELT-S1-2027.xlsx")
+    fichier_edt = FILE_EDT
 
     df_edt = pd.DataFrame()
     source_ok = False
@@ -53431,7 +53575,7 @@ def run_edt_intelligent():
             st.error(f"❌ Erreur lecture : {e}")
     else:
         st.warning(f"⚠️ Fichier non trouvé dans `{base_dir}`")
-        uploaded = st.file_uploader("Uploader dataEDT-ELT-S1-2027.xlsx", type=["xlsx", "xls"], key="edt_upload_global")
+        uploaded = st.file_uploader(f"Uploader {os.path.basename(FILE_EDT)}", type=["xlsx", "xls"], key="edt_upload_global")
         if uploaded:
             df_edt = pd.read_excel(uploaded)
             source_ok = True
@@ -53548,7 +53692,7 @@ if portail == "📚 Répertoire des Matières":
 
     # ── Chargement des données EDT ──
     _base = Path(__file__).parent.resolve()
-    _fichier_edt = str(_base / "dataEDT-ELT-S1-2027.xlsx")
+    _fichier_edt = FILE_EDT
 
     df_matieres_src = pd.DataFrame()
     if os.path.exists(_fichier_edt):
@@ -54586,7 +54730,7 @@ if portail == "🎓 Répertoire Étudiants" and is_admin:
 
     # ── Chargement des fichiers sources ──
     _base_rep = Path(__file__).parent.resolve()
-    _fichier_edt_rep = str(_base_rep / "dataEDT-ELT-S1-2027.xlsx")
+    _fichier_edt_rep = FILE_EDT
     _fichier_etu_rep = str(_base_rep / "Liste des étudiants_2026-2027.xlsx")
 
     df_edt_rep = pd.DataFrame()
@@ -56258,7 +56402,7 @@ if portail == "👥 Portail Enseignants" and is_admin and df_contacts is not Non
     for _chemin_departement in (
         globals().get("NOM_FICHIER_FIXE"),
         globals().get("FILE_EDT"),
-        str(Path(__file__).parent.resolve() / "dataEDT-ELT-S1-2027.xlsx"),
+        FILE_EDT,
     ):
         if _chemin_departement:
             _chemin_departement = str(_chemin_departement)
@@ -56386,7 +56530,7 @@ if portail == "👥 Portail Enseignants" and is_admin and df_contacts is not Non
         for _chemin_possible in (
             globals().get("FILE_EDT"),
             globals().get("NOM_FICHIER_FIXE"),
-            str(Path(__file__).parent.resolve() / "dataEDT-ELT-S1-2027.xlsx"),
+            FILE_EDT,
         ):
             if _chemin_possible and _chemin_possible not in _chemins_edt_repli:
                 _chemins_edt_repli.append(_chemin_possible)
