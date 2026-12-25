@@ -12114,67 +12114,90 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                         return "COURS" if "COURS" in c else ("TD" if "TD" in c else "TP")
 
                     def _rp_calculer():
+                        # Règles de l'application : _noms_enseignants_edt, _promos_seance_edt,
+                        # _groupe_seance_edt / _groupes_en_conflit_edt (G / SG), _lieu_controle_edt,
+                        # _minutes_horaire_edt (mêmes règles que le glisser-déposer de l'EDT individuel).
                         d_ens = df_f_complet.copy()
+                        idx_ens = set(d_ens.index)
+                        a_j_norm = "j_norm" in df.columns
+                        a_h_norm = "h_norm" in df.columns
+
+                        def _rec(r, jour_n, plage, h_norm):
+                            return {
+                                "jour": jour_n, "plage": plage, "h_norm": h_norm,
+                                "ens_n": str(r.get("Enseignements", "")).strip().upper(),
+                                "lieu_n": str(r.get("Lieu", "")).strip().upper(),
+                                "lieu_ok": _lieu_controle_edt(r.get("Lieu", "")),
+                                "profs": _noms_enseignants_edt(r.get("Enseignants", "")),
+                                "promos": _promos_seance_edt(r.get("Promotion", "")),
+                                "grp": _groupe_seance_edt(r.get("Enseignements", "")),
+                            }
+
+                        autres = {}
+                        for i_a, r_a in df.iterrows():
+                            if i_a in idx_ens:
+                                continue
+                            jn = r_a["j_norm"] if a_j_norm else normalize(r_a.get("Jours", ""))
+                            hn = r_a["h_norm"] if a_h_norm else normalize(r_a.get("Horaire", ""))
+                            autres.setdefault(jn, []).append(
+                                _rec(r_a, jn, _minutes_horaire_edt(r_a.get("Horaire", "")), hn)
+                            )
+
+                        def _se_recouvrent(o, plage, h_norm):
+                            if plage is not None and o["plage"] is not None:
+                                return o["plage"][0] < plage[1] and plage[0] < o["plage"][1]
+                            return o["h_norm"] == h_norm
+
+                        def _conflit_rec(rec, candidats):
+                            for o in candidats:
+                                if not _se_recouvrent(o, rec["plage"], rec["h_norm"]):
+                                    continue
+                                if o["ens_n"] == rec["ens_n"] and o["lieu_n"] == rec["lieu_n"]:
+                                    continue  # même séance (ex. cours commun à plusieurs promotions)
+                                if rec["profs"] & o["profs"]:
+                                    return True
+                                if rec["lieu_ok"] and o["lieu_n"] == rec["lieu_n"]:
+                                    return True
+                                if rec["promos"] & o["promos"] and _groupes_en_conflit_edt(rec["grp"], o["grp"]):
+                                    return True
+                            return False
+
                         groupes = {}
                         for idx_g, r_g in d_ens.iterrows():
                             cle_g = (str(r_g["Enseignements"]).strip(), str(r_g["Code"]).strip(), r_g["j_norm"], r_g["h_norm"])
                             groupes.setdefault(cle_g, []).append(idx_g)
-
-                        autres = df.drop(index=d_ens.index, errors="ignore")
-                        autres_par_jour = {}
-                        for _, r_a in autres.iterrows():
-                            lab_h = map_h.get(r_a.get("h_norm"), str(r_a.get("Horaire", "")).strip())
-                            lab_j = r_a.get("j_norm")
-                            iv_a = _rp_interval(lab_h)
-                            if iv_a[0] >= 99 * 60:
-                                continue
-                            autres_par_jour.setdefault(lab_j, []).append((
-                                iv_a,
-                                str(r_a.get("Lieu", "")).strip().casefold() if _rp_valide(r_a.get("Lieu", "")) else None,
-                                str(r_a.get("Promotion", "")).strip().casefold() if _rp_valide(r_a.get("Promotion", "")) else None,
-                                _rp_type(r_a.get("Code", "")),
-                            ))
 
                         infos = []
                         for cle_g, idxs in groupes.items():
                             r0 = d_ens.loc[idxs[0]]
                             lab_h = map_h.get(r0["h_norm"], str(r0["Horaire"]).strip())
                             lab_j = map_j.get(r0["j_norm"], str(r0["Jours"]).strip())
-                            iv = _rp_interval(lab_h)
-                            movable = (lab_j in jours_list) and iv[0] < 99 * 60
-                            lignes = []
-                            for i_l in idxs:
-                                r_l = d_ens.loc[i_l]
-                                lignes.append((
-                                    str(r_l.get("Lieu", "")).strip().casefold() if _rp_valide(r_l.get("Lieu", "")) else None,
-                                    str(r_l.get("Promotion", "")).strip().casefold() if _rp_valide(r_l.get("Promotion", "")) else None,
-                                ))
+                            plage = _minutes_horaire_edt(lab_h)
+                            lignes = [d_ens.loc[i_l] for i_l in idxs]
                             infos.append({
                                 "cle": cle_g, "idxs": idxs, "type": _rp_type(r0["Code"]),
                                 "ens": str(r0["Enseignements"]).strip(),
-                                "promo": ", ".join(sorted({str(d_ens.loc[i].get("Promotion", "")).strip() for i in idxs} - {""})),
-                                "lieu": ", ".join(sorted({str(d_ens.loc[i].get("Lieu", "")).strip() for i in idxs} - {""})),
-                                "j": lab_j, "h": lab_h, "iv": iv, "dur": iv[1] - iv[0],
+                                "promo": ", ".join(sorted({str(r.get("Promotion", "")).strip() for r in lignes} - {""})),
+                                "lieu": ", ".join(sorted({str(r.get("Lieu", "")).strip() for r in lignes} - {""})),
+                                "j": lab_j, "h": lab_h, "iv": plage if plage else (99 * 60, 99 * 60),
+                                "dur": (plage[1] - plage[0]) if plage else 0,
                                 "j_norm": r0["j_norm"], "h_norm": r0["h_norm"],
-                                "movable": movable, "lignes": lignes,
+                                "movable": (lab_j in jours_list) and plage is not None,
+                                "lignes": lignes,
                             })
 
-                        def _conflit(info, j_lab, iv_new, places):
-                            j_n = normalize(j_lab)
-                            for p in places:
-                                if p["jour"] == j_lab and _rp_overlap(p["iv"], iv_new):
+                        def _recs_unite(g, jour_n, plage, h_norm):
+                            return [_rec(r, jour_n, plage, h_norm) for r in g["lignes"]]
+
+                        def _conflit_unite(g, jour_n, plage, h_norm, places):
+                            cand = autres.get(jour_n, []) + [p for p in places if p["jour"] == jour_n]
+                            for rec in _recs_unite(g, jour_n, plage, h_norm):
+                                if _conflit_rec(rec, cand):
                                     return True
-                            for (iv_a, lieu_a, promo_a, type_a) in autres_par_jour.get(j_n, []):
-                                if not _rp_overlap(iv_a, iv_new):
-                                    continue
-                                for (lieu_g, promo_g) in info["lignes"]:
-                                    if lieu_g and lieu_a and lieu_g == lieu_a:
-                                        return True
-                                    if promo_g and promo_a and promo_g == promo_a and ("COURS" in (type_a, info["type"])):
-                                        return True
                             return False
 
-                        slots_all = [(h, _rp_interval(h)) for h in horaires_list]
+                        slots_all = [(h, _minutes_horaire_edt(h)) for h in horaires_list]
+                        slots_all = [(h, iv) for h, iv in slots_all if iv is not None]
                         ordre_type = {"COURS": 0, "TD": 1, "TP": 2}
 
                         def _executer(jours_combo):
@@ -12185,13 +12208,14 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                 key=lambda g: (ordre_type[g["type"]], jours_list.index(g["j"]) if g["j"] in jours_list else 9, g["iv"][0])
                             )
                             for g in fixes:
-                                places.append({"jour": g["j"], "iv": g["iv"]})
+                                places.extend(_recs_unite(g, g["j_norm"], _minutes_horaire_edt(g["h"]), g["h_norm"]))
                                 plan[g["cle"]] = (g["j"], g["h"])
                             cap = _rp_math.ceil(len(mobiles) / max(1, len(jours_combo)))
                             cpt = {j: 0 for j in jours_combo}
                             for g in mobiles:
                                 cands = []
                                 for j in jours_combo:
+                                    j_n = normalize(j)
                                     for (h, iv_h) in slots_all:
                                         if iv_h[1] - iv_h[0] != g["dur"]:
                                             continue
@@ -12201,20 +12225,38 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                             continue
                                         if _rp_periode == "Après-midi seulement" and iv_h[0] < 12 * 60:
                                             continue
-                                        if _conflit(g, j, iv_h, places):
+                                        if _conflit_unite(g, j_n, iv_h, normalize(h), places):
                                             continue
-                                        est_actuel = (normalize(j) == g["j_norm"] and normalize(h) == g["h_norm"])
-                                        adj = any(p["jour"] == j and (p["iv"][1] == iv_h[0] or p["iv"][0] == iv_h[1]) for p in places)
+                                        est_actuel = (j_n == g["j_norm"] and normalize(h) == g["h_norm"])
+                                        adj = any(p["jour"] == j_n and p["plage"] is not None and
+                                                  (p["plage"][1] == iv_h[0] or p["plage"][0] == iv_h[1]) for p in places)
                                         cands.append(((cpt[j] >= cap, not est_actuel, -int(adj), cpt[j], iv_h[0], jours_list.index(j)), j, h, iv_h))
                                 if not cands:
                                     non_places.append(g)
+                                    places.extend(_recs_unite(g, g["j_norm"], _minutes_horaire_edt(g["h"]), g["h_norm"]))
+                                    plan[g["cle"]] = (g["j"], g["h"])
                                     continue
                                 _, j_ch, h_ch, iv_ch = min(cands, key=lambda c: c[0])
                                 cpt[j_ch] += 1
-                                places.append({"jour": j_ch, "iv": iv_ch})
+                                places.extend(_recs_unite(g, normalize(j_ch), iv_ch, normalize(h_ch)))
                                 plan[g["cle"]] = (j_ch, h_ch)
-                            deplaces = sum(1 for g in mobiles if g["cle"] in plan and (normalize(plan[g["cle"]][0]), normalize(plan[g["cle"]][1])) != (g["j_norm"], g["h_norm"]))
-                            return plan, non_places, deplaces
+                            non_cles = {g["cle"] for g in non_places}
+                            deplaces = sum(1 for g in mobiles if g["cle"] not in non_cles and
+                                           (normalize(plan[g["cle"]][0]), normalize(plan[g["cle"]][1])) != (g["j_norm"], g["h_norm"]))
+                            # conflits persistants des séances restées en place
+                            persistants = set()
+                            for g in non_places:
+                                autres_places = [p for p in places]
+                                for rec in _recs_unite(g, g["j_norm"], _minutes_horaire_edt(g["h"]), g["h_norm"]):
+                                    reste = [p for p in autres_places if p is not rec]
+                                    # on retire les enregistrements de la séance elle-même (même objet logique)
+                                    reste = [p for p in reste if not (p["ens_n"] == rec["ens_n"] and p["lieu_n"] == rec["lieu_n"]
+                                                                      and p["jour"] == rec["jour"] and p["plage"] == rec["plage"]
+                                                                      and p["grp"] == rec["grp"] and p["promos"] == rec["promos"])]
+                                    if _conflit_rec(rec, autres.get(g["j_norm"], []) + [p for p in reste if p["jour"] == g["j_norm"]]):
+                                        persistants.add(g["cle"])
+                                        break
+                            return plan, non_places, deplaces, persistants
 
                         charge_jour = {}
                         for g in infos:
@@ -12222,18 +12264,19 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                         meilleur = None
                         for combo in _rp_it.combinations(_rp_jours_ok, _rp_nb_jours):
                             combo = sorted(combo, key=lambda j: jours_list.index(j))
-                            plan, non_pl, dep = _executer(combo)
-                            score = (len(non_pl), dep, -sum(charge_jour.get(j, 0) for j in combo))
+                            plan, non_pl, dep, pers = _executer(combo)
+                            score = (len(non_pl), len(pers), dep, -sum(charge_jour.get(j, 0) for j in combo))
                             if meilleur is None or score < meilleur[0]:
-                                meilleur = (score, combo, plan, non_pl)
+                                meilleur = (score, combo, plan, non_pl, pers)
                         if meilleur is None:
                             return None
-                        _, combo, plan, non_pl = meilleur
+                        _, combo, plan, non_pl, pers = meilleur
                         lignes_res, moves = [], []
                         non_cles = {g["cle"] for g in non_pl}
                         for g in sorted(infos, key=lambda g: (jours_list.index(g["j"]) if g["j"] in jours_list else 9, g["iv"][0])):
                             if g["cle"] in non_cles:
-                                statut, nj, nh = "❌ Non placé (reste en place)", g["j"], g["h"]
+                                statut = "❌ Non placé — conflit persistant" if g["cle"] in pers else "❌ Non placé (reste en place)"
+                                nj, nh = g["j"], g["h"]
                             else:
                                 nj, nh = plan[g["cle"]]
                                 deplace = (normalize(nj), normalize(nh)) != (g["j_norm"], g["h_norm"])
@@ -44971,67 +45014,90 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
             return "COURS" if "COURS" in c else ("TD" if "TD" in c else "TP")
 
         def _rp_calculer():
+            # Règles de l'application : _noms_enseignants_edt, _promos_seance_edt,
+            # _groupe_seance_edt / _groupes_en_conflit_edt (G / SG), _lieu_controle_edt,
+            # _minutes_horaire_edt (mêmes règles que le glisser-déposer de l'EDT individuel).
             d_ens = df_ens.copy()
+            idx_ens = set(d_ens.index)
+            a_j_norm = "j_norm" in df.columns
+            a_h_norm = "h_norm" in df.columns
+
+            def _rec(r, jour_n, plage, h_norm):
+                return {
+                    "jour": jour_n, "plage": plage, "h_norm": h_norm,
+                    "ens_n": str(r.get("Enseignements", "")).strip().upper(),
+                    "lieu_n": str(r.get("Lieu", "")).strip().upper(),
+                    "lieu_ok": _lieu_controle_edt(r.get("Lieu", "")),
+                    "profs": _noms_enseignants_edt(r.get("Enseignants", "")),
+                    "promos": _promos_seance_edt(r.get("Promotion", "")),
+                    "grp": _groupe_seance_edt(r.get("Enseignements", "")),
+                }
+
+            autres = {}
+            for i_a, r_a in df.iterrows():
+                if i_a in idx_ens:
+                    continue
+                jn = r_a["j_norm"] if a_j_norm else normalize(r_a.get("Jours", ""))
+                hn = r_a["h_norm"] if a_h_norm else normalize(r_a.get("Horaire", ""))
+                autres.setdefault(jn, []).append(
+                    _rec(r_a, jn, _minutes_horaire_edt(r_a.get("Horaire", "")), hn)
+                )
+
+            def _se_recouvrent(o, plage, h_norm):
+                if plage is not None and o["plage"] is not None:
+                    return o["plage"][0] < plage[1] and plage[0] < o["plage"][1]
+                return o["h_norm"] == h_norm
+
+            def _conflit_rec(rec, candidats):
+                for o in candidats:
+                    if not _se_recouvrent(o, rec["plage"], rec["h_norm"]):
+                        continue
+                    if o["ens_n"] == rec["ens_n"] and o["lieu_n"] == rec["lieu_n"]:
+                        continue  # même séance (ex. cours commun à plusieurs promotions)
+                    if rec["profs"] & o["profs"]:
+                        return True
+                    if rec["lieu_ok"] and o["lieu_n"] == rec["lieu_n"]:
+                        return True
+                    if rec["promos"] & o["promos"] and _groupes_en_conflit_edt(rec["grp"], o["grp"]):
+                        return True
+                return False
+
             groupes = {}
             for idx_g, r_g in d_ens.iterrows():
                 cle_g = (str(r_g["Enseignements"]).strip(), str(r_g["Code"]).strip(), r_g["j_norm"], r_g["h_norm"])
                 groupes.setdefault(cle_g, []).append(idx_g)
-
-            autres = df.drop(index=d_ens.index, errors="ignore")
-            autres_par_jour = {}
-            for _, r_a in autres.iterrows():
-                lab_h = map_h.get(r_a.get("h_norm"), str(r_a.get("Horaire", "")).strip())
-                lab_j = r_a.get("j_norm")
-                iv_a = _rp_interval(lab_h)
-                if iv_a[0] >= 99 * 60:
-                    continue
-                autres_par_jour.setdefault(lab_j, []).append((
-                    iv_a,
-                    str(r_a.get("Lieu", "")).strip().casefold() if _rp_valide(r_a.get("Lieu", "")) else None,
-                    str(r_a.get("Promotion", "")).strip().casefold() if _rp_valide(r_a.get("Promotion", "")) else None,
-                    _rp_type(r_a.get("Code", "")),
-                ))
 
             infos = []
             for cle_g, idxs in groupes.items():
                 r0 = d_ens.loc[idxs[0]]
                 lab_h = map_h.get(r0["h_norm"], str(r0["Horaire"]).strip())
                 lab_j = map_j.get(r0["j_norm"], str(r0["Jours"]).strip())
-                iv = _rp_interval(lab_h)
-                movable = (lab_j in jours_list) and iv[0] < 99 * 60
-                lignes = []
-                for i_l in idxs:
-                    r_l = d_ens.loc[i_l]
-                    lignes.append((
-                        str(r_l.get("Lieu", "")).strip().casefold() if _rp_valide(r_l.get("Lieu", "")) else None,
-                        str(r_l.get("Promotion", "")).strip().casefold() if _rp_valide(r_l.get("Promotion", "")) else None,
-                    ))
+                plage = _minutes_horaire_edt(lab_h)
+                lignes = [d_ens.loc[i_l] for i_l in idxs]
                 infos.append({
                     "cle": cle_g, "idxs": idxs, "type": _rp_type(r0["Code"]),
                     "ens": str(r0["Enseignements"]).strip(),
-                    "promo": ", ".join(sorted({str(d_ens.loc[i].get("Promotion", "")).strip() for i in idxs} - {""})),
-                    "lieu": ", ".join(sorted({str(d_ens.loc[i].get("Lieu", "")).strip() for i in idxs} - {""})),
-                    "j": lab_j, "h": lab_h, "iv": iv, "dur": iv[1] - iv[0],
+                    "promo": ", ".join(sorted({str(r.get("Promotion", "")).strip() for r in lignes} - {""})),
+                    "lieu": ", ".join(sorted({str(r.get("Lieu", "")).strip() for r in lignes} - {""})),
+                    "j": lab_j, "h": lab_h, "iv": plage if plage else (99 * 60, 99 * 60),
+                    "dur": (plage[1] - plage[0]) if plage else 0,
                     "j_norm": r0["j_norm"], "h_norm": r0["h_norm"],
-                    "movable": movable, "lignes": lignes,
+                    "movable": (lab_j in jours_list) and plage is not None,
+                    "lignes": lignes,
                 })
 
-            def _conflit(info, j_lab, iv_new, places):
-                j_n = normalize(j_lab)
-                for p in places:
-                    if p["jour"] == j_lab and _rp_overlap(p["iv"], iv_new):
+            def _recs_unite(g, jour_n, plage, h_norm):
+                return [_rec(r, jour_n, plage, h_norm) for r in g["lignes"]]
+
+            def _conflit_unite(g, jour_n, plage, h_norm, places):
+                cand = autres.get(jour_n, []) + [p for p in places if p["jour"] == jour_n]
+                for rec in _recs_unite(g, jour_n, plage, h_norm):
+                    if _conflit_rec(rec, cand):
                         return True
-                for (iv_a, lieu_a, promo_a, type_a) in autres_par_jour.get(j_n, []):
-                    if not _rp_overlap(iv_a, iv_new):
-                        continue
-                    for (lieu_g, promo_g) in info["lignes"]:
-                        if lieu_g and lieu_a and lieu_g == lieu_a:
-                            return True
-                        if promo_g and promo_a and promo_g == promo_a and ("COURS" in (type_a, info["type"])):
-                            return True
                 return False
 
-            slots_all = [(h, _rp_interval(h)) for h in horaires_list]
+            slots_all = [(h, _minutes_horaire_edt(h)) for h in horaires_list]
+            slots_all = [(h, iv) for h, iv in slots_all if iv is not None]
             ordre_type = {"COURS": 0, "TD": 1, "TP": 2}
 
             def _executer(jours_combo):
@@ -45042,13 +45108,14 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
                     key=lambda g: (ordre_type[g["type"]], jours_list.index(g["j"]) if g["j"] in jours_list else 9, g["iv"][0])
                 )
                 for g in fixes:
-                    places.append({"jour": g["j"], "iv": g["iv"]})
+                    places.extend(_recs_unite(g, g["j_norm"], _minutes_horaire_edt(g["h"]), g["h_norm"]))
                     plan[g["cle"]] = (g["j"], g["h"])
                 cap = _rp_math.ceil(len(mobiles) / max(1, len(jours_combo)))
                 cpt = {j: 0 for j in jours_combo}
                 for g in mobiles:
                     cands = []
                     for j in jours_combo:
+                        j_n = normalize(j)
                         for (h, iv_h) in slots_all:
                             if iv_h[1] - iv_h[0] != g["dur"]:
                                 continue
@@ -45058,20 +45125,38 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
                                 continue
                             if _rp_periode == "Après-midi seulement" and iv_h[0] < 12 * 60:
                                 continue
-                            if _conflit(g, j, iv_h, places):
+                            if _conflit_unite(g, j_n, iv_h, normalize(h), places):
                                 continue
-                            est_actuel = (normalize(j) == g["j_norm"] and normalize(h) == g["h_norm"])
-                            adj = any(p["jour"] == j and (p["iv"][1] == iv_h[0] or p["iv"][0] == iv_h[1]) for p in places)
+                            est_actuel = (j_n == g["j_norm"] and normalize(h) == g["h_norm"])
+                            adj = any(p["jour"] == j_n and p["plage"] is not None and
+                                      (p["plage"][1] == iv_h[0] or p["plage"][0] == iv_h[1]) for p in places)
                             cands.append(((cpt[j] >= cap, not est_actuel, -int(adj), cpt[j], iv_h[0], jours_list.index(j)), j, h, iv_h))
                     if not cands:
                         non_places.append(g)
+                        places.extend(_recs_unite(g, g["j_norm"], _minutes_horaire_edt(g["h"]), g["h_norm"]))
+                        plan[g["cle"]] = (g["j"], g["h"])
                         continue
                     _, j_ch, h_ch, iv_ch = min(cands, key=lambda c: c[0])
                     cpt[j_ch] += 1
-                    places.append({"jour": j_ch, "iv": iv_ch})
+                    places.extend(_recs_unite(g, normalize(j_ch), iv_ch, normalize(h_ch)))
                     plan[g["cle"]] = (j_ch, h_ch)
-                deplaces = sum(1 for g in mobiles if g["cle"] in plan and (normalize(plan[g["cle"]][0]), normalize(plan[g["cle"]][1])) != (g["j_norm"], g["h_norm"]))
-                return plan, non_places, deplaces
+                non_cles = {g["cle"] for g in non_places}
+                deplaces = sum(1 for g in mobiles if g["cle"] not in non_cles and
+                               (normalize(plan[g["cle"]][0]), normalize(plan[g["cle"]][1])) != (g["j_norm"], g["h_norm"]))
+                # conflits persistants des séances restées en place
+                persistants = set()
+                for g in non_places:
+                    autres_places = [p for p in places]
+                    for rec in _recs_unite(g, g["j_norm"], _minutes_horaire_edt(g["h"]), g["h_norm"]):
+                        reste = [p for p in autres_places if p is not rec]
+                        # on retire les enregistrements de la séance elle-même (même objet logique)
+                        reste = [p for p in reste if not (p["ens_n"] == rec["ens_n"] and p["lieu_n"] == rec["lieu_n"]
+                                                          and p["jour"] == rec["jour"] and p["plage"] == rec["plage"]
+                                                          and p["grp"] == rec["grp"] and p["promos"] == rec["promos"])]
+                        if _conflit_rec(rec, autres.get(g["j_norm"], []) + [p for p in reste if p["jour"] == g["j_norm"]]):
+                            persistants.add(g["cle"])
+                            break
+                return plan, non_places, deplaces, persistants
 
             charge_jour = {}
             for g in infos:
@@ -45079,18 +45164,19 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
             meilleur = None
             for combo in _rp_it.combinations(_rp_jours_ok, _rp_nb_jours):
                 combo = sorted(combo, key=lambda j: jours_list.index(j))
-                plan, non_pl, dep = _executer(combo)
-                score = (len(non_pl), dep, -sum(charge_jour.get(j, 0) for j in combo))
+                plan, non_pl, dep, pers = _executer(combo)
+                score = (len(non_pl), len(pers), dep, -sum(charge_jour.get(j, 0) for j in combo))
                 if meilleur is None or score < meilleur[0]:
-                    meilleur = (score, combo, plan, non_pl)
+                    meilleur = (score, combo, plan, non_pl, pers)
             if meilleur is None:
                 return None
-            _, combo, plan, non_pl = meilleur
+            _, combo, plan, non_pl, pers = meilleur
             lignes_res, moves = [], []
             non_cles = {g["cle"] for g in non_pl}
             for g in sorted(infos, key=lambda g: (jours_list.index(g["j"]) if g["j"] in jours_list else 9, g["iv"][0])):
                 if g["cle"] in non_cles:
-                    statut, nj, nh = "❌ Non placé (reste en place)", g["j"], g["h"]
+                    statut = "❌ Non placé — conflit persistant" if g["cle"] in pers else "❌ Non placé (reste en place)"
+                    nj, nh = g["j"], g["h"]
                 else:
                     nj, nh = plan[g["cle"]]
                     deplace = (normalize(nj), normalize(nh)) != (g["j_norm"], g["h_norm"])
