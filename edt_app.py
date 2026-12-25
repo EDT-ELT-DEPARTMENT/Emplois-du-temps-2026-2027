@@ -463,6 +463,421 @@ def _lieux_libres_edt(df_all, idx_ligne, jour, horaire, lieu_actuel=""):
 # ═══════════════════════════════════════════════════════════════════════════
 # FONCTIONS UTILITAIRES : Demande EDT + Email Admin
 # ═══════════════════════════════════════════════════════════════════════════
+# EDT INDIVIDUEL : glisser-déposer d'un enseignement avec cellules vertes
+# (déplacement possible sans chevauchement d'enseignant, de lieu ni de promotion)
+# ═══════════════════════════════════════════════════════════════════════════
+_EDT_DND_INDIV_HTML = r"""<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  html, body { overflow: hidden; }
+  body { margin: 0; font-family: "Source Sans Pro", system-ui, "Segoe UI", Arial, sans-serif; font-size: 13px; color: #1e293b; background: transparent; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+  th { background: #1e3a8a; color: #fff; padding: 8px 4px; border: 1px solid #1e3a8a; font-size: 13px; }
+  th.h0 { width: 92px; }
+  td.h { background: #f1f5f9; font-weight: 600; text-align: center; vertical-align: middle; border: 1px solid #94a3b8; color: #1e293b; padding: 6px 4px; }
+  td.c { border: 1px solid #cbd5e1; vertical-align: top; padding: 4px; height: 70px; background: #ffffff; transition: background .12s; }
+  td.c.ok { background: #bbf7d0; outline: 2px solid #16a34a; outline-offset: -3px; cursor: pointer; }
+  td.c.ok.over { background: #4ade80; outline: 3px dashed #166534; }
+  td.c.ko { background: #f1f5f9; opacity: .6; }
+  td.c.src { outline: 3px solid #2563eb; outline-offset: -3px; }
+  .vide { color: #cbd5e1; font-size: 12px; text-align: center; padding-top: 14px; user-select: none; }
+  .carte { position: relative; display: flex; gap: 7px; align-items: flex-start; border-left: 3px solid var(--c); background: #f8fafc; border-radius: 4px; padding: 5px 6px; margin: 3px 0; cursor: grab; }
+  .carte.dragging { opacity: .35; }
+  .carte.sel { box-shadow: 0 0 0 2px #2563eb; background: #eff6ff; }
+  .carte:hover { background: #eef2ff; box-shadow: 0 1px 4px rgba(15,23,42,.18); }
+  .forme { flex: 0 0 18px; width: 18px; height: 18px; margin-top: 1px; }
+  .forme.tp { background: #dc2626; border-radius: 50%; }
+  .forme.cours { background: #2563eb; border-radius: 3px; }
+  .forme.td { background: #16a34a; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+  .forme.autre { background: #64748b; border-radius: 3px; }
+  .txt b { font-size: 13px; }
+  .txt small { color: #475569; display: block; }
+  .legende { font-size: 12px; color: #475569; margin: 0 0 6px 2px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .legende i { display: inline-block; width: 14px; height: 14px; vertical-align: -2px; margin-right: 4px; border-radius: 2px; }
+  .legende .l-ok { background: #bbf7d0; border: 2px solid #16a34a; }
+  .legende .l-ko { background: #e2e8f0; border: 1px solid #94a3b8; }
+  .legende .l-src { background: #fff; border: 3px solid #2563eb; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+  var ARGS = null, LAST = null, PENDING = null, lastH = 0, dragId = null, SEL = null;
+  function post(type, data) { window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data), "*"); }
+  function setValue(v) { post("streamlit:setComponentValue", { value: v, dataType: "json" }); }
+  function fit(force) {
+    var h = Math.ceil(document.getElementById("root").getBoundingClientRect().height) + 8;
+    if (force || Math.abs(h - lastH) >= 2) { lastH = h; post("streamlit:setFrameHeight", { height: h }); }
+  }
+  function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+  function nonce() { return Date.now() + "-" + Math.random().toString(36).slice(2, 8); }
+  function classe(t) { return t === "TP" ? "tp" : (t === "COURS" ? "cours" : (t === "TD" ? "td" : "autre")); }
+  function couleur(t) { return t === "TP" ? "#991b1b" : (t === "COURS" ? "#1e40af" : (t === "TD" ? "#166534" : "#475569")); }
+  function cle(j, h) { return j + "||" + h; }
+
+  function carte(it) {
+    return '<div class="carte" draggable="true" data-id="' + esc(it.id) + '" style="--c:' + couleur(it.type) + '">' +
+      '<div class="forme ' + classe(it.type) + '"></div>' +
+      '<div class="txt"><b>' + esc(it.titre) + '</b><small>\uD83D\uDCCD ' + esc(it.lieu) + ' | \uD83C\uDF93 ' + esc(it.promotion) + '</small></div></div>';
+  }
+  function draw(a) {
+    ARGS = a; SEL = null;
+    var jours = a.jours || [], horaires = a.horaires || [], items = a.items || [];
+    var h = '<div class="legende"><span><i class="l-ok"></i>Déplacement possible (aucun chevauchement)</span>' +
+            '<span><i class="l-ko"></i>Bloqué (survolez pour voir la raison)</span><span><i class="l-src"></i>Cellule actuelle</span>' +
+            '<span>\u2022 Glissez une séance, ou cliquez dessus puis sur une cellule verte</span></div>';
+    h += '<table><thead><tr><th class="h0">\u23F0 Horaire</th>';
+    jours.forEach(function (j) { h += '<th>' + esc(j) + '</th>'; });
+    h += '</tr></thead><tbody>';
+    horaires.forEach(function (hr) {
+      h += '<tr><td class="h">' + esc(hr) + '</td>';
+      jours.forEach(function (j) {
+        var n = 0, cell = '';
+        items.forEach(function (it) { if (it.jour === j && it.horaire === hr) { cell += carte(it); n++; } });
+        if (!n) cell = '<div class="vide">\u2014</div>';
+        h += '<td class="c" data-j="' + esc(j) + '" data-h="' + esc(hr) + '">' + cell + '</td>';
+      });
+      h += '</tr>';
+    });
+    h += '</tbody></table>';
+    document.getElementById("root").innerHTML = h;
+    fit(true);
+  }
+  function render(a) {
+    var s = JSON.stringify(a);
+    if (s === LAST) return;
+    if (dragId !== null) { PENDING = a; return; }
+    LAST = s; draw(a);
+  }
+  function itemById(id) { var r = null; (ARGS.items || []).forEach(function (it) { if (String(it.id) === String(id)) r = it; }); return r; }
+
+  function marquer(id) {
+    var it = itemById(id); if (!it) return;
+    var ok = {}; (it.ok || []).forEach(function (k) { ok[k] = 1; });
+    var ko = it.ko || {};
+    document.querySelectorAll("td.c").forEach(function (td) {
+      var j = td.getAttribute("data-j"), hr = td.getAttribute("data-h"), k = cle(j, hr);
+      td.classList.remove("ok", "ko", "src"); td.removeAttribute("title");
+      if (it.jour === j && it.horaire === hr) { td.classList.add("src"); }
+      else if (ok[k]) { td.classList.add("ok"); td.title = "D\u00e9placement possible"; }
+      else { td.classList.add("ko"); if (ko[k]) td.title = ko[k]; }
+    });
+  }
+  function effacer() {
+    document.querySelectorAll("td.c").forEach(function (td) { td.classList.remove("ok", "ko", "src", "over"); td.removeAttribute("title"); });
+    document.querySelectorAll(".carte.sel").forEach(function (c) { c.classList.remove("sel"); });
+  }
+  function majVides() {
+    document.querySelectorAll("td.c").forEach(function (td) {
+      var v = td.querySelector(".vide"), nb = td.querySelectorAll(".carte").length;
+      if (nb && v) v.remove();
+      if (!nb && !v) { var d = document.createElement("div"); d.className = "vide"; d.innerHTML = "\u2014"; td.appendChild(d); }
+    });
+  }
+  function deplacer(id, td) {
+    var it = itemById(id); var carteEl = document.querySelector('.carte[data-id="' + id + '"]');
+    if (!it || !carteEl || !td.classList.contains("ok")) return;
+    var j = td.getAttribute("data-j"), hr = td.getAttribute("data-h");
+    carteEl.classList.remove("dragging", "sel"); td.appendChild(carteEl);
+    it.jour = j; it.horaire = hr; majVides(); effacer(); SEL = null; fit();
+    LAST = null; setValue({ action: "move", idx: it.idx, sig: it.sig, jour: j, horaire: hr, nonce: nonce() });
+  }
+
+  var root = document.getElementById("root");
+  root.addEventListener("dragstart", function (e) {
+    var c = e.target.closest ? e.target.closest(".carte") : null;
+    if (!c) return;
+    dragId = c.getAttribute("data-id");
+    e.dataTransfer.setData("text/plain", dragId); e.dataTransfer.effectAllowed = "move";
+    marquer(dragId);
+    setTimeout(function () { c.classList.add("dragging"); }, 0);
+  });
+  root.addEventListener("dragend", function () {
+    dragId = null;
+    document.querySelectorAll(".dragging").forEach(function (x) { x.classList.remove("dragging"); });
+    if (SEL === null) effacer();
+    if (PENDING) { var p = PENDING; PENDING = null; render(p); }
+  });
+  root.addEventListener("dragover", function (e) {
+    var td = e.target.closest ? e.target.closest("td.c") : null;
+    if (!td || dragId === null || !td.classList.contains("ok")) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = "move"; td.classList.add("over");
+  });
+  root.addEventListener("dragleave", function (e) {
+    var td = e.target.closest ? e.target.closest("td.c") : null;
+    if (td && !td.contains(e.relatedTarget)) td.classList.remove("over");
+  });
+  root.addEventListener("drop", function (e) {
+    var td = e.target.closest ? e.target.closest("td.c") : null;
+    if (!td || dragId === null || !td.classList.contains("ok")) return;
+    e.preventDefault(); var id = dragId; dragId = null; deplacer(id, td);
+  });
+  root.addEventListener("click", function (e) {
+    var td = e.target.closest ? e.target.closest("td.c") : null;
+    var c = e.target.closest ? e.target.closest(".carte") : null;
+    if (c) {
+      var id = c.getAttribute("data-id");
+      if (SEL === id) { SEL = null; effacer(); }
+      else { effacer(); SEL = id; c.classList.add("sel"); marquer(id); }
+      return;
+    }
+    if (td && SEL !== null && td.classList.contains("ok")) { var s = SEL; deplacer(s, td); }
+  });
+
+  window.addEventListener("message", function (ev) {
+    if (ev.data && ev.data.type === "streamlit:render") render(ev.data.args || {});
+  });
+  if (window.ResizeObserver) { new ResizeObserver(function () { fit(false); }).observe(document.getElementById("root")); }
+  post("streamlit:componentReady", { apiVersion: 1 });
+</script>
+</body>
+</html>
+"""
+
+
+@st.cache_resource(show_spinner=False)
+def _composant_edt_dnd_indiv():
+    """Déclare (une seule fois) le composant HTML/JS de l'EDT individuel glisser-déposer."""
+    import tempfile
+    import streamlit.components.v1 as components
+    try:
+        base_app = os.path.dirname(os.path.abspath(__file__))
+    except NameError:
+        base_app = os.getcwd()
+    dossiers = [
+        os.path.join(base_app, "composant_edt_dnd_indiv"),
+        os.path.join(tempfile.gettempdir(), "composant_edt_dnd_indiv"),
+    ]
+    derniere_erreur = None
+    for dossier in dossiers:
+        try:
+            os.makedirs(dossier, exist_ok=True)
+            chemin_html = os.path.join(dossier, "index.html")
+            contenu_actuel = None
+            if os.path.exists(chemin_html):
+                with open(chemin_html, "r", encoding="utf-8") as f_lecture:
+                    contenu_actuel = f_lecture.read()
+            if contenu_actuel != _EDT_DND_INDIV_HTML:
+                with open(chemin_html, "w", encoding="utf-8") as f_ecriture:
+                    f_ecriture.write(_EDT_DND_INDIV_HTML)
+            return components.declare_component("edt_dnd_individuel", path=dossier)
+        except Exception as e_comp:
+            derniere_erreur = e_comp
+    raise RuntimeError(f"Composant glisser-déposer individuel indisponible : {derniere_erreur}")
+
+
+def _promos_seance_edt(valeur):
+    """'ING2, ING3' -> {'ING2', 'ING3'}"""
+    return {p.strip().upper() for p in re.split(r"\s*(?:,|/|\+|&|;)\s*", str(valeur)) if p.strip()}
+
+
+def _groupe_seance_edt(enseignements):
+    """(groupe, sous-groupe) lus dans le libellé : '(G1)' -> ('1', None) ; '(SG12)' -> ('1', '12') ;
+    sans mention -> (None, None) = séance destinée à toute la promotion (cours, TD commun...)."""
+    m = re.search(r"\(\s*(S?G)\s*[-_ ]?(\d+)\s*\)", str(enseignements), flags=re.IGNORECASE)
+    if not m:
+        m = re.search(r"[-_ ](S?G)[-_ ]?(\d+)\s*$", str(enseignements).strip(), flags=re.IGNORECASE)
+    if not m:
+        return None, None
+    num = m.group(2)
+    if m.group(1).upper() == "SG":
+        return num[0], num
+    return num, None
+
+
+def _groupes_en_conflit_edt(a, b):
+    """Vrai si deux séances d'une même promotion ne peuvent pas avoir lieu en même temps."""
+    if a[0] is None or b[0] is None:
+        return True
+    if a[0] != b[0]:
+        return False
+    if a[1] and b[1] and a[1] != b[1]:
+        return False
+    return True
+
+
+def _cibles_deplacement_edt(df_all, idx, jours, horaires):
+    """Pour la ligne `idx` : (liste des cellules libres 'jour||horaire', {cellule bloquée: raison}).
+    Une cellule est libre si, sur ce créneau, l'enseignant, le lieu et la promotion (groupe) sont disponibles."""
+    ligne = df_all.loc[idx]
+    profs = _noms_enseignants_edt(ligne["Enseignants"])
+    lieu_n = str(ligne["Lieu"]).strip().upper()
+    lieu_ok = _lieu_controle_edt(ligne["Lieu"])
+    promos = _promos_seance_edt(ligne["Promotion"])
+    ens_n = str(ligne["Enseignements"]).strip().upper()
+    grp = _groupe_seance_edt(ligne["Enseignements"])
+    jour_actuel = str(ligne["Jours"]).strip().lower()
+    horaire_actuel = str(ligne["Horaire"]).strip()
+
+    par_jour = {}
+    for i2, ens2, profs2, jour2, hor2, lieu2, promo2 in zip(
+        df_all.index, df_all["Enseignements"], df_all["Enseignants"], df_all["Jours"],
+        df_all["Horaire"], df_all["Lieu"], df_all["Promotion"]
+    ):
+        if i2 == idx:
+            continue
+        par_jour.setdefault(str(jour2).strip().lower(), []).append({
+            "plage": _minutes_horaire_edt(hor2), "hor": str(hor2).strip(),
+            "ens": str(ens2).strip(), "ens_n": str(ens2).strip().upper(),
+            "profs": _noms_enseignants_edt(profs2), "lieu": str(lieu2).strip(),
+            "lieu_n": str(lieu2).strip().upper(), "promos": _promos_seance_edt(promo2),
+            "grp": _groupe_seance_edt(ens2),
+        })
+
+    libres, bloques = [], {}
+    for jour in jours:
+        for horaire in horaires:
+            cle = f"{jour}||{horaire}"
+            if str(jour).strip().lower() == jour_actuel and str(horaire).strip() == horaire_actuel:
+                continue
+            plage = _minutes_horaire_edt(horaire)
+            raison = None
+            for o in par_jour.get(str(jour).strip().lower(), []):
+                if plage is not None and o["plage"] is not None:
+                    if not (o["plage"][0] < plage[1] and plage[0] < o["plage"][1]):
+                        continue
+                elif o["hor"] != str(horaire).strip():
+                    continue
+                if o["ens_n"] == ens_n and o["lieu_n"] == lieu_n:
+                    continue
+                communs = profs & o["profs"]
+                if communs:
+                    raison = f"Enseignant {', '.join(sorted(communs))} déjà programmé : {o['ens']}"
+                elif lieu_ok and o["lieu_n"] == lieu_n:
+                    raison = f"Lieu {o['lieu']} déjà occupé par : {o['ens']}"
+                elif promos & o["promos"] and _groupes_en_conflit_edt(grp, o["grp"]):
+                    raison = f"Promotion {', '.join(sorted(promos & o['promos']))} déjà en séance : {o['ens']}"
+                if raison:
+                    break
+            if raison:
+                bloques[cle] = raison
+            else:
+                libres.append(cle)
+    return libres, bloques
+
+
+def _sauvegarder_edt_depuis_df(df_all):
+    """Enregistre l'EDT dans la feuille du semestre du fichier source (sans toucher aux autres feuilles)."""
+    df_sauv = df_all.copy()
+    for col in ("h_norm", "j_norm", "Type", "_type_affichage_admin"):
+        if col in df_sauv.columns:
+            df_sauv = df_sauv.drop(columns=[col])
+    df_sauv.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
+
+
+def afficher_edt_individuel_glisser(df_all, df_ens, cle_unique, jours_list, horaires_list, normalize_fn):
+    """Grille de l'EDT individuel d'un enseignant avec glisser-déposer et cellules vertes (déplacement possible)."""
+    message = st.session_state.pop("edt_indiv_dnd_message", None)
+    if message:
+        (st.warning if str(message).startswith("⚠") else st.success)(message)
+
+    standard = {normalize_fn(h) for h in ["8h - 9h30", "9h30 - 11h", "11h - 12h30", "12h30 - 14h", "14h - 15h30", "15h30 - 17h"]}
+    utilises = {normalize_fn(h) for h in df_ens["Horaire"]}
+    horaires = [h for h in horaires_list if normalize_fn(h) in standard or normalize_fn(h) in utilises]
+    map_h_loc = {normalize_fn(h): h for h in horaires}
+    map_j_loc = {normalize_fn(j): j for j in jours_list}
+
+    def _sig(i):
+        r = df_all.loc[i]
+        brut = "|".join(str(r[c]) for c in ["Enseignements", "Code", "Enseignants", "Jours", "Horaire", "Lieu", "Promotion"])
+        return hashlib.md5(f"{i}|{brut}".encode("utf-8")).hexdigest()[:10]
+
+    items = []
+    for i in df_ens.index:
+        r = df_all.loc[i]
+        jour_i = map_j_loc.get(normalize_fn(r["Jours"]))
+        hor_i = map_h_loc.get(normalize_fn(r["Horaire"]))
+        if jour_i is None or hor_i is None:
+            continue
+        code_up = str(r["Code"]).upper()
+        type_i = "COURS" if "COURS" in code_up else ("TD" if "TD" in code_up else ("TP" if "TP" in code_up else "AUTRE"))
+        libres, bloques = _cibles_deplacement_edt(df_all, i, jours_list, horaires)
+        items.append({
+            "id": f"l{i}", "idx": int(i), "sig": _sig(i), "jour": jour_i, "horaire": hor_i, "type": type_i,
+            "titre": str(r["Enseignements"]), "lieu": str(r["Lieu"]), "promotion": str(r["Promotion"]),
+            "ok": libres, "ko": bloques,
+        })
+
+    action = None
+    try:
+        action = _composant_edt_dnd_indiv()(
+            jours=list(jours_list), horaires=list(horaires), items=items,
+            key=f"edt_dnd_indiv_{cle_unique}", default=None
+        )
+    except Exception as e_dnd:
+        st.error(f"⚠️ Grille glisser-déposer indisponible ({e_dnd}).")
+
+    if isinstance(action, dict) and action.get("nonce"):
+        nonce = str(action.get("nonce"))
+        if nonce != st.session_state.get("edt_indiv_dernier_nonce"):
+            st.session_state["edt_indiv_dernier_nonce"] = nonce
+            try:
+                idx_a = int(action.get("idx"))
+            except Exception:
+                idx_a = None
+            if idx_a is None or idx_a not in df_all.index or _sig(idx_a) != action.get("sig"):
+                st.warning("⚠️ L'EDT a changé entre-temps : action ignorée, veuillez réessayer.")
+            elif action.get("action") == "move":
+                jour_d, hor_d = str(action.get("jour")), str(action.get("horaire"))
+                libres_a, bloques_a = _cibles_deplacement_edt(df_all, idx_a, jours_list, horaires)
+                if f"{jour_d}||{hor_d}" not in libres_a:
+                    st.session_state["edt_indiv_dnd_message"] = (
+                        "⚠️ Déplacement refusé : " + bloques_a.get(f"{jour_d}||{hor_d}", "cellule non autorisée")
+                    )
+                    st.rerun()
+                else:
+                    r_av = df_all.loc[idx_a]
+                    avant = f"{r_av['Enseignements']} ({r_av['Jours']} — {r_av['Horaire']})"
+                    st.session_state["edt_indiv_annuler"] = df_all.copy()
+                    try:
+                        df_all.loc[idx_a, "Jours"] = jour_d
+                        df_all.loc[idx_a, "Horaire"] = hor_d
+                        if "j_norm" in df_all.columns:
+                            df_all.loc[idx_a, "j_norm"] = normalize_fn(jour_d)
+                        if "h_norm" in df_all.columns:
+                            df_all.loc[idx_a, "h_norm"] = normalize_fn(hor_d)
+                        _sauvegarder_edt_depuis_df(df_all)
+                        try:
+                            if MODE_SUPABASE and supabase is not None and "id" in df_all.columns:
+                                id_ligne = df_all.loc[idx_a, "id"]
+                                if pd.notna(id_ligne):
+                                    id_ligne = id_ligne.item() if hasattr(id_ligne, "item") else id_ligne
+                                    supabase.table(TABLE_EDT_DATA).update(
+                                        {"Jours": jour_d, "Horaire": hor_d}).eq("id", id_ligne).execute()
+                                    _lire_table_edt_cache.clear()
+                        except Exception:
+                            pass
+                        st.session_state["edt_indiv_dnd_message"] = f"✅ Déplacé : {avant} → {jour_d} — {hor_d}"
+                        st.rerun()
+                    except Exception as e_move:
+                        st.error(f"Erreur de déplacement : {e_move}")
+
+    if st.session_state.get("edt_indiv_annuler") is not None:
+        if st.button("↩️ Annuler le dernier déplacement", key=f"btn_annuler_indiv_{cle_unique}", use_container_width=True):
+            ancien = st.session_state["edt_indiv_annuler"].copy()
+            try:
+                _sauvegarder_edt_depuis_df(ancien)
+                df_all.loc[ancien.index, ["Jours", "Horaire"]] = ancien[["Jours", "Horaire"]]
+                for col_n, col_s in (("j_norm", "Jours"), ("h_norm", "Horaire")):
+                    if col_n in df_all.columns:
+                        df_all.loc[ancien.index, col_n] = ancien[col_s].map(normalize_fn)
+                st.session_state["edt_indiv_annuler"] = None
+                st.session_state["edt_indiv_dnd_message"] = "↩️ Dernier déplacement annulé."
+                st.rerun()
+            except Exception as e_annul:
+                st.error(f"Erreur d'annulation : {e_annul}")
+
+    st.caption(
+        "🟩 Vert : le déplacement ne crée aucun chevauchement (enseignant, lieu ou promotion). "
+        "⬜ Gris : bloqué — survolez la cellule pour lire la raison. "
+        f"Les modifications sont enregistrées dans `{os.path.basename(NOM_FICHIER_FIXE)}`."
+    )
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 
 def envoyer_email_notification_admin(demande_info, fichier_bytes=None):
     """
@@ -44442,7 +44857,15 @@ if df is not None:
                 grid = grid.reindex(index=[normalize(h) for h in horaires_list], columns=[normalize(j) for j in jours_list]).fillna("")
                 grid.index = [map_h.get(i, i) for i in grid.index]
                 grid.columns = [map_j.get(c, c) for c in grid.columns]
-                st.write(grid.to_html(escape=False), unsafe_allow_html=True)
+                _cle_dnd_indiv = re.sub(r"[^A-Za-z0-9]+", "_", str(cible))
+                _utiliser_dnd_indiv = bool(is_admin) and st.checkbox(
+                    "🖱️ Glisser-déposer les enseignements (cellules vertes = déplacement possible sans chevauchement)",
+                    value=True, key=f"edt_indiv_dnd_actif_{_cle_dnd_indiv}"
+                )
+                if _utiliser_dnd_indiv:
+                    afficher_edt_individuel_glisser(df, df_f, _cle_dnd_indiv, jours_list, horaires_list, normalize)
+                else:
+                    st.write(grid.to_html(escape=False), unsafe_allow_html=True)
 
                 # --- EXPORTS INDIVIDUELS EN GRILLE EXCEL / PDF ---
                 st.markdown("---")
