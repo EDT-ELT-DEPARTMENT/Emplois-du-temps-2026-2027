@@ -1868,16 +1868,20 @@ if not hasattr(pd, "_read_excel_original"):
 def _synchroniser_df_admin_apres_ecriture(df_ecrit, chemin):
     """Apres toute ecriture du fichier EDT (EDT individuel, par promotion, glisser-deposer...),
     met a jour la copie de travail st.session_state.df_admin utilisee par l'Editeur de donnees EDT
-    (Tableau d'edition) pour qu'il reflete immediatement les changements."""
+    (Tableau d'edition). Les colonnes sont converties en texte, comme a l'initialisation de
+    df_admin, car st.data_editor (SelectboxColumn / TextColumn) refuse les autres types."""
     try:
         if os.path.abspath(str(chemin)) != os.path.abspath(FILE_EDT):
             return
         if "df_admin" not in st.session_state or not isinstance(df_ecrit, pd.DataFrame):
             return
-        cols_admin = [c for c in st.session_state.df_admin.columns if c in df_ecrit.columns]
-        if not cols_admin:
-            return
-        st.session_state.df_admin = df_ecrit[cols_admin].copy().reset_index(drop=True)
+        colonnes_admin = list(st.session_state.df_admin.columns)
+        nouveau = df_ecrit.copy().reset_index(drop=True)
+        for col in colonnes_admin:
+            if col not in nouveau.columns:
+                nouveau[col] = ""
+            nouveau[col] = nouveau[col].astype(str).replace(["nan", "None", "<NA>", "NaT"], "")
+        st.session_state.df_admin = nouveau
         st.session_state["edt_source_modifiee"] = True
     except Exception:
         pass
