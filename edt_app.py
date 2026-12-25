@@ -97,6 +97,18 @@ try:
 except ImportError:
     FPDF = None
 
+# Les exports PDF exigent la bibliothèque fpdf2 (et non l'ancien paquet « fpdf » / « pyfpdf »).
+try:
+    import fpdf as _fpdf_module
+    _version_fpdf = str(getattr(_fpdf_module, "__version__", "0"))
+    if int(re.match(r"\d+", _version_fpdf).group()) < 2 if re.match(r"\d+", _version_fpdf) else True:
+        st.error(
+            f"⚠️ Mauvaise bibliothèque PDF détectée (fpdf {_version_fpdf}). Dans l'invite de commandes, exécutez : "
+            "pip uninstall -y fpdf pyfpdf   puis   pip install fpdf2   et relancez la plateforme."
+        )
+except Exception:
+    pass
+
 try:
     from docx import Document
     from docx.shared import Inches, Pt
@@ -1242,6 +1254,7 @@ try {
 MODE_SUPABASE = False
 supabase = None
 
+@st.cache_resource(show_spinner=False)
 def _creer_client_sb(url, key):
     """create_client avec timeout court (8 s) pour ne jamais bloquer la page si Supabase est lent/injoignable."""
     try:
@@ -1256,12 +1269,7 @@ if create_client:
         SUPABASE_URL = st.secrets.get("SUPABASE_URL", "")
         SUPABASE_KEY = st.secrets.get("SUPABASE_SERVICE_ROLE_KEY", st.secrets.get("SUPABASE_KEY", ""))
         if SUPABASE_URL and SUPABASE_KEY:
-            try:
-                from supabase.lib.client_options import ClientOptions as _CO
-                supabase = create_client(SUPABASE_URL, SUPABASE_KEY,
-                                         options=_CO(postgrest_client_timeout=8))
-            except Exception:
-                supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+            supabase = _creer_client_sb(SUPABASE_URL, SUPABASE_KEY)
             MODE_SUPABASE = True
         else:
             st.error("⚠️ Secrets Supabase manquants (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY). "
@@ -5162,7 +5170,7 @@ def run_Assiduité_apercu(preview_teacher=None, preview_student=None):
                                         )
 
                                     if enregistrees_collectif:
-                                        time.sleep(0.5)
+                                        time.sleep(0.15)
                                         st.rerun()
 
                             elif not etud_non:
@@ -5211,7 +5219,7 @@ def run_Assiduité_apercu(preview_teacher=None, preview_student=None):
                                                 "Elle est disponible dans les espaces Enseignant, Étudiant et Administrateur. "
                                                 "Aucun e-mail n'a été envoyé."
                                             )
-                                            time.sleep(0.5)
+                                            time.sleep(0.15)
                                             st.rerun()
                                     else:
                                         payload["id"] = len(st.session_state.absences) + 1
@@ -5220,7 +5228,7 @@ def run_Assiduité_apercu(preview_teacher=None, preview_student=None):
                                             f"✅ Absence enregistrée (mode local) pour {etud_non}. "
                                             "Aucun e-mail n'a été envoyé."
                                         )
-                                        time.sleep(0.5)
+                                        time.sleep(0.15)
                                         st.rerun()
 
                     with col_btn2:
@@ -5228,14 +5236,14 @@ def run_Assiduité_apercu(preview_teacher=None, preview_student=None):
                             if MODE_SUPABASE:
                                 if supprimer_derniere_absence_supabase(etud_non, sel_mat, promo_c):
                                     st.success(f"✅ Dernière absence annulée pour {etud_non} dans {sel_mat} ! L'exclusion est levée si applicable.")
-                                    time.sleep(0.5)
+                                    time.sleep(0.15)
                                     st.rerun()
                                 else:
                                     st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
                             else:
                                 if supprimer_derniere_absence_locale(etud_non, sel_mat, promo_c):
                                     st.success(f"✅ Dernière absence annulée (mode local) pour {etud_non} ! L'exclusion est levée si applicable.")
-                                    time.sleep(0.5)
+                                    time.sleep(0.15)
                                     st.rerun()
                                 else:
                                     st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
@@ -5247,7 +5255,7 @@ def run_Assiduité_apercu(preview_teacher=None, preview_student=None):
                                 try:
                                     supabase.table("suivi_assiduite_2026").delete().eq("id", abs_cible["id"]).execute()
                                     st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée pour {etud_non} !")
-                                    time.sleep(0.5)
+                                    time.sleep(0.15)
                                     st.rerun()
                                 except Exception as e:
                                     st.error(f"❌ Erreur lors de la suppression : {e}")
@@ -5255,7 +5263,7 @@ def run_Assiduité_apercu(preview_teacher=None, preview_student=None):
                                 try:
                                     st.session_state.absences.remove(abs_cible)
                                     st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée (mode local) pour {etud_non} !")
-                                    time.sleep(0.5)
+                                    time.sleep(0.15)
                                     st.rerun()
                                 except Exception as e:
                                     st.error(f"❌ Erreur lors de la suppression : {e}")
@@ -5309,13 +5317,13 @@ def run_Assiduité_apercu(preview_teacher=None, preview_student=None):
                                         st.session_state.absences = []
                                         st.success("✅ Historique local effacé !")
                                     st.session_state.confirm_reset_abs = False
-                                    time.sleep(0.5)
+                                    time.sleep(0.15)
                                     st.rerun()
                             with c_no:
                                 if st.button("❌ Non, annuler", use_container_width=True, key="confirm_no_abs", disabled=preview_teacher is not None):
                                     st.session_state.confirm_reset_abs = False
                                     st.info("Action annulée.")
-                                    time.sleep(0.5)
+                                    time.sleep(0.15)
                                     st.rerun()
                     else:
                         st.info("ℹ️ Aucune absence enregistrée dans l'historique global.")
@@ -6241,7 +6249,7 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
                                     for err in erreurs_list:
                                         st.error(err)
                                 
-                                time.sleep(1.5)
+                                time.sleep(0.5)
                                 st.rerun()
                         else:
                             st.warning("⚠️ Aucune demande ne peut être envoyée sans pièce justificative : joignez un PDF à chaque absence que vous souhaitez justifier.")
@@ -6310,7 +6318,7 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
                                             _maj_ok = True
                                     if _maj_ok:
                                         st.success("✅ Votre demande a été mise à jour.")
-                                        time.sleep(1)
+                                        time.sleep(0.4)
                                         st.rerun()
                 else:
                     st.info("ℹ️ Aucune absence signalée pour vous actuellement.")
@@ -6524,7 +6532,7 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
                                                         a["cause_non_eligibilite"] = "justifiee - " + str(a.get("cause_non_eligibilite", ""))
         
                                             st.success(f"✔️ Justificatif de {req['nom_etudiant']} pour {req['matiere']} accepté.")
-                                            time.sleep(0.5)
+                                            time.sleep(0.15)
                                             st.rerun()
         
                                         if col_rej.button("❌ REJETER", key=f"rej_{req['id']}", use_container_width=True):
@@ -6558,7 +6566,7 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
                                                     f"❌ Dossier de {req['nom_etudiant']} rejeté. "
                                                     f"Motif : {motif_rejet_selectionne}"
                                                 )
-                                                time.sleep(0.5)
+                                                time.sleep(0.15)
                                                 st.rerun()
         
                     with st.expander("🛠️ Zone maintenance"):
@@ -6576,12 +6584,12 @@ td{{padding:12px;border:1px solid #e2e8f0;vertical-align:top;font-size:11px;word
                                     st.session_state.requetes = []
                                 st.session_state.confirm_reset = False
                                 st.success("✅ Base réinitialisée.")
-                                time.sleep(0.5)
+                                time.sleep(0.15)
                                 st.rerun()
                             if c_cancel.button("❌ ANNULER"):
                                 st.session_state.confirm_reset = False
                                 st.info("Action annulée.")
-                                time.sleep(0.5)
+                                time.sleep(0.15)
                                 st.rerun()
 
                 elif pwd_admin != "":
@@ -8753,7 +8761,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                             )
 
                                         if enregistrees_collectif:
-                                            time.sleep(0.5)
+                                            time.sleep(0.15)
                                             st.rerun()
 
                                 elif not etud_non:
@@ -8802,7 +8810,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                                     "Elle est disponible dans les espaces Enseignant, Étudiant et Administrateur. "
                                                     "Aucun e-mail n'a été envoyé."
                                                 )
-                                                time.sleep(0.5)
+                                                time.sleep(0.15)
                                                 st.rerun()
                                         else:
                                             payload["id"] = len(st.session_state.absences) + 1
@@ -8811,7 +8819,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                                 f"✅ Absence enregistrée (mode local) pour {etud_non}. "
                                                 "Aucun e-mail n'a été envoyé."
                                             )
-                                            time.sleep(0.5)
+                                            time.sleep(0.15)
                                             st.rerun()
 
                         with col_btn2:
@@ -8819,21 +8827,21 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                 if is_enseignant_connecte:
                                     if supprimer_derniere_absence_enseignant(etud_non, sel_mat, promo_c, sel_prof):
                                         st.success(f"✅ Dernière absence que vous avez signalée annulée pour {etud_non} dans {sel_mat}.")
-                                        time.sleep(0.5)
+                                        time.sleep(0.15)
                                         st.rerun()
                                     else:
                                         st.warning("⚠️ Aucune absence non justifiée signalée par vous pour cet étudiant dans cette matière.")
                                 elif MODE_SUPABASE:
                                     if supprimer_derniere_absence_supabase(etud_non, sel_mat, promo_c):
                                         st.success(f"✅ Dernière absence annulée pour {etud_non} dans {sel_mat} ! L'exclusion est levée si applicable.")
-                                        time.sleep(0.5)
+                                        time.sleep(0.15)
                                         st.rerun()
                                     else:
                                         st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
                                 else:
                                     if supprimer_derniere_absence_locale(etud_non, sel_mat, promo_c):
                                         st.success(f"✅ Dernière absence annulée (mode local) pour {etud_non} ! L'exclusion est levée si applicable.")
-                                        time.sleep(0.5)
+                                        time.sleep(0.15)
                                         st.rerun()
                                     else:
                                         st.warning("⚠️ Aucune absence à annuler pour cet étudiant dans cette matiere.")
@@ -8849,7 +8857,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                     try:
                                         supabase.table("suivi_assiduite_2026").delete().eq("id", abs_cible["id"]).execute()
                                         st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée pour {etud_non} !")
-                                        time.sleep(0.5)
+                                        time.sleep(0.15)
                                         st.rerun()
                                     except Exception as e:
                                         st.error(f"❌ Erreur lors de la suppression : {e}")
@@ -8857,7 +8865,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                     try:
                                         st.session_state.absences.remove(abs_cible)
                                         st.success(f"✅ Absence du {abs_cible.get('date_absence','')} ({abs_cible.get('jour_absence','')} {abs_cible.get('horaire_absence','')}) annulée (mode local) pour {etud_non} !")
-                                        time.sleep(0.5)
+                                        time.sleep(0.15)
                                         st.rerun()
                                     except Exception as e:
                                         st.error(f"❌ Erreur lors de la suppression : {e}")
@@ -8911,13 +8919,13 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                             st.session_state.absences = []
                                             st.success("✅ Historique local effacé !")
                                         st.session_state.confirm_reset_abs = False
-                                        time.sleep(0.5)
+                                        time.sleep(0.15)
                                         st.rerun()
                                 with c_no:
                                     if st.button("❌ Non, annuler", use_container_width=True, key="confirm_no_abs"):
                                         st.session_state.confirm_reset_abs = False
                                         st.info("Action annulée.")
-                                        time.sleep(0.5)
+                                        time.sleep(0.15)
                                         st.rerun()
                         else:
                             st.info("ℹ️ Aucune absence enregistrée dans l'historique global.")
@@ -9894,7 +9902,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                         for err in erreurs_list:
                                             st.error(err)
                                 
-                                    time.sleep(1.5)
+                                    time.sleep(0.5)
                                     st.rerun()
                             else:
                                 st.warning("⚠️ Aucune demande ne peut être envoyée sans pièce justificative : joignez un PDF à chaque absence que vous souhaitez justifier.")
@@ -9963,7 +9971,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                                 _maj_ok = True
                                         if _maj_ok:
                                             st.success("✅ Votre demande a été mise à jour.")
-                                            time.sleep(1)
+                                            time.sleep(0.4)
                                             st.rerun()
                     else:
                         st.info("ℹ️ Aucune absence signalée pour vous actuellement.")
@@ -10177,7 +10185,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                                             a["cause_non_eligibilite"] = "justifiee - " + str(a.get("cause_non_eligibilite", ""))
         
                                                 st.success(f"✔️ Justificatif de {req['nom_etudiant']} pour {req['matiere']} accepté.")
-                                                time.sleep(0.5)
+                                                time.sleep(0.15)
                                                 st.rerun()
         
                                             if col_rej.button("❌ REJETER", key=f"rej_{req['id']}", use_container_width=True):
@@ -10211,7 +10219,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                                         f"❌ Dossier de {req['nom_etudiant']} rejeté. "
                                                         f"Motif : {motif_rejet_selectionne}"
                                                     )
-                                                    time.sleep(0.5)
+                                                    time.sleep(0.15)
                                                     st.rerun()
         
                         with st.expander("🛠️ Zone maintenance"):
@@ -10229,12 +10237,12 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                         st.session_state.requetes = []
                                     st.session_state.confirm_reset = False
                                     st.success("✅ Base réinitialisée.")
-                                    time.sleep(0.5)
+                                    time.sleep(0.15)
                                     st.rerun()
                                 if c_cancel.button("❌ ANNULER"):
                                     st.session_state.confirm_reset = False
                                     st.info("Action annulée.")
-                                    time.sleep(0.5)
+                                    time.sleep(0.15)
                                     st.rerun()
 
                     elif pwd_admin != "":
@@ -16502,6 +16510,7 @@ td{{word-wrap:break-word;}}
                                 supabase_edt.table(TABLE_EDT_DATA).update({
                                     "Lieu": str(nouveau_lieu)
                                 }).eq("id", ligne_cloud_cible["id"]).execute()
+                                _lire_table_edt_cache.clear()
                             else:
                                 # Repli pour un schéma sans identifiant : n'autoriser que
                                 # l'appariement unique, sinon le ciblage serait ambigu.
@@ -16520,6 +16529,7 @@ td{{word-wrap:break-word;}}
                                     else:
                                         requete_update = requete_update.eq(colonne, valeur_cloud)
                                 requete_update.execute()
+                                _lire_table_edt_cache.clear()
                         except Exception as erreur_update:
                             raise RuntimeError(
                                 f"Échec de l'enregistrement dans la base en ligne edt_data : {erreur_update}"
@@ -19853,7 +19863,7 @@ td,th{{word-wrap:break-word;}}
                                 if success and email_envoye:
                                     st.success("✅ Demande enregistrée et fichier transmis à l'administration !")
                                     st.balloons()
-                                    time.sleep(1.5)
+                                    time.sleep(0.5)
                                     st.rerun()
                                 elif success:
                                     st.warning("✅ Enregistrée mais email non transmis.")
@@ -19989,7 +19999,7 @@ td,th{{word-wrap:break-word;}}
                                 "Enseignements": "", "Code": "", "Enseignants": "", 
                                 "Horaire": "", "Jours": "", "Lieu": "", "Promotion": ""
                             }]
-                            time.sleep(2)
+                            time.sleep(0.8)
                             st.rerun()
                         else:
                             st.error(msg)
@@ -25325,6 +25335,12 @@ def normalize(s):
     return s
 
 # --- ÉTAPE 2 : CHARGEMENT DEPUIS LA BASE DE DONNÉES (SUPABASE) ---
+@st.cache_data(ttl=30, show_spinner=False, max_entries=4)
+def _lire_table_edt_cache(nom_table):
+    """Lecture Supabase mise en cache 30 s (vidée automatiquement après chaque écriture dans la table)."""
+    return supabase.table(nom_table).select("*").execute().data or []
+
+
 def charger_donnees_supabase():
     """Charge l'EDT du semestre choisi (table dédiée), avec 2 tentatives, puis retombe sur
     la dernière copie valide (mémoire de session ou fichier local) si Supabase est indisponible.
@@ -25353,9 +25369,9 @@ def charger_donnees_supabase():
     derniere_erreur = None
     for _essai in range(2):
         try:
-            reponse = supabase.table(TABLE_EDT_DATA).select("*").execute()
-            if reponse.data:
-                df_temp = _normaliser(pd.DataFrame(reponse.data))
+            _lignes_edt = _lire_table_edt_cache(TABLE_EDT_DATA)
+            if _lignes_edt:
+                df_temp = _normaliser(pd.DataFrame(_lignes_edt))
                 st.session_state[_cle_session] = df_temp
                 try:
                     df_temp.to_pickle(_cache_fichier)
@@ -25369,6 +25385,7 @@ def charger_donnees_supabase():
                         enregistrements = df_fichier.to_dict("records")
                         for _i in range(0, len(enregistrements), 500):
                             supabase.table(TABLE_EDT_DATA).insert(enregistrements[_i:_i + 500]).execute()
+                            _lire_table_edt_cache.clear()
                     except Exception as e_seed:
                         derniere_erreur = e_seed
                     df_temp = _normaliser(df_fichier.copy())
@@ -31058,6 +31075,7 @@ if is_admin and mode_view == "✍️ Éditeur de données":
                     try:
                         # 1. Envoi à la base de données Cloud
                         supabase.table(TABLE_EDT_DATA).insert(nouvelle_ligne_db).execute()
+                        _lire_table_edt_cache.clear()
                         
                         st.success(f"✅ Félicitations ! Le cours de {n_ensg} pour la promotion {n_promo} est désormais enregistré dans la base de données Cloud.")
                         
