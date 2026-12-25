@@ -12045,6 +12045,315 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                     st.markdown("#### 📊 Calcul individuel des enseignants sélectionnés")
                     st.dataframe(pd.DataFrame(bilan_multi), use_container_width=True, hide_index=True)
 
+            # ═══════════════════════════════════════════════════════════════════
+            # 🧮 PROPOSITION DE RÉPARTITION DE LA CHARGE (un seul enseignant)
+            # Nombre de jours, matin / après-midi, créneaux à éviter ; la proposition
+            # validée est enregistrée dans le fichier EDT source et donc dans
+            # « ✍️ Éditeur de données EDT » (synchronisation df_admin).
+            # ═══════════════════════════════════════════════════════════════════
+            if len(enseignants_selectionnes) == 1:
+                import itertools as _rp_it
+                import math as _rp_math
+                _rp_ens = enseignants_selectionnes[0]
+                _rp_cle = re.sub(r"\W+", "_", str(_rp_ens))
+                _rp_k_prop = f"rp_prop_{_rp_cle}"
+                _rp_k_back = "rp_backup_derniere"
+                _rp_k_flash = "rp_flash_msg"
+
+                with st.expander("🧮 Proposer une répartition de la charge de l'enseignant", expanded=False):
+                    _rp_flash = st.session_state.pop(_rp_k_flash, None)
+                    if _rp_flash:
+                        st.success(_rp_flash)
+
+                    st.caption(
+                        "Choisissez le nombre de jours, la période et les créneaux à éviter ; l'application "
+                        "propose un nouvel emploi du temps sans chevauchement (enseignant, salle, promotion). "
+                        "Rien n'est modifié tant que vous n'avez pas validé."
+                    )
+
+                    _rp_jours_ok = st.multiselect(
+                        "📅 Jours autorisés", jours_list, default=list(jours_list),
+                        key=f"rp_jours_{_rp_cle}"
+                    )
+                    _rp_c1, _rp_c2 = st.columns(2)
+                    with _rp_c1:
+                        _rp_opts_nb = list(range(1, max(1, len(_rp_jours_ok)) + 1))
+                        _rp_nb_jours = st.selectbox(
+                            "🗓️ Répartir sur combien de jours ?",
+                            _rp_opts_nb,
+                            index=min(1, len(_rp_opts_nb) - 1),
+                            format_func=lambda n: f"{n} jour" if n == 1 else f"{n} jours",
+                            key=f"rp_nb_{_rp_cle}"
+                        )
+                    with _rp_c2:
+                        _rp_periode = st.selectbox(
+                            "🌗 Période de la journée",
+                            ["Matin et après-midi", "Matin seulement", "Après-midi seulement"],
+                            key=f"rp_per_{_rp_cle}",
+                            help="Matin = séances commençant avant 12h ; après-midi = séances commençant à partir de 12h."
+                        )
+
+                    _rp_options_evites = [f"{j} — {h}" for j in jours_list for h in horaires_list]
+                    _rp_evites_sel = st.multiselect(
+                        "🚫 Créneaux à éviter (liste déroulante)", _rp_options_evites,
+                        key=f"rp_evit_{_rp_cle}"
+                    )
+                    _rp_evites = set(_rp_evites_sel)
+
+                    def _rp_interval(lab):
+                        return _cle_tri_creneau_ens_adm(lab)
+
+                    def _rp_overlap(a, b):
+                        return a[0] < b[1] and b[0] < a[1]
+
+                    def _rp_valide(v):
+                        return str(v).strip().casefold() not in {"", "nan", "none", "non défini", "non defini", "<na>"}
+
+                    def _rp_type(code):
+                        c = str(code).upper()
+                        return "COURS" if "COURS" in c else ("TD" if "TD" in c else "TP")
+
+                    def _rp_calculer():
+                        d_ens = df_f_complet.copy()
+                        groupes = {}
+                        for idx_g, r_g in d_ens.iterrows():
+                            cle_g = (str(r_g["Enseignements"]).strip(), str(r_g["Code"]).strip(), r_g["j_norm"], r_g["h_norm"])
+                            groupes.setdefault(cle_g, []).append(idx_g)
+
+                        autres = df.drop(index=d_ens.index, errors="ignore")
+                        autres_par_jour = {}
+                        for _, r_a in autres.iterrows():
+                            lab_h = map_h.get(r_a.get("h_norm"), str(r_a.get("Horaire", "")).strip())
+                            lab_j = r_a.get("j_norm")
+                            iv_a = _rp_interval(lab_h)
+                            if iv_a[0] >= 99 * 60:
+                                continue
+                            autres_par_jour.setdefault(lab_j, []).append((
+                                iv_a,
+                                str(r_a.get("Lieu", "")).strip().casefold() if _rp_valide(r_a.get("Lieu", "")) else None,
+                                str(r_a.get("Promotion", "")).strip().casefold() if _rp_valide(r_a.get("Promotion", "")) else None,
+                                _rp_type(r_a.get("Code", "")),
+                            ))
+
+                        infos = []
+                        for cle_g, idxs in groupes.items():
+                            r0 = d_ens.loc[idxs[0]]
+                            lab_h = map_h.get(r0["h_norm"], str(r0["Horaire"]).strip())
+                            lab_j = map_j.get(r0["j_norm"], str(r0["Jours"]).strip())
+                            iv = _rp_interval(lab_h)
+                            movable = (lab_j in jours_list) and iv[0] < 99 * 60
+                            lignes = []
+                            for i_l in idxs:
+                                r_l = d_ens.loc[i_l]
+                                lignes.append((
+                                    str(r_l.get("Lieu", "")).strip().casefold() if _rp_valide(r_l.get("Lieu", "")) else None,
+                                    str(r_l.get("Promotion", "")).strip().casefold() if _rp_valide(r_l.get("Promotion", "")) else None,
+                                ))
+                            infos.append({
+                                "cle": cle_g, "idxs": idxs, "type": _rp_type(r0["Code"]),
+                                "ens": str(r0["Enseignements"]).strip(),
+                                "promo": ", ".join(sorted({str(d_ens.loc[i].get("Promotion", "")).strip() for i in idxs} - {""})),
+                                "lieu": ", ".join(sorted({str(d_ens.loc[i].get("Lieu", "")).strip() for i in idxs} - {""})),
+                                "j": lab_j, "h": lab_h, "iv": iv, "dur": iv[1] - iv[0],
+                                "j_norm": r0["j_norm"], "h_norm": r0["h_norm"],
+                                "movable": movable, "lignes": lignes,
+                            })
+
+                        def _conflit(info, j_lab, iv_new, places):
+                            j_n = normalize(j_lab)
+                            for p in places:
+                                if p["jour"] == j_lab and _rp_overlap(p["iv"], iv_new):
+                                    return True
+                            for (iv_a, lieu_a, promo_a, type_a) in autres_par_jour.get(j_n, []):
+                                if not _rp_overlap(iv_a, iv_new):
+                                    continue
+                                for (lieu_g, promo_g) in info["lignes"]:
+                                    if lieu_g and lieu_a and lieu_g == lieu_a:
+                                        return True
+                                    if promo_g and promo_a and promo_g == promo_a and ("COURS" in (type_a, info["type"])):
+                                        return True
+                            return False
+
+                        slots_all = [(h, _rp_interval(h)) for h in horaires_list]
+                        ordre_type = {"COURS": 0, "TD": 1, "TP": 2}
+
+                        def _executer(jours_combo):
+                            places, plan, non_places = [], {}, []
+                            fixes = [g for g in infos if not g["movable"]]
+                            mobiles = sorted(
+                                [g for g in infos if g["movable"]],
+                                key=lambda g: (ordre_type[g["type"]], jours_list.index(g["j"]) if g["j"] in jours_list else 9, g["iv"][0])
+                            )
+                            for g in fixes:
+                                places.append({"jour": g["j"], "iv": g["iv"]})
+                                plan[g["cle"]] = (g["j"], g["h"])
+                            cap = _rp_math.ceil(len(mobiles) / max(1, len(jours_combo)))
+                            cpt = {j: 0 for j in jours_combo}
+                            for g in mobiles:
+                                cands = []
+                                for j in jours_combo:
+                                    for (h, iv_h) in slots_all:
+                                        if iv_h[1] - iv_h[0] != g["dur"]:
+                                            continue
+                                        if f"{j} — {h}" in _rp_evites:
+                                            continue
+                                        if _rp_periode == "Matin seulement" and iv_h[0] >= 12 * 60:
+                                            continue
+                                        if _rp_periode == "Après-midi seulement" and iv_h[0] < 12 * 60:
+                                            continue
+                                        if _conflit(g, j, iv_h, places):
+                                            continue
+                                        est_actuel = (normalize(j) == g["j_norm"] and normalize(h) == g["h_norm"])
+                                        adj = any(p["jour"] == j and (p["iv"][1] == iv_h[0] or p["iv"][0] == iv_h[1]) for p in places)
+                                        cands.append(((cpt[j] >= cap, not est_actuel, -int(adj), cpt[j], iv_h[0], jours_list.index(j)), j, h, iv_h))
+                                if not cands:
+                                    non_places.append(g)
+                                    continue
+                                _, j_ch, h_ch, iv_ch = min(cands, key=lambda c: c[0])
+                                cpt[j_ch] += 1
+                                places.append({"jour": j_ch, "iv": iv_ch})
+                                plan[g["cle"]] = (j_ch, h_ch)
+                            deplaces = sum(1 for g in mobiles if g["cle"] in plan and (normalize(plan[g["cle"]][0]), normalize(plan[g["cle"]][1])) != (g["j_norm"], g["h_norm"]))
+                            return plan, non_places, deplaces
+
+                        charge_jour = {}
+                        for g in infos:
+                            charge_jour[g["j"]] = charge_jour.get(g["j"], 0) + 1
+                        meilleur = None
+                        for combo in _rp_it.combinations(_rp_jours_ok, _rp_nb_jours):
+                            combo = sorted(combo, key=lambda j: jours_list.index(j))
+                            plan, non_pl, dep = _executer(combo)
+                            score = (len(non_pl), dep, -sum(charge_jour.get(j, 0) for j in combo))
+                            if meilleur is None or score < meilleur[0]:
+                                meilleur = (score, combo, plan, non_pl)
+                        if meilleur is None:
+                            return None
+                        _, combo, plan, non_pl = meilleur
+                        lignes_res, moves = [], []
+                        non_cles = {g["cle"] for g in non_pl}
+                        for g in sorted(infos, key=lambda g: (jours_list.index(g["j"]) if g["j"] in jours_list else 9, g["iv"][0])):
+                            if g["cle"] in non_cles:
+                                statut, nj, nh = "❌ Non placé (reste en place)", g["j"], g["h"]
+                            else:
+                                nj, nh = plan[g["cle"]]
+                                deplace = (normalize(nj), normalize(nh)) != (g["j_norm"], g["h_norm"])
+                                statut = "🔀 Déplacé" if deplace else "✅ Inchangé"
+                                if deplace:
+                                    moves.append({"idxs": g["idxs"], "jour": nj, "horaire": nh,
+                                                  "ancien_jour": g["j"], "ancien_horaire": g["h"]})
+                            lignes_res.append({
+                                "Enseignement": g["ens"], "Type": g["type"], "Promotion": g["promo"], "Lieu": g["lieu"],
+                                "Ancien créneau": f"{g['j']} {g['h']}", "Nouveau créneau": f"{nj} {nh}", "Statut": statut,
+                            })
+                        return {"jours": combo, "lignes": lignes_res, "moves": moves,
+                                "non_places": len(non_pl), "total": len(infos)}
+
+                    if not _rp_jours_ok:
+                        st.warning("⚠️ Autorisez au moins un jour.")
+                    elif st.button("🧮 Générer la proposition", key=f"rp_gen_{_rp_cle}", use_container_width=True):
+                        _res_rp = _rp_calculer()
+                        if _res_rp is None or not _res_rp["lignes"]:
+                            st.warning("⚠️ Aucune séance à répartir pour cet enseignant.")
+                            st.session_state.pop(_rp_k_prop, None)
+                        else:
+                            st.session_state[_rp_k_prop] = _res_rp
+
+                    _rp_prop = st.session_state.get(_rp_k_prop)
+                    if _rp_prop:
+                        st.markdown("#### 📋 Proposition")
+                        st.write(
+                            f"Jours retenus : **{', '.join(_rp_prop['jours'])}** — "
+                            f"{len(_rp_prop['moves'])} séance(s) à déplacer sur {_rp_prop['total']}."
+                        )
+                        if _rp_prop["non_places"]:
+                            st.warning(
+                                f"⚠️ {_rp_prop['non_places']} séance(s) n'ont pas pu être placées avec ces contraintes "
+                                "(elles restent à leur place). Autorisez plus de jours/créneaux ou réduisez les créneaux évités."
+                            )
+                        _rp_df_aff = pd.DataFrame(_rp_prop["lignes"])
+                        st.dataframe(_rp_df_aff, use_container_width=True, hide_index=True)
+
+                        _rp_cpt = _rp_df_aff["Nouveau créneau"].str.split(" ").str[0].value_counts()
+                        st.caption("Séances par jour après répartition : " + " · ".join(f"{j} : {n}" for j, n in _rp_cpt.items()))
+
+                        _rp_b1, _rp_b2 = st.columns(2)
+                        if _rp_b1.button("✅ Valider et enregistrer dans l'Éditeur de données EDT", type="primary",
+                                         use_container_width=True, key=f"rp_ok_{_rp_cle}",
+                                         disabled=not _rp_prop["moves"]):
+                            try:
+                                _rp_backup = []
+                                _rp_perime = False
+                                for mv in _rp_prop["moves"]:
+                                    for i_mv in mv["idxs"]:
+                                        if i_mv not in df.index:
+                                            _rp_perime = True
+                                            break
+                                        _rp_backup.append((i_mv, df.at[i_mv, "Jours"], df.at[i_mv, "Horaire"],
+                                                           df.at[i_mv, "j_norm"] if "j_norm" in df.columns else None,
+                                                           df.at[i_mv, "h_norm"] if "h_norm" in df.columns else None))
+                                if _rp_perime:
+                                    st.error("⚠️ L'EDT a changé entre-temps. Régénérez la proposition.")
+                                else:
+                                    for mv in _rp_prop["moves"]:
+                                        for i_mv in mv["idxs"]:
+                                            df.at[i_mv, "Jours"] = mv["jour"]
+                                            df.at[i_mv, "Horaire"] = mv["horaire"]
+                                            if "j_norm" in df.columns:
+                                                df.at[i_mv, "j_norm"] = normalize(mv["jour"])
+                                            if "h_norm" in df.columns:
+                                                df.at[i_mv, "h_norm"] = normalize(mv["horaire"])
+                                    _rp_save = df.copy()
+                                    for _col_t in ["h_norm", "j_norm", "Type", "_type_affichage_admin", "Chevauchement"]:
+                                        if _col_t in _rp_save.columns:
+                                            _rp_save = _rp_save.drop(columns=[_col_t])
+                                    _rp_save.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
+                                    try:
+                                        _lire_table_edt_cache.clear()
+                                    except Exception:
+                                        pass
+                                    st.session_state[_rp_k_back] = {"ens": _rp_ens, "lignes": _rp_backup}
+                                    st.session_state.pop(_rp_k_prop, None)
+                                    st.session_state["edt_source_modifiee"] = True
+                                    st.session_state[_rp_k_flash] = (
+                                        f"✅ Répartition enregistrée pour {_rp_ens} : {len(_rp_prop['moves'])} séance(s) "
+                                        "déplacée(s). Les changements apparaissent dans « Éditeur de données EDT »."
+                                    )
+                                    st.rerun()
+                            except Exception as _err_rp:
+                                st.error(f"Erreur lors de l'enregistrement : {_err_rp}")
+                        if _rp_b2.button("✖️ Abandonner la proposition", use_container_width=True, key=f"rp_ab_{_rp_cle}"):
+                            st.session_state.pop(_rp_k_prop, None)
+                            st.rerun()
+
+                    _rp_back = st.session_state.get(_rp_k_back)
+                    if _rp_back and _rp_back.get("ens") == _rp_ens:
+                        if st.button("↩️ Annuler la dernière répartition enregistrée", key=f"rp_undo_{_rp_cle}",
+                                     use_container_width=True):
+                            try:
+                                for (i_b, j_b, h_b, jn_b, hn_b) in _rp_back["lignes"]:
+                                    if i_b in df.index:
+                                        df.at[i_b, "Jours"] = j_b
+                                        df.at[i_b, "Horaire"] = h_b
+                                        if jn_b is not None and "j_norm" in df.columns:
+                                            df.at[i_b, "j_norm"] = jn_b
+                                        if hn_b is not None and "h_norm" in df.columns:
+                                            df.at[i_b, "h_norm"] = hn_b
+                                _rp_save = df.copy()
+                                for _col_t in ["h_norm", "j_norm", "Type", "_type_affichage_admin", "Chevauchement"]:
+                                    if _col_t in _rp_save.columns:
+                                        _rp_save = _rp_save.drop(columns=[_col_t])
+                                _rp_save.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
+                                try:
+                                    _lire_table_edt_cache.clear()
+                                except Exception:
+                                    pass
+                                st.session_state.pop(_rp_k_back, None)
+                                st.session_state[_rp_k_flash] = "↩️ Répartition précédente annulée."
+                                st.rerun()
+                            except Exception as _err_un:
+                                st.error(f"Erreur lors de l'annulation : {_err_un}")
+
+
             # Application du filtre de type CHOISI, pour l'affichage de la
             # grille et les exports (Excel/HTML/PDF) uniquement.
             if filtre_type_enseignant_admin == "Cours seulement":
