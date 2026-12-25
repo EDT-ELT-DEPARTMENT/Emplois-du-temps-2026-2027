@@ -401,6 +401,7 @@ def _detecter_chevauchements_edt(df_all):
             "lieu": str(lieu).strip(), "lieu_n": str(lieu).strip().upper(),
             "lieu_ok": _lieu_controle_edt(lieu),
             "promo": str(promo).strip(), "jour": str(jour).strip(), "horaire": str(horaire).strip(),
+            "promos": _promos_seance_edt(promo), "grp": _groupe_seance_edt(ens),
         })
 
     def _ajouter(a, b, type_c, texte):
@@ -429,6 +430,14 @@ def _detecter_chevauchements_edt(df_all):
                              f"Lieu {a['lieu']} déjà occupé par : {b['ens']} ({b['promo']}, {b['horaire']}, {b['profs_txt']})")
                     _ajouter(b, a, "lieu",
                              f"Lieu {b['lieu']} déjà occupé par : {a['ens']} ({a['promo']}, {a['horaire']}, {a['profs_txt']})")
+                # Même promotion : un Cours (sans groupe) bloque tous les groupes ; un groupe G1 bloque
+                # ses sous-groupes SG11/SG12 ; G1 et G2 (ou SG11 et SG12) peuvent coexister.
+                if a["promos"] & b["promos"] and _groupes_en_conflit_edt(a["grp"], b["grp"]):
+                    promos_c = ", ".join(sorted(a["promos"] & b["promos"]))
+                    _ajouter(a, b, "promotion",
+                             f"Promotion {promos_c} déjà en séance : {b['ens']} ({b['horaire']}, {b['lieu']}, {b['profs_txt']})")
+                    _ajouter(b, a, "promotion",
+                             f"Promotion {promos_c} déjà en séance : {a['ens']} ({a['horaire']}, {a['lieu']}, {a['profs_txt']})")
     return conflits
 
 
@@ -785,6 +794,7 @@ def afficher_edt_individuel_glisser(df_all, df_ens, cle_unique, jours_list, hora
         brut = "|".join(str(r[c]) for c in ["Enseignements", "Code", "Enseignants", "Jours", "Horaire", "Lieu", "Promotion"])
         return hashlib.md5(f"{i}|{brut}".encode("utf-8")).hexdigest()[:10]
 
+    conflits_indiv = _detecter_chevauchements_edt(df_all)
     items = []
     for i in df_ens.index:
         r = df_all.loc[i]
@@ -799,6 +809,8 @@ def afficher_edt_individuel_glisser(df_all, df_ens, cle_unique, jours_list, hora
             "id": f"l{i}", "idx": int(i), "sig": _sig(i), "jour": jour_i, "horaire": hor_i, "type": type_i,
             "titre": str(r["Enseignements"]), "lieu": str(r["Lieu"]), "promotion": str(r["Promotion"]),
             "ok": libres, "ko": bloques,
+            "conflit": i in conflits_indiv,
+            "conflit_txt": " ; ".join(c["texte"] for c in conflits_indiv.get(i, [])[:3]),
         })
 
     action = None
@@ -12100,6 +12112,11 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                         key=f"rp_types_{_rp_cle}",
                         help="Les règles ci-dessous (jours, période, créneaux évités) ne s'appliquent qu'aux types choisis ; les autres séances restent en place mais sont prises en compte pour éviter les chevauchements."
                     )
+                    _rp_forcer = st.checkbox(
+                        "⚠️ Forcer le déplacement même s'il y a chevauchement",
+                        value=False, key=f"rp_forcer_{_rp_cle}",
+                        help="Si une séance ne trouve aucun créneau libre, elle est quand même placée sur le créneau qui provoque le moins de chevauchements. Elle est enregistrée dans l'Éditeur de données EDT et affichée en rouge (🔴 Chevauchement)."
+                    )
                     _rp_options_evites = [f"{j} — {h}" for j in jours_list for h in horaires_list]
                     _rp_evites_sel = st.multiselect(
                         "🚫 Créneaux à éviter (liste déroulante)", _rp_options_evites,
@@ -12196,6 +12213,10 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                         def _recs_unite(g, jour_n, plage, h_norm):
                             return [_rec(r, jour_n, plage, h_norm) for r in g["lignes"]]
 
+                        def _nb_conflits_unite(g, jour_n, plage, h_norm, places):
+                            cand = autres.get(jour_n, []) + [p for p in places if p["jour"] == jour_n]
+                            return sum(1 for rec in _recs_unite(g, jour_n, plage, h_norm) if _conflit_rec(rec, cand))
+
                         def _conflit_unite(g, jour_n, plage, h_norm, places):
                             cand = autres.get(jour_n, []) + [p for p in places if p["jour"] == jour_n]
                             for rec in _recs_unite(g, jour_n, plage, h_norm):
@@ -12208,7 +12229,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                         ordre_type = {"COURS": 0, "TD": 1, "TP": 2}
 
                         def _executer(jours_combo):
-                            places, plan, non_places = [], {}, []
+                            places, plan, non_places, forces = [], {}, [], set()
                             fixes = [g for g in infos if not g["movable"]]
                             mobiles = sorted(
                                 [g for g in infos if g["movable"]],
@@ -12238,6 +12259,25 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                         adj = any(p["jour"] == j_n and p["plage"] is not None and
                                                   (p["plage"][1] == iv_h[0] or p["plage"][0] == iv_h[1]) for p in places)
                                         cands.append(((cpt[j] >= cap, not est_actuel, -int(adj), cpt[j], iv_h[0], jours_list.index(j)), j, h, iv_h))
+                                if not cands and _rp_forcer:
+                                    # Placement forcé : on garde le créneau (autorisé par jours / période / créneaux
+                                    # évités) qui provoque le moins de chevauchements.
+                                    for j in jours_combo:
+                                        j_n = normalize(j)
+                                        for (h, iv_h) in slots_all:
+                                            if iv_h[1] - iv_h[0] != g["dur"]:
+                                                continue
+                                            if f"{j} — {h}" in _rp_evites:
+                                                continue
+                                            if _rp_periode == "Matin seulement" and iv_h[0] >= 12 * 60:
+                                                continue
+                                            if _rp_periode == "Après-midi seulement" and iv_h[0] < 12 * 60:
+                                                continue
+                                            nbc = _nb_conflits_unite(g, j_n, iv_h, normalize(h), places)
+                                            est_actuel = (j_n == g["j_norm"] and normalize(h) == g["h_norm"])
+                                            cands.append(((nbc, not est_actuel, cpt[j], iv_h[0], jours_list.index(j)), j, h, iv_h))
+                                    if cands:
+                                        forces.add(g["cle"])
                                 if not cands:
                                     non_places.append(g)
                                     places.extend(_recs_unite(g, g["j_norm"], _minutes_horaire_edt(g["h"]), g["h_norm"]))
@@ -12263,7 +12303,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                     if _conflit_rec(rec, autres.get(g["j_norm"], []) + [p for p in reste if p["jour"] == g["j_norm"]]):
                                         persistants.add(g["cle"])
                                         break
-                            return plan, non_places, deplaces, persistants
+                            return plan, non_places, deplaces, persistants, forces
 
                         charge_jour = {}
                         for g in infos:
@@ -12271,13 +12311,13 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                         meilleur = None
                         for combo in _rp_it.combinations(_rp_jours_ok, _rp_nb_jours):
                             combo = sorted(combo, key=lambda j: jours_list.index(j))
-                            plan, non_pl, dep, pers = _executer(combo)
-                            score = (len(non_pl), len(pers), dep, -sum(charge_jour.get(j, 0) for j in combo))
+                            plan, non_pl, dep, pers, forc = _executer(combo)
+                            score = (len(non_pl), len(forc), len(pers), dep, -sum(charge_jour.get(j, 0) for j in combo))
                             if meilleur is None or score < meilleur[0]:
-                                meilleur = (score, combo, plan, non_pl, pers)
+                                meilleur = (score, combo, plan, non_pl, pers, forc)
                         if meilleur is None:
                             return None
-                        _, combo, plan, non_pl, pers = meilleur
+                        _, combo, plan, non_pl, pers, forc = meilleur
                         lignes_res, moves = [], []
                         non_cles = {g["cle"] for g in non_pl}
                         for g in sorted(infos, key=lambda g: (jours_list.index(g["j"]) if g["j"] in jours_list else 9, g["iv"][0])):
@@ -12290,6 +12330,8 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                 nj, nh = plan[g["cle"]]
                                 deplace = (normalize(nj), normalize(nh)) != (g["j_norm"], g["h_norm"])
                                 statut = "🔀 Déplacé" if deplace else "✅ Inchangé"
+                                if g["cle"] in forc:
+                                    statut = "🔴 Forcé — chevauchement" if deplace else "🔴 Conflit conservé"
                                 if deplace:
                                     moves.append({"idxs": g["idxs"], "jour": nj, "horaire": nh,
                                                   "ancien_jour": g["j"], "ancien_horaire": g["h"]})
@@ -12298,7 +12340,8 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                 "Ancien créneau": f"{g['j']} {g['h']}", "Nouveau créneau": f"{nj} {nh}", "Statut": statut,
                             })
                         return {"jours": combo, "lignes": lignes_res, "moves": moves,
-                                "non_places": len(non_pl), "total": len([g for g in infos if g["type"] in _rp_types_sel]), "types": list(_rp_types_sel)}
+                                "non_places": len(non_pl), "total": len([g for g in infos if g["type"] in _rp_types_sel]),
+                                "types": list(_rp_types_sel), "forces": len(forc)}
 
                     if not _rp_jours_ok:
                         st.warning("⚠️ Autorisez au moins un jour.")
@@ -12324,8 +12367,17 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                 f"⚠️ {_rp_prop['non_places']} séance(s) n'ont pas pu être placées avec ces contraintes "
                                 "(elles restent à leur place). Autorisez plus de jours/créneaux ou réduisez les créneaux évités."
                             )
+                        if _rp_prop.get("forces"):
+                            st.error(f"🔴 {_rp_prop['forces']} séance(s) seront placées en chevauchement (placement forcé). Elles seront enregistrées et affichées en rouge dans l'Éditeur de données EDT.")
                         _rp_df_aff = pd.DataFrame(_rp_prop["lignes"])
-                        st.dataframe(_rp_df_aff, use_container_width=True, hide_index=True)
+                        try:
+                            _rp_styler = _rp_df_aff.style.apply(
+                                lambda r: ["background-color:#fecaca;color:#7f1d1d;font-weight:600" if str(r["Statut"]).startswith("🔴") else "" for _ in r],
+                                axis=1
+                            )
+                            st.dataframe(_rp_styler, use_container_width=True, hide_index=True)
+                        except Exception:
+                            st.dataframe(_rp_df_aff, use_container_width=True, hide_index=True)
 
                         _rp_cpt = _rp_df_aff["Nouveau créneau"].str.split(" ").str[0].value_counts()
                         st.caption("Séances par jour après répartition : " + " · ".join(f"{j} : {n}" for j, n in _rp_cpt.items()))
@@ -31787,6 +31839,32 @@ if is_admin and mode_view == "✍️ Éditeur de données":
     jours_std = ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi"]
     promos_existantes = [p for p in st.session_state.df_admin["Promotion"].unique() if p and p.strip() != ""]
 
+    # --- 🔴 SÉANCES EN CHEVAUCHEMENT (lieu, enseignant, promotion / groupe / sous-groupe) ---
+    try:
+        _adm_conf = st.session_state.df_admin
+        _conf_ed = _detecter_chevauchements_edt(_adm_conf)
+        _adm_conf["Chevauchement"] = [
+            ("🔴 " + " | ".join(c["texte"] for c in _conf_ed[i][:2])) if i in _conf_ed else ""
+            for i in _adm_conf.index
+        ]
+        st.session_state.df_admin = _adm_conf
+        if _conf_ed:
+            with st.expander(f"🔴 {len(_conf_ed)} séance(s) en chevauchement (cellules rouges)", expanded=False):
+                _cols_rouge = [c for c in ["Jours", "Horaire", "Enseignements", "Enseignants", "Lieu", "Promotion", "Chevauchement"] if c in _adm_conf.columns]
+                _df_rouge = _adm_conf.loc[list(_conf_ed.keys()), _cols_rouge]
+                try:
+                    st.dataframe(
+                        _df_rouge.style.apply(lambda r: ["background-color:#fecaca;color:#7f1d1d;font-weight:600"] * len(r), axis=1),
+                        use_container_width=True, hide_index=True
+                    )
+                except Exception:
+                    st.dataframe(_df_rouge, use_container_width=True, hide_index=True)
+                st.caption("La colonne « ⚠️ État Conflit » du tableau d'édition indique aussi 🔴 pour ces séances.")
+        else:
+            st.caption("✅ Aucun chevauchement détecté dans l'EDT.")
+    except Exception as _err_rouge:
+        st.caption(f"Contrôle des chevauchements indisponible : {_err_rouge}")
+
     # --- NOUVEAUTÉ : FILTRE DE RECHERCHE ---
     st.markdown("### 🔍 Filtrer par Enseignant")
     search_prof = st.text_input("Tapez le nom de l'enseignant pour filtrer le tableau :", "")
@@ -45011,6 +45089,11 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
             key=f"rp_types_{_rp_cle}",
             help="Les règles ci-dessous (jours, période, créneaux évités) ne s'appliquent qu'aux types choisis ; les autres séances restent en place mais sont prises en compte pour éviter les chevauchements."
         )
+        _rp_forcer = st.checkbox(
+            "⚠️ Forcer le déplacement même s'il y a chevauchement",
+            value=False, key=f"rp_forcer_{_rp_cle}",
+            help="Si une séance ne trouve aucun créneau libre, elle est quand même placée sur le créneau qui provoque le moins de chevauchements. Elle est enregistrée dans l'Éditeur de données EDT et affichée en rouge (🔴 Chevauchement)."
+        )
         _rp_options_evites = [f"{j} — {h}" for j in jours_list for h in horaires_list]
         _rp_evites_sel = st.multiselect(
             "🚫 Créneaux à éviter (liste déroulante)", _rp_options_evites,
@@ -45107,6 +45190,10 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
             def _recs_unite(g, jour_n, plage, h_norm):
                 return [_rec(r, jour_n, plage, h_norm) for r in g["lignes"]]
 
+            def _nb_conflits_unite(g, jour_n, plage, h_norm, places):
+                cand = autres.get(jour_n, []) + [p for p in places if p["jour"] == jour_n]
+                return sum(1 for rec in _recs_unite(g, jour_n, plage, h_norm) if _conflit_rec(rec, cand))
+
             def _conflit_unite(g, jour_n, plage, h_norm, places):
                 cand = autres.get(jour_n, []) + [p for p in places if p["jour"] == jour_n]
                 for rec in _recs_unite(g, jour_n, plage, h_norm):
@@ -45119,7 +45206,7 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
             ordre_type = {"COURS": 0, "TD": 1, "TP": 2}
 
             def _executer(jours_combo):
-                places, plan, non_places = [], {}, []
+                places, plan, non_places, forces = [], {}, [], set()
                 fixes = [g for g in infos if not g["movable"]]
                 mobiles = sorted(
                     [g for g in infos if g["movable"]],
@@ -45149,6 +45236,25 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
                             adj = any(p["jour"] == j_n and p["plage"] is not None and
                                       (p["plage"][1] == iv_h[0] or p["plage"][0] == iv_h[1]) for p in places)
                             cands.append(((cpt[j] >= cap, not est_actuel, -int(adj), cpt[j], iv_h[0], jours_list.index(j)), j, h, iv_h))
+                    if not cands and _rp_forcer:
+                        # Placement forcé : on garde le créneau (autorisé par jours / période / créneaux
+                        # évités) qui provoque le moins de chevauchements.
+                        for j in jours_combo:
+                            j_n = normalize(j)
+                            for (h, iv_h) in slots_all:
+                                if iv_h[1] - iv_h[0] != g["dur"]:
+                                    continue
+                                if f"{j} — {h}" in _rp_evites:
+                                    continue
+                                if _rp_periode == "Matin seulement" and iv_h[0] >= 12 * 60:
+                                    continue
+                                if _rp_periode == "Après-midi seulement" and iv_h[0] < 12 * 60:
+                                    continue
+                                nbc = _nb_conflits_unite(g, j_n, iv_h, normalize(h), places)
+                                est_actuel = (j_n == g["j_norm"] and normalize(h) == g["h_norm"])
+                                cands.append(((nbc, not est_actuel, cpt[j], iv_h[0], jours_list.index(j)), j, h, iv_h))
+                        if cands:
+                            forces.add(g["cle"])
                     if not cands:
                         non_places.append(g)
                         places.extend(_recs_unite(g, g["j_norm"], _minutes_horaire_edt(g["h"]), g["h_norm"]))
@@ -45174,7 +45280,7 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
                         if _conflit_rec(rec, autres.get(g["j_norm"], []) + [p for p in reste if p["jour"] == g["j_norm"]]):
                             persistants.add(g["cle"])
                             break
-                return plan, non_places, deplaces, persistants
+                return plan, non_places, deplaces, persistants, forces
 
             charge_jour = {}
             for g in infos:
@@ -45182,13 +45288,13 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
             meilleur = None
             for combo in _rp_it.combinations(_rp_jours_ok, _rp_nb_jours):
                 combo = sorted(combo, key=lambda j: jours_list.index(j))
-                plan, non_pl, dep, pers = _executer(combo)
-                score = (len(non_pl), len(pers), dep, -sum(charge_jour.get(j, 0) for j in combo))
+                plan, non_pl, dep, pers, forc = _executer(combo)
+                score = (len(non_pl), len(forc), len(pers), dep, -sum(charge_jour.get(j, 0) for j in combo))
                 if meilleur is None or score < meilleur[0]:
-                    meilleur = (score, combo, plan, non_pl, pers)
+                    meilleur = (score, combo, plan, non_pl, pers, forc)
             if meilleur is None:
                 return None
-            _, combo, plan, non_pl, pers = meilleur
+            _, combo, plan, non_pl, pers, forc = meilleur
             lignes_res, moves = [], []
             non_cles = {g["cle"] for g in non_pl}
             for g in sorted(infos, key=lambda g: (jours_list.index(g["j"]) if g["j"] in jours_list else 9, g["iv"][0])):
@@ -45201,6 +45307,8 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
                     nj, nh = plan[g["cle"]]
                     deplace = (normalize(nj), normalize(nh)) != (g["j_norm"], g["h_norm"])
                     statut = "🔀 Déplacé" if deplace else "✅ Inchangé"
+                    if g["cle"] in forc:
+                        statut = "🔴 Forcé — chevauchement" if deplace else "🔴 Conflit conservé"
                     if deplace:
                         moves.append({"idxs": g["idxs"], "jour": nj, "horaire": nh,
                                       "ancien_jour": g["j"], "ancien_horaire": g["h"]})
@@ -45209,7 +45317,8 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
                     "Ancien créneau": f"{g['j']} {g['h']}", "Nouveau créneau": f"{nj} {nh}", "Statut": statut,
                 })
             return {"jours": combo, "lignes": lignes_res, "moves": moves,
-                    "non_places": len(non_pl), "total": len([g for g in infos if g["type"] in _rp_types_sel]), "types": list(_rp_types_sel)}
+                    "non_places": len(non_pl), "total": len([g for g in infos if g["type"] in _rp_types_sel]),
+                    "types": list(_rp_types_sel), "forces": len(forc)}
 
         if not _rp_jours_ok:
             st.warning("⚠️ Autorisez au moins un jour.")
@@ -45235,8 +45344,17 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
                     f"⚠️ {_rp_prop['non_places']} séance(s) n'ont pas pu être placées avec ces contraintes "
                     "(elles restent à leur place). Autorisez plus de jours/créneaux ou réduisez les créneaux évités."
                 )
+            if _rp_prop.get("forces"):
+                st.error(f"🔴 {_rp_prop['forces']} séance(s) seront placées en chevauchement (placement forcé). Elles seront enregistrées et affichées en rouge dans l'Éditeur de données EDT.")
             _rp_df_aff = pd.DataFrame(_rp_prop["lignes"])
-            st.dataframe(_rp_df_aff, use_container_width=True, hide_index=True)
+            try:
+                _rp_styler = _rp_df_aff.style.apply(
+                    lambda r: ["background-color:#fecaca;color:#7f1d1d;font-weight:600" if str(r["Statut"]).startswith("🔴") else "" for _ in r],
+                    axis=1
+                )
+                st.dataframe(_rp_styler, use_container_width=True, hide_index=True)
+            except Exception:
+                st.dataframe(_rp_df_aff, use_container_width=True, hide_index=True)
 
             _rp_cpt = _rp_df_aff["Nouveau créneau"].str.split(" ").str[0].value_counts()
             st.caption("Séances par jour après répartition : " + " · ".join(f"{j} : {n}" for j, n in _rp_cpt.items()))
