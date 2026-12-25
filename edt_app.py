@@ -12093,6 +12093,13 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                             help="Matin = séances commençant avant 12h ; après-midi = séances commençant à partir de 12h."
                         )
 
+                    _rp_types_sel = st.multiselect(
+                        "📚 Type(s) d'enseignement à répartir",
+                        ["COURS", "TD", "TP"], default=["COURS", "TD", "TP"],
+                        format_func=lambda x: {"COURS": "Cours", "TD": "TD", "TP": "TP"}.get(x, x),
+                        key=f"rp_types_{_rp_cle}",
+                        help="Les règles ci-dessous (jours, période, créneaux évités) ne s'appliquent qu'aux types choisis ; les autres séances restent en place mais sont prises en compte pour éviter les chevauchements."
+                    )
                     _rp_options_evites = [f"{j} — {h}" for j in jours_list for h in horaires_list]
                     _rp_evites_sel = st.multiselect(
                         "🚫 Créneaux à éviter (liste déroulante)", _rp_options_evites,
@@ -12182,7 +12189,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                 "j": lab_j, "h": lab_h, "iv": plage if plage else (99 * 60, 99 * 60),
                                 "dur": (plage[1] - plage[0]) if plage else 0,
                                 "j_norm": r0["j_norm"], "h_norm": r0["h_norm"],
-                                "movable": (lab_j in jours_list) and plage is not None,
+                                "movable": (lab_j in jours_list) and plage is not None and _rp_type(r0["Code"]) in _rp_types_sel,
                                 "lignes": lignes,
                             })
 
@@ -12277,6 +12284,8 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                             if g["cle"] in non_cles:
                                 statut = "❌ Non placé — conflit persistant" if g["cle"] in pers else "❌ Non placé (reste en place)"
                                 nj, nh = g["j"], g["h"]
+                            elif g["type"] not in _rp_types_sel:
+                                statut, nj, nh = "⏸️ Hors sélection (inchangé)", g["j"], g["h"]
                             else:
                                 nj, nh = plan[g["cle"]]
                                 deplace = (normalize(nj), normalize(nh)) != (g["j_norm"], g["h_norm"])
@@ -12289,10 +12298,12 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                                 "Ancien créneau": f"{g['j']} {g['h']}", "Nouveau créneau": f"{nj} {nh}", "Statut": statut,
                             })
                         return {"jours": combo, "lignes": lignes_res, "moves": moves,
-                                "non_places": len(non_pl), "total": len(infos)}
+                                "non_places": len(non_pl), "total": len([g for g in infos if g["type"] in _rp_types_sel]), "types": list(_rp_types_sel)}
 
                     if not _rp_jours_ok:
                         st.warning("⚠️ Autorisez au moins un jour.")
+                    elif not _rp_types_sel:
+                        st.warning("⚠️ Choisissez au moins un type d'enseignement.")
                     elif st.button("🧮 Générer la proposition", key=f"rp_gen_{_rp_cle}", use_container_width=True):
                         _res_rp = _rp_calculer()
                         if _res_rp is None or not _res_rp["lignes"]:
@@ -12306,7 +12317,7 @@ def run_Assiduité_complet(forced_portal=None, forced_mode_view=None):
                         st.markdown("#### 📋 Proposition")
                         st.write(
                             f"Jours retenus : **{', '.join(_rp_prop['jours'])}** — "
-                            f"{len(_rp_prop['moves'])} séance(s) à déplacer sur {_rp_prop['total']}."
+                            f"{len(_rp_prop['moves'])} séance(s) à déplacer sur {_rp_prop['total']} (types : {', '.join(_rp_prop.get('types', []))})."
                         )
                         if _rp_prop["non_places"]:
                             st.warning(
@@ -44993,6 +45004,13 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
                 help="Matin = séances commençant avant 12h ; après-midi = séances commençant à partir de 12h."
             )
 
+        _rp_types_sel = st.multiselect(
+            "📚 Type(s) d'enseignement à répartir",
+            ["COURS", "TD", "TP"], default=["COURS", "TD", "TP"],
+            format_func=lambda x: {"COURS": "Cours", "TD": "TD", "TP": "TP"}.get(x, x),
+            key=f"rp_types_{_rp_cle}",
+            help="Les règles ci-dessous (jours, période, créneaux évités) ne s'appliquent qu'aux types choisis ; les autres séances restent en place mais sont prises en compte pour éviter les chevauchements."
+        )
         _rp_options_evites = [f"{j} — {h}" for j in jours_list for h in horaires_list]
         _rp_evites_sel = st.multiselect(
             "🚫 Créneaux à éviter (liste déroulante)", _rp_options_evites,
@@ -45082,7 +45100,7 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
                     "j": lab_j, "h": lab_h, "iv": plage if plage else (99 * 60, 99 * 60),
                     "dur": (plage[1] - plage[0]) if plage else 0,
                     "j_norm": r0["j_norm"], "h_norm": r0["h_norm"],
-                    "movable": (lab_j in jours_list) and plage is not None,
+                    "movable": (lab_j in jours_list) and plage is not None and _rp_type(r0["Code"]) in _rp_types_sel,
                     "lignes": lignes,
                 })
 
@@ -45177,6 +45195,8 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
                 if g["cle"] in non_cles:
                     statut = "❌ Non placé — conflit persistant" if g["cle"] in pers else "❌ Non placé (reste en place)"
                     nj, nh = g["j"], g["h"]
+                elif g["type"] not in _rp_types_sel:
+                    statut, nj, nh = "⏸️ Hors sélection (inchangé)", g["j"], g["h"]
                 else:
                     nj, nh = plan[g["cle"]]
                     deplace = (normalize(nj), normalize(nh)) != (g["j_norm"], g["h_norm"])
@@ -45189,10 +45209,12 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
                     "Ancien créneau": f"{g['j']} {g['h']}", "Nouveau créneau": f"{nj} {nh}", "Statut": statut,
                 })
             return {"jours": combo, "lignes": lignes_res, "moves": moves,
-                    "non_places": len(non_pl), "total": len(infos)}
+                    "non_places": len(non_pl), "total": len([g for g in infos if g["type"] in _rp_types_sel]), "types": list(_rp_types_sel)}
 
         if not _rp_jours_ok:
             st.warning("⚠️ Autorisez au moins un jour.")
+        elif not _rp_types_sel:
+            st.warning("⚠️ Choisissez au moins un type d'enseignement.")
         elif st.button("🧮 Générer la proposition", key=f"rp_gen_{_rp_cle}", use_container_width=True):
             _res_rp = _rp_calculer()
             if _res_rp is None or not _res_rp["lignes"]:
@@ -45206,7 +45228,7 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
             st.markdown("#### 📋 Proposition")
             st.write(
                 f"Jours retenus : **{', '.join(_rp_prop['jours'])}** — "
-                f"{len(_rp_prop['moves'])} séance(s) à déplacer sur {_rp_prop['total']}."
+                f"{len(_rp_prop['moves'])} séance(s) à déplacer sur {_rp_prop['total']} (types : {', '.join(_rp_prop.get('types', []))})."
             )
             if _rp_prop["non_places"]:
                 st.warning(
