@@ -1865,6 +1865,24 @@ if not hasattr(pd, "_read_excel_original"):
     pd.read_excel = _read_excel_semestre
 
 
+def _synchroniser_df_admin_apres_ecriture(df_ecrit, chemin):
+    """Apres toute ecriture du fichier EDT (EDT individuel, par promotion, glisser-deposer...),
+    met a jour la copie de travail st.session_state.df_admin utilisee par l'Editeur de donnees EDT
+    (Tableau d'edition) pour qu'il reflete immediatement les changements."""
+    try:
+        if os.path.abspath(str(chemin)) != os.path.abspath(FILE_EDT):
+            return
+        if "df_admin" not in st.session_state or not isinstance(df_ecrit, pd.DataFrame):
+            return
+        cols_admin = [c for c in st.session_state.df_admin.columns if c in df_ecrit.columns]
+        if not cols_admin:
+            return
+        st.session_state.df_admin = df_ecrit[cols_admin].copy().reset_index(drop=True)
+        st.session_state["edt_source_modifiee"] = True
+    except Exception:
+        pass
+
+
 def _ecrire_excel_semestre(df_ecrit, chemin):
     """Enregistre le DataFrame dans la feuille du semestre (S1 / S2) sans effacer les autres feuilles du classeur."""
     chemin = str(chemin)
@@ -1884,8 +1902,10 @@ def _ecrire_excel_semestre(df_ecrit, chemin):
                 feuille = noms_feuilles[feuille]
             with pd.ExcelWriter(chemin, engine="openpyxl", mode="a", if_sheet_exists="replace") as ecrivain:
                 df_ecrit.to_excel(ecrivain, sheet_name=feuille, index=False)
+            _synchroniser_df_admin_apres_ecriture(df_ecrit, chemin)
             return None
     df_ecrit.to_excel(chemin, index=False)
+    _synchroniser_df_admin_apres_ecriture(df_ecrit, chemin)
     return None
 
 NOM_FICHIER_FIXE = FILE_EDT
