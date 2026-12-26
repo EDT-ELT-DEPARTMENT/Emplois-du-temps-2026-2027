@@ -519,8 +519,8 @@ _EDT_DND_INDIV_HTML = r"""<!DOCTYPE html>
   .carte.conflit:hover { background: #fecaca; }
   .alerte { color: #b91c1c; font-weight: 700; font-size: 11px; display: block; }
   .carte { padding-right: 24px; }
-  .ed { display: none; position: absolute; top: 3px; right: 3px; font-size: 13px; cursor: pointer; border: none; background: transparent; padding: 0 2px; }
-  .carte:hover .ed { display: block; }
+  .ed { display: block; position: absolute; top: 3px; right: 3px; font-size: 14px; cursor: pointer; border: 1px solid #cbd5e1; border-radius: 4px; background: #ffffff; padding: 0 3px; line-height: 18px; }
+  .ed:hover { background: #dbeafe; border-color: #2563eb; }
 </style>
 </head>
 <body>
@@ -687,8 +687,8 @@ def _composant_edt_dnd_indiv():
     except NameError:
         base_app = os.getcwd()
     dossiers = [
-        os.path.join(base_app, "composant_edt_dnd_indiv"),
-        os.path.join(tempfile.gettempdir(), "composant_edt_dnd_indiv"),
+        os.path.join(base_app, "composant_edt_dnd_indiv_v2"),
+        os.path.join(tempfile.gettempdir(), "composant_edt_dnd_indiv_v2"),
     ]
     derniere_erreur = None
     for dossier in dossiers:
@@ -702,7 +702,7 @@ def _composant_edt_dnd_indiv():
             if contenu_actuel != _EDT_DND_INDIV_HTML:
                 with open(chemin_html, "w", encoding="utf-8") as f_ecriture:
                     f_ecriture.write(_EDT_DND_INDIV_HTML)
-            return components.declare_component("edt_dnd_individuel", path=dossier)
+            return components.declare_component("edt_dnd_individuel_v2", path=dossier)
         except Exception as e_comp:
             derniere_erreur = e_comp
     raise RuntimeError(f"Composant glisser-déposer individuel indisponible : {derniere_erreur}")
@@ -1084,6 +1084,26 @@ def afficher_edt_individuel_glisser(df_all, df_ens, cle_unique, jours_list, hora
             elif action.get("action") == "edit":
                 st.session_state[f"edt_indiv_edit_{cle_unique}"] = idx_a
                 st.rerun()
+
+    # Accès direct au tableau de bord (sans passer par la grille)
+    try:
+        _opts_tb = [i for i in df_ens.index if i in df_all.index]
+        if _opts_tb:
+            _cs, _cb = st.columns([4, 1])
+            _choix_tb = _cs.selectbox(
+                "✏️ Modifier une séance (tableau de bord : enseignant, matière, horaire, lieu)",
+                _opts_tb,
+                format_func=lambda i: (
+                    f"{df_all.loc[i, 'Enseignements']} — {df_all.loc[i, 'Jours']} {df_all.loc[i, 'Horaire']} "
+                    f"— {df_all.loc[i, 'Lieu']} — {df_all.loc[i, 'Promotion']}"
+                ),
+                key=f"edt_indiv_choix_tb_{cle_unique}"
+            )
+            if _cb.button("Ouvrir", key=f"edt_indiv_ouvrir_tb_{cle_unique}", use_container_width=True):
+                st.session_state[f"edt_indiv_edit_{cle_unique}"] = _choix_tb
+                st.rerun()
+    except Exception as _err_sel_tb:
+        st.caption(f"Sélecteur de séance indisponible : {_err_sel_tb}")
 
     _idx_edit_tb = st.session_state.get(f"edt_indiv_edit_{cle_unique}")
     if _idx_edit_tb is not None:
