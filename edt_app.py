@@ -509,6 +509,18 @@ _EDT_DND_INDIV_HTML = r"""<!DOCTYPE html>
   .legende .l-ok { background: #bbf7d0; border: 2px solid #16a34a; }
   .legende .l-ko { background: #e2e8f0; border: 1px solid #94a3b8; }
   .legende .l-src { background: #fff; border: 3px solid #2563eb; }
+  .legende .l-force { background: #fff7ed; border: 2px dashed #ea580c; }
+  .legende .l-rouge { background: #fecaca; border: 2px solid #dc2626; }
+  td.c.force { background: #fff7ed; outline: 2px dashed #ea580c; outline-offset: -3px; cursor: pointer; }
+  td.c.force.over { background: #fed7aa; outline: 3px dashed #9a3412; }
+  td.c.conflit { background: #fecaca; outline: 2px solid #dc2626; outline-offset: -2px; }
+  td.c.conflit.over { background: #fca5a5; }
+  .carte.conflit { background: #fee2e2; border-left-color: #dc2626 !important; }
+  .carte.conflit:hover { background: #fecaca; }
+  .alerte { color: #b91c1c; font-weight: 700; font-size: 11px; display: block; }
+  .carte { padding-right: 24px; }
+  .ed { display: none; position: absolute; top: 3px; right: 3px; font-size: 13px; cursor: pointer; border: none; background: transparent; padding: 0 2px; }
+  .carte:hover .ed { display: block; }
 </style>
 </head>
 <body>
@@ -528,26 +540,29 @@ _EDT_DND_INDIV_HTML = r"""<!DOCTYPE html>
   function cle(j, h) { return j + "||" + h; }
 
   function carte(it) {
-    return '<div class="carte" draggable="true" data-id="' + esc(it.id) + '" style="--c:' + couleur(it.type) + '">' +
+    return '<div class="carte' + (it.conflit ? ' conflit' : '') + '" draggable="true" data-id="' + esc(it.id) + '" style="--c:' + couleur(it.type) + '"' +
+      (it.conflit ? ' title="' + esc(it.conflit_txt || "Chevauchement") + '"' : '') + '>' +
       '<div class="forme ' + classe(it.type) + '"></div>' +
-      '<div class="txt"><b>' + esc(it.titre) + '</b><small>\uD83D\uDCCD ' + esc(it.lieu) + ' | \uD83C\uDF93 ' + esc(it.promotion) + '</small></div></div>';
+      '<div class="txt"><b>' + esc(it.titre) + '</b><small>\uD83D\uDC64 ' + esc(it.enseignant || "") + '</small><small>\uD83D\uDCCD ' + esc(it.lieu) + ' | \uD83C\uDF93 ' + esc(it.promotion) + '</small>' +
+      (it.conflit ? '<span class="alerte">\u26A0\uFE0F Chevauchement</span>' : '') + '</div>' +
+      '<button class="ed" data-act="edit" title="Modifier cette s\u00e9ance : enseignant, mati\u00e8re, horaire, lieu">\u270F\uFE0F</button></div>';
   }
   function draw(a) {
     ARGS = a; SEL = null;
     var jours = a.jours || [], horaires = a.horaires || [], items = a.items || [];
     var h = '<div class="legende"><span><i class="l-ok"></i>Déplacement possible (aucun chevauchement)</span>' +
-            '<span><i class="l-ko"></i>Bloqué (survolez pour voir la raison)</span><span><i class="l-src"></i>Cellule actuelle</span>' +
-            '<span>\u2022 Glissez une séance, ou cliquez dessus puis sur une cellule verte</span></div>';
+            '<span><i class="l-force"></i>Chevauchement : d\u00e9p\u00f4t forc\u00e9 possible (survolez pour voir la raison)</span><span><i class="l-rouge"></i>Chevauchement existant</span><span><i class="l-src"></i>Cellule actuelle</span>' +
+            '<span>\u2022 Glissez une s\u00e9ance (ou cliquez dessus puis sur une cellule) \u2022 \u270F\uFE0F pour modifier enseignant / mati\u00e8re / horaire / lieu</span></div>';
     h += '<table><thead><tr><th class="h0">\u23F0 Horaire</th>';
     jours.forEach(function (j) { h += '<th>' + esc(j) + '</th>'; });
     h += '</tr></thead><tbody>';
     horaires.forEach(function (hr) {
       h += '<tr><td class="h">' + esc(hr) + '</td>';
       jours.forEach(function (j) {
-        var n = 0, cell = '';
-        items.forEach(function (it) { if (it.jour === j && it.horaire === hr) { cell += carte(it); n++; } });
+        var n = 0, cell = '', rouge = false;
+        items.forEach(function (it) { if (it.jour === j && it.horaire === hr) { cell += carte(it); n++; if (it.conflit) rouge = true; } });
         if (!n) cell = '<div class="vide">\u2014</div>';
-        h += '<td class="c" data-j="' + esc(j) + '" data-h="' + esc(hr) + '">' + cell + '</td>';
+        h += '<td class="c' + (rouge ? ' conflit' : '') + '" data-j="' + esc(j) + '" data-h="' + esc(hr) + '">' + cell + '</td>';
       });
       h += '</tr>';
     });
@@ -569,14 +584,14 @@ _EDT_DND_INDIV_HTML = r"""<!DOCTYPE html>
     var ko = it.ko || {};
     document.querySelectorAll("td.c").forEach(function (td) {
       var j = td.getAttribute("data-j"), hr = td.getAttribute("data-h"), k = cle(j, hr);
-      td.classList.remove("ok", "ko", "src"); td.removeAttribute("title");
+      td.classList.remove("ok", "ko", "src", "force"); td.removeAttribute("title");
       if (it.jour === j && it.horaire === hr) { td.classList.add("src"); }
       else if (ok[k]) { td.classList.add("ok"); td.title = "D\u00e9placement possible"; }
-      else { td.classList.add("ko"); if (ko[k]) td.title = ko[k]; }
+      else { td.classList.add("force"); td.title = (ko[k] ? ko[k] + " \u2014 " : "") + "d\u00e9p\u00f4t forc\u00e9 possible (la cellule deviendra rouge)"; }
     });
   }
   function effacer() {
-    document.querySelectorAll("td.c").forEach(function (td) { td.classList.remove("ok", "ko", "src", "over"); td.removeAttribute("title"); });
+    document.querySelectorAll("td.c").forEach(function (td) { td.classList.remove("ok", "ko", "src", "force", "over"); td.removeAttribute("title"); });
     document.querySelectorAll(".carte.sel").forEach(function (c) { c.classList.remove("sel"); });
   }
   function majVides() {
@@ -588,11 +603,13 @@ _EDT_DND_INDIV_HTML = r"""<!DOCTYPE html>
   }
   function deplacer(id, td) {
     var it = itemById(id); var carteEl = document.querySelector('.carte[data-id="' + id + '"]');
-    if (!it || !carteEl || !td.classList.contains("ok")) return;
+    if (!it || !carteEl || !(td.classList.contains("ok") || td.classList.contains("force"))) return;
+    var forced = td.classList.contains("force");
     var j = td.getAttribute("data-j"), hr = td.getAttribute("data-h");
     carteEl.classList.remove("dragging", "sel"); td.appendChild(carteEl);
+    if (forced) { it.conflit = true; carteEl.classList.add("conflit"); td.classList.add("conflit"); }
     it.jour = j; it.horaire = hr; majVides(); effacer(); SEL = null; fit();
-    LAST = null; setValue({ action: "move", idx: it.idx, sig: it.sig, jour: j, horaire: hr, nonce: nonce() });
+    LAST = null; setValue({ action: "move", idx: it.idx, sig: it.sig, jour: j, horaire: hr, force: forced, nonce: nonce() });
   }
 
   var root = document.getElementById("root");
@@ -612,7 +629,7 @@ _EDT_DND_INDIV_HTML = r"""<!DOCTYPE html>
   });
   root.addEventListener("dragover", function (e) {
     var td = e.target.closest ? e.target.closest("td.c") : null;
-    if (!td || dragId === null || !td.classList.contains("ok")) return;
+    if (!td || dragId === null || !(td.classList.contains("ok") || td.classList.contains("force"))) return;
     e.preventDefault(); e.dataTransfer.dropEffect = "move"; td.classList.add("over");
   });
   root.addEventListener("dragleave", function (e) {
@@ -621,19 +638,32 @@ _EDT_DND_INDIV_HTML = r"""<!DOCTYPE html>
   });
   root.addEventListener("drop", function (e) {
     var td = e.target.closest ? e.target.closest("td.c") : null;
-    if (!td || dragId === null || !td.classList.contains("ok")) return;
+    if (!td || dragId === null || !(td.classList.contains("ok") || td.classList.contains("force"))) return;
     e.preventDefault(); var id = dragId; dragId = null; deplacer(id, td);
   });
   root.addEventListener("click", function (e) {
     var td = e.target.closest ? e.target.closest("td.c") : null;
     var c = e.target.closest ? e.target.closest(".carte") : null;
+    var bEd = e.target.closest ? e.target.closest('[data-act="edit"]') : null;
+    if (bEd && c) {
+      var itE = itemById(c.getAttribute("data-id"));
+      if (itE) { e.stopPropagation(); LAST = null; setValue({ action: "edit", idx: itE.idx, sig: itE.sig, nonce: nonce() }); }
+      return;
+    }
     if (c) {
       var id = c.getAttribute("data-id");
       if (SEL === id) { SEL = null; effacer(); }
       else { effacer(); SEL = id; c.classList.add("sel"); marquer(id); }
       return;
     }
-    if (td && SEL !== null && td.classList.contains("ok")) { var s = SEL; deplacer(s, td); }
+    if (td && SEL !== null && (td.classList.contains("ok") || td.classList.contains("force"))) { var s = SEL; deplacer(s, td); }
+  });
+
+  root.addEventListener("dblclick", function (e) {
+    var c = e.target.closest ? e.target.closest(".carte") : null;
+    if (!c) return;
+    var it = itemById(c.getAttribute("data-id")); if (!it) return;
+    LAST = null; setValue({ action: "edit", idx: it.idx, sig: it.sig, nonce: nonce() });
   });
 
   window.addEventListener("message", function (ev) {
@@ -777,6 +807,182 @@ def _sauvegarder_edt_depuis_df(df_all):
     df_sauv.pipe(_ecrire_excel_semestre, NOM_FICHIER_FIXE)
 
 
+def _tableau_bord_cellule_edt(df_all, idx, jours_list, horaires_complets, cle_unique, normalize_fn):
+    """Tableau de bord d'une séance : toutes les informations + modification de l'enseignant
+    (chargé de matière), de la matière, du jour, de l'horaire et du lieu, avec contrôle des
+    chevauchements en direct et enregistrement forcé possible (cellule rouge ensuite)."""
+    cle_edit = f"edt_indiv_edit_{cle_unique}"
+    if idx not in df_all.index:
+        st.session_state.pop(cle_edit, None)
+        return
+    r = df_all.loc[idx]
+    code_up = str(r.get("Code", "")).upper()
+    type_s = "Cours" if "COURS" in code_up else ("TD" if "TD" in code_up else ("TP" if "TP" in code_up else "Autre"))
+    conflits_actuels = _detecter_chevauchements_edt(df_all).get(idx, [])
+
+    def _txt(c):
+        v_ = r.get(c, "")
+        return "" if pd.isna(v_) else str(v_).strip()
+
+    with st.container(border=True):
+        st.markdown(f"### 🛠️ Tableau de bord de la séance : {_txt('Enseignements')}")
+        st.caption("Modifiez le chargé de matière, la matière, le jour, l'horaire ou le lieu. Les chevauchements sont "
+                   "contrôlés en direct ; vous pouvez forcer l'enregistrement (la cellule devient rouge).")
+
+        st.markdown("#### 📋 Informations actuelles")
+        i1, i2, i3, i4 = st.columns(4)
+        i1.markdown(f"**Type**  \n{type_s}")
+        i2.markdown(f"**Code**  \n{_txt('Code') or '—'}")
+        i3.markdown(f"**Promotion**  \n{_txt('Promotion') or '—'}")
+        i4.markdown(f"**Département**  \n{_txt('Département') or '—'}")
+        j1, j2, j3, j4 = st.columns(4)
+        j1.markdown(f"**Enseignant(s)**  \n{_txt('Enseignants') or '—'}")
+        j2.markdown(f"**Jour**  \n{_txt('Jours') or '—'}")
+        j3.markdown(f"**Horaire**  \n{_txt('Horaire') or '—'}")
+        j4.markdown(f"**Lieu**  \n{_txt('Lieu') or '—'}")
+        if conflits_actuels:
+            for c_ in conflits_actuels:
+                st.error(f"🔴 Chevauchement actuel : {c_['texte']}")
+        else:
+            st.success("✅ Cette séance n'est actuellement en chevauchement avec aucune autre.")
+
+        autres_cols = [c for c in df_all.columns if c not in {
+            "h_norm", "j_norm", "Type", "_type_affichage_admin", "Chevauchement", "Enseignements", "Code",
+            "Enseignants", "Jours", "Horaire", "Lieu", "Promotion", "Département"}]
+        if autres_cols:
+            with st.expander("Autres renseignements de la ligne", expanded=False):
+                st.dataframe(pd.DataFrame([{c: _txt(c) for c in autres_cols}]), use_container_width=True, hide_index=True)
+
+        st.markdown("#### ✏️ Modifications")
+        noms = set()
+        for val in df_all["Enseignants"].dropna().astype(str):
+            for n in re.split(r"\s*(?:\+|/|,|&)\s*", val):
+                n = n.strip()
+                if n and n.upper() not in ("NAN", "NONE") and not n.upper().startswith("NON D"):
+                    noms.add(n)
+        noms = sorted(noms, key=str.casefold)
+        lieux = sorted({str(l).strip() for l in df_all["Lieu"].dropna().astype(str)
+                        if str(l).strip() and str(l).strip().lower() not in ("nan", "none")}, key=_cle_tri_naturel_edt)
+        ens_act, lieu_act = _txt("Enseignants"), _txt("Lieu")
+        jour_act, hor_act = _txt("Jours"), _txt("Horaire")
+        k = f"tb_{cle_unique}_{idx}"
+        LIBRE = "✍️ Saisie libre…"
+
+        c1, c2 = st.columns(2)
+        with c1:
+            opts_ens = [ens_act] + [n for n in noms if n != ens_act] + [LIBRE]
+            choix_ens = st.selectbox("👤 Chargé de matière (enseignant)", opts_ens, key=f"{k}_ens")
+            ens_new = ens_act
+            if choix_ens == LIBRE:
+                ens_new = st.text_input("Nom de l'enseignant", value="", key=f"{k}_ens_libre").strip() or ens_act
+            elif choix_ens != ens_act:
+                ens_new = choix_ens
+            if ens_new != ens_act:
+                mode_ens = st.radio("Mode d'affectation", ["Remplacer l'enseignant actuel", "Ajouter comme co-enseignant"],
+                                    horizontal=True, key=f"{k}_mode")
+                if mode_ens.startswith("Ajouter"):
+                    ens_new = f"{ens_act} + {ens_new}" if ens_act else ens_new
+            mat_new = st.text_input("📚 Matière (enseignement)", value=_txt("Enseignements"), key=f"{k}_mat").strip()
+        with c2:
+            opts_j = list(jours_list) + ([jour_act] if jour_act and jour_act not in jours_list else [])
+            jour_new = st.selectbox("📅 Jour", opts_j, index=opts_j.index(jour_act) if jour_act in opts_j else 0, key=f"{k}_jour")
+            opts_h = list(horaires_complets) + ([hor_act] if hor_act and hor_act not in horaires_complets else [])
+            hor_new = st.selectbox("🕒 Horaire", opts_h, index=opts_h.index(hor_act) if hor_act in opts_h else 0, key=f"{k}_hor")
+            opts_l = [lieu_act] + [l for l in lieux if l != lieu_act] + [LIBRE]
+            choix_l = st.selectbox("📍 Lieu", opts_l, key=f"{k}_lieu")
+            lieu_new = lieu_act
+            if choix_l == LIBRE:
+                lieu_new = st.text_input("Nom du lieu", value="", key=f"{k}_lieu_libre").strip() or lieu_act
+            elif choix_l != lieu_act:
+                lieu_new = choix_l
+
+        masque_j = (
+            (df_all["Enseignements"].astype(str).str.strip() == _txt("Enseignements"))
+            & (df_all["Code"].astype(str).str.strip() == _txt("Code"))
+            & (df_all["Jours"].astype(str).str.strip() == jour_act)
+            & (df_all["Horaire"].astype(str).str.strip() == hor_act)
+            & (df_all["Enseignants"].astype(str).str.strip() == ens_act)
+        )
+        jumeles = [i for i in df_all.index[masque_j] if i != idx]
+        appliquer_jumeles = False
+        if jumeles:
+            promos_j = ", ".join(sorted({str(df_all.loc[i, "Promotion"]).strip() for i in jumeles}))
+            appliquer_jumeles = st.checkbox(
+                f"🔗 Appliquer aussi aux {len(jumeles)} ligne(s) jumelée(s) (même séance, autres promotions : {promos_j})",
+                value=True, key=f"{k}_jum")
+        cibles = [idx] + (jumeles if appliquer_jumeles else [])
+
+        champs = {"Enseignements": mat_new, "Enseignants": ens_new, "Lieu": lieu_new, "Jours": jour_new, "Horaire": hor_new}
+        modifie = any(str(champs[c]).strip() != _txt(c) for c in champs)
+
+        conflits_apres = []
+        if modifie:
+            simul = df_all.copy()
+            for t_ in cibles:
+                for c_, v_ in champs.items():
+                    simul.loc[t_, c_] = v_
+                if "j_norm" in simul.columns:
+                    simul.loc[t_, "j_norm"] = normalize_fn(jour_new)
+                if "h_norm" in simul.columns:
+                    simul.loc[t_, "h_norm"] = normalize_fn(hor_new)
+            det = _detecter_chevauchements_edt(simul)
+            vus = set()
+            for t_ in cibles:
+                for c_ in det.get(t_, []):
+                    if c_["texte"] not in vus:
+                        vus.add(c_["texte"])
+                        conflits_apres.append(c_)
+            if conflits_apres:
+                st.error(f"🔴 Ce changement crée {len(conflits_apres)} chevauchement(s) :")
+                for c_ in conflits_apres:
+                    st.markdown(f"- {c_['texte']}")
+            else:
+                st.success("✅ Aucun chevauchement avec ce changement.")
+        else:
+            st.info("Aucune modification pour le moment.")
+
+        forcer = False
+        if conflits_apres:
+            forcer = st.checkbox("⚠️ Forcer l'enregistrement malgré les chevauchements (la cellule deviendra rouge)",
+                                 value=False, key=f"{k}_force")
+
+        b1, b2 = st.columns(2)
+        if b1.button("💾 Enregistrer les modifications", type="primary", use_container_width=True,
+                     key=f"{k}_save", disabled=(not modifie) or (bool(conflits_apres) and not forcer)):
+            try:
+                st.session_state["edt_indiv_annuler"] = df_all.copy()
+                for t_ in cibles:
+                    for c_, v_ in champs.items():
+                        df_all.loc[t_, c_] = v_
+                    if "j_norm" in df_all.columns:
+                        df_all.loc[t_, "j_norm"] = normalize_fn(jour_new)
+                    if "h_norm" in df_all.columns:
+                        df_all.loc[t_, "h_norm"] = normalize_fn(hor_new)
+                _sauvegarder_edt_depuis_df(df_all)
+                try:
+                    if MODE_SUPABASE and supabase is not None and "id" in df_all.columns:
+                        for t_ in cibles:
+                            id_ligne = df_all.loc[t_, "id"]
+                            if pd.notna(id_ligne):
+                                id_ligne = id_ligne.item() if hasattr(id_ligne, "item") else id_ligne
+                                supabase.table(TABLE_EDT_DATA).update(dict(champs)).eq("id", id_ligne).execute()
+                        _lire_table_edt_cache.clear()
+                except Exception:
+                    pass
+                st.session_state.pop(cle_edit, None)
+                st.session_state["edt_indiv_dnd_message"] = (
+                    f"⚠️ Séance modifiée AVEC chevauchement (cellule rouge) : {mat_new} — {ens_new} — {jour_new} {hor_new} — {lieu_new}"
+                    if conflits_apres else
+                    f"✅ Séance modifiée : {mat_new} — {ens_new} — {jour_new} {hor_new} — {lieu_new}"
+                )
+                st.rerun()
+            except Exception as e_tb:
+                st.error(f"Erreur d'enregistrement : {e_tb}")
+        if b2.button("✖️ Fermer le tableau de bord", use_container_width=True, key=f"{k}_close"):
+            st.session_state.pop(cle_edit, None)
+            st.rerun()
+
+
 def afficher_edt_individuel_glisser(df_all, df_ens, cle_unique, jours_list, horaires_list, normalize_fn):
     """Grille de l'EDT individuel d'un enseignant avec glisser-déposer et cellules vertes (déplacement possible)."""
     message = st.session_state.pop("edt_indiv_dnd_message", None)
@@ -808,6 +1014,7 @@ def afficher_edt_individuel_glisser(df_all, df_ens, cle_unique, jours_list, hora
         items.append({
             "id": f"l{i}", "idx": int(i), "sig": _sig(i), "jour": jour_i, "horaire": hor_i, "type": type_i,
             "titre": str(r["Enseignements"]), "lieu": str(r["Lieu"]), "promotion": str(r["Promotion"]),
+            "enseignant": str(r["Enseignants"]),
             "ok": libres, "ko": bloques,
             "conflit": i in conflits_indiv,
             "conflit_txt": " ; ".join(c["texte"] for c in conflits_indiv.get(i, [])[:3]),
@@ -835,7 +1042,9 @@ def afficher_edt_individuel_glisser(df_all, df_ens, cle_unique, jours_list, hora
             elif action.get("action") == "move":
                 jour_d, hor_d = str(action.get("jour")), str(action.get("horaire"))
                 libres_a, bloques_a = _cibles_deplacement_edt(df_all, idx_a, jours_list, horaires)
-                if f"{jour_d}||{hor_d}" not in libres_a:
+                deplacement_force = bool(action.get("force")) and f"{jour_d}||{hor_d}" not in libres_a
+                raison_forcee = bloques_a.get(f"{jour_d}||{hor_d}", "chevauchement")
+                if f"{jour_d}||{hor_d}" not in libres_a and not deplacement_force:
                     st.session_state["edt_indiv_dnd_message"] = (
                         "⚠️ Déplacement refusé : " + bloques_a.get(f"{jour_d}||{hor_d}", "cellule non autorisée")
                     )
@@ -862,17 +1071,31 @@ def afficher_edt_individuel_glisser(df_all, df_ens, cle_unique, jours_list, hora
                                     _lire_table_edt_cache.clear()
                         except Exception:
                             pass
-                        st.session_state["edt_indiv_dnd_message"] = f"✅ Déplacé : {avant} → {jour_d} — {hor_d}"
+                        if deplacement_force:
+                            st.session_state["edt_indiv_dnd_message"] = (
+                                f"⚠️ Déplacement FORCÉ avec chevauchement (cellule rouge) : {avant} → {jour_d} — {hor_d}. "
+                                f"Raison : {raison_forcee}"
+                            )
+                        else:
+                            st.session_state["edt_indiv_dnd_message"] = f"✅ Déplacé : {avant} → {jour_d} — {hor_d}"
                         st.rerun()
                     except Exception as e_move:
                         st.error(f"Erreur de déplacement : {e_move}")
+            elif action.get("action") == "edit":
+                st.session_state[f"edt_indiv_edit_{cle_unique}"] = idx_a
+                st.rerun()
+
+    _idx_edit_tb = st.session_state.get(f"edt_indiv_edit_{cle_unique}")
+    if _idx_edit_tb is not None:
+        _tableau_bord_cellule_edt(df_all, _idx_edit_tb, jours_list, horaires_list, cle_unique, normalize_fn)
 
     if st.session_state.get("edt_indiv_annuler") is not None:
-        if st.button("↩️ Annuler le dernier déplacement", key=f"btn_annuler_indiv_{cle_unique}", use_container_width=True):
+        if st.button("↩️ Annuler la dernière modification (déplacement ou changement)", key=f"btn_annuler_indiv_{cle_unique}", use_container_width=True):
             ancien = st.session_state["edt_indiv_annuler"].copy()
             try:
                 _sauvegarder_edt_depuis_df(ancien)
-                df_all.loc[ancien.index, ["Jours", "Horaire"]] = ancien[["Jours", "Horaire"]]
+                _cols_annul = [c for c in ["Jours", "Horaire", "Enseignements", "Enseignants", "Lieu"] if c in ancien.columns and c in df_all.columns]
+                df_all.loc[ancien.index, _cols_annul] = ancien[_cols_annul]
                 for col_n, col_s in (("j_norm", "Jours"), ("h_norm", "Horaire")):
                     if col_n in df_all.columns:
                         df_all.loc[ancien.index, col_n] = ancien[col_s].map(normalize_fn)
