@@ -45269,7 +45269,7 @@ def _edt_generer_zip_tous_enseignants(
     return memoire.getvalue(), len(index)
 
 
-def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, map_j):
+def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, map_j, libelle="de l'enseignant"):
     """Bloc « 🧮 Proposer une répartition de la charge » (page Charge Horaire hebdomadaire).
     Modifie le DataFrame global df, enregistre dans le fichier EDT source (donc dans
     l'Éditeur de données EDT) et peut annuler la dernière répartition."""
@@ -45292,7 +45292,7 @@ def _rp_afficher_repartition(df_ens, ens_nom, jours_list, horaires_list, map_h, 
     _rp_k_back = "rp_backup_derniere"
     _rp_k_flash = "rp_flash_msg"
 
-    with st.expander("🧮 Proposer une répartition de la charge de l'enseignant", expanded=False):
+    with st.expander(f"🧮 Proposer une répartition de la charge {libelle}", expanded=False):
         _rp_flash = st.session_state.pop(_rp_k_flash, None)
         if _rp_flash:
             st.success(_rp_flash)
@@ -46626,6 +46626,32 @@ if df is not None:
                             <div>{items_html}</div>
                         </div>
                         """, unsafe_allow_html=True)
+
+                # ═══════════════════════════════════════════════════════════════
+                # 🖱️ EDT DE LA PROMOTION : glisser-déposer (forcé possible), tableau de bord
+                # d'une séance (enseignant, matière, horaire, lieu) et proposition de répartition
+                # ═══════════════════════════════════════════════════════════════
+                st.markdown("---")
+                st.markdown(f"### 🖱️ Emploi du temps interactif : {p_sel}")
+                _cle_dnd_promo = "promo_" + re.sub(r"[^A-Za-z0-9]+", "_", f"{_departement_sel}_{p_sel}")
+                if st.checkbox(
+                    "🖱️ Glisser-déposer / modifier les séances de la promotion "
+                    "(vert = déplacement possible, orange = dépôt forcé avec chevauchement, rouge = chevauchement)",
+                    value=True, key=f"edt_promo_dnd_actif_{_cle_dnd_promo}"
+                ):
+                    _df_p_dnd = df.loc[[i for i in df_p.index if i in df.index]].copy()
+                    afficher_edt_individuel_glisser(df, _df_p_dnd, _cle_dnd_promo, jours_list, horaires_list, normalize)
+
+                    # Proposition de répartition : les lignes jumelées (même séance donnée à d'autres
+                    # promotions) sont intégrées pour que la séance se déplace d'un seul bloc.
+                    _cols_cle_promo = ["Enseignements", "Code", "Enseignants", "Jours", "Horaire", "Lieu"]
+                    _cles_df = df[_cols_cle_promo].astype(str).apply(lambda s_: s_.str.strip()).agg("|".join, axis=1)
+                    _cles_p = set(_cles_df.loc[[i for i in df_p.index if i in df.index]])
+                    _df_p_elargi = df[_cles_df.isin(_cles_p)].copy()
+                    _rp_afficher_repartition(
+                        _df_p_elargi, f"Promotion {p_sel}", jours_list, horaires_list, map_h, map_j,
+                        libelle=f"de la promotion {p_sel}"
+                    )
 
                 # --- 8. BOUTONS DE TÉLÉCHARGEMENT ---
                 st.markdown("---")
