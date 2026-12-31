@@ -34579,12 +34579,22 @@ def _surv_norm_enseignant(valeur):
 
 
 def _surv_affectation_correspond(nom_connecte, nom_affecte):
-    """Correspondance exacte du nom, y compris les champs contenant un binôme."""
+    """Correspondance robuste : ordre des prénom/nom, accents et séparateurs tolérés."""
     cible = _surv_norm_enseignant(nom_connecte)
     if not cible:
         return False
+    cle_cible = tuple(sorted(cible.split()))
     morceaux = re.split(r"\s*(?:/|&|\+|;|\bet\b)\s*", str(nom_affecte or ""), flags=re.IGNORECASE)
-    return any(_surv_norm_enseignant(m) == cible for m in morceaux)
+    for morceau in morceaux:
+        candidat = _surv_norm_enseignant(morceau)
+        if not candidat:
+            continue
+        if candidat == cible:
+            return True
+        # Certains comptes utilisent « Prénom NOM » et l'historique « NOM Prénom ».
+        if len(candidat.split()) >= 2 and tuple(sorted(candidat.split())) == cle_cible:
+            return True
+    return False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -37206,13 +37216,14 @@ def _pe_exception_charge(params, e1, e2):
 
 
 def _pe_interdit_ensemble(params, p, q):
-    """True si les promotions p et q ne doivent pas composer en même temps."""
-    mode = params.get("simultane_mode", "aucune")
-    if p == q or mode == "aucune":
-        return False
-    if any(p in g and q in g for g in params.get("jumelages_creneaux") or []):
-        return False
-    return mode == "toutes" or any(p in g and q in g for g in params.get("simultane_groupes") or [])
+    """Les promotions distinctes peuvent composer simultanément sur des matières différentes.
+
+    La séparation physique est contrôlée au niveau des locaux et des surveillants :
+    un même local ne peut pas accueillir deux épreuves distinctes simultanées.
+    Les anciens paramètres sont conservés dans le stockage pour préserver l'historique,
+    mais ne bloquent plus la programmation des examens.
+    """
+    return False
 
 
 def _pe_auto_creneaux(store, params, promos, slots, cle, nb):
@@ -37443,6 +37454,9 @@ def _pe_ui_architecture(store, params, promos, df_edt, dept, dtag):
             st.success("Créneaux enregistrés.")
 
     with st.expander("④ Promotions à ne pas programmer au même créneau et à la même date", expanded=False):
+        st.info("Les anciennes restrictions enregistrées sont conservées pour l'historique, mais ne bloquent plus "
+                "les examens de promotions différentes : chaque matière peut être programmée simultanément dans "
+                "un local distinct, sous réserve des capacités et de la disponibilité des surveillants.")
         modes = {"aucune": "Aucune restriction", "groupes": "Entre les promotions des groupes ci-dessous",
                  "toutes": "Jamais deux promotions en même temps (sauf matières communes et jumelages)"}
         actuel = params.get("simultane_mode", "aucune")
@@ -37910,7 +37924,7 @@ def run_programmation_examens():
     _pe_ui_architecture(store, params, promos, df_edt, dept, dtag)
     try:
         _fp = FILE_ENS
-        _pers = _au_personnel(_au_lire_excel(_fp), dept, _pe_index_departements(df_edt)[0] if dept else {})[0]
+        _pers = _au_personnel(_au_lire_excel(_fp), dept, _pe_index_departements(df_edt)[0] if dept else {}, df_edt_exam=df_edt)[0]
     except Exception:
         _pers = {}
     _au_ui_prefs(_pers, "prog")
@@ -39133,8 +39147,13 @@ def _au_creneaux_se_chevauchent(a, b):
     return True      # même jour, horaire illisible : prudence (comme le mode manuel)
 
 
-def _au_personnel(df_personnel, dept=None, idx_dept=None):
-    """{clé: {nom, statut, qualité}} — même lecture du fichier du personnel que le mode manuel."""
+def _au_personnel(df_personnel, dept=None, idx_dept=None, df_edt_exam=None, dept_label=""):
+    """{clé: {nom, statut, qualité}}.
+
+    Le rattachement départemental accepte aussi un enseignant qui assure réellement
+    des séances dans le département sélectionné, même si son affiliation principale
+    est enregistrée dans un autre département (enseignants partagés ELT/AUTO).
+    """
     personnel = {}
     if df_personnel is None or df_personnel.empty:
         return personnel, 0
@@ -39157,7 +39176,22 @@ def _au_personnel(df_personnel, dept=None, idx_dept=None):
         personnel[cle] = {"nom": nom, "statut": statut, "qualite": _pe_txt(rp.get(c_qual, "")) if c_qual else ""}
     total = len(personnel)
     if dept and idx_dept is not None:
-        personnel = {c: p for c, p in personnel.items() if _pe_dept_de(p["nom"], idx_dept) == dept}
+        depts_ok = {_pe_norm(dept), _pe_norm(dept_label)} - {""}
+        noms_actifs_dept = set()
+        c_dept_edt = _au_col(df_edt_exam, ["Département", "Departement", "Dépt"])
+        c_ens_edt = _au_col(df_edt_exam, ["Enseignants", "Enseignant", "Chargé de matière"])
+        if df_edt_exam is not None and not df_edt_exam.empty and c_dept_edt and c_ens_edt:
+            annuaire = globals().get("repertoire_noms_complets") or {}
+            for _, ligne_edt in df_edt_exam.iterrows():
+                if _pe_norm(ligne_edt.get(c_dept_edt, "")) not in depts_ok:
+                    continue
+                for nom_edt in _pe_noms_enseignants(ligne_edt.get(c_ens_edt, "")):
+                    noms_actifs_dept.add(_pe_norm(nom_edt))
+                    noms_actifs_dept.add(_pe_norm(annuaire.get(_pe_txt(nom_edt).upper(), nom_edt)))
+        personnel = {
+            c: p for c, p in personnel.items()
+            if _pe_dept_de(p["nom"], idx_dept) == dept or c in noms_actifs_dept
+        }
     return personnel, total
 
 
@@ -41884,16 +41918,16 @@ def _au_ui_config_promotion(promo_sel, etu_p, unites, slots_par_promo, cfg_dept,
 
     ca, cs = st.columns(2)
     suggestion_a, capacite_suggestion_a = _au_suggestion_amphis(eff, opt_amphis)
-    st.caption("Capacités des amphithéâtres : " + " · ".join(
+    st.caption("Sélectionnez les locaux déjà affectés ou ajoutez uniquement des locaux libres sur les créneaux de cette promotion. Capacités des amphithéâtres : " + " · ".join(
         f"{_au_libelle_local_capacite(a)}" for a in sorted(opt_amphis, key=_pe_cle_nat)
     ))
     defaut_amphis = [x for x in saved if x in opt_amphis] if saved else suggestion_a
     sel_amphis = ca.multiselect(
-        f"🏛️ Amphis ({len(opt_amphis)} disponible(s))", opt_amphis,
+        f"🏛️ Amphis libres à affecter / ajouter ({len(opt_amphis)} disponible(s))", opt_amphis,
         default=defaut_amphis, format_func=_au_libelle_local_capacite,
         key=f"au_amphis_{cle_base}"
     )
-    sel_salles = cs.multiselect(f"🏫 Salles ({len(opt_salles)} disponible(s))", opt_salles,
+    sel_salles = cs.multiselect(f"🏫 Salles libres à affecter / ajouter ({len(opt_salles)} disponible(s))", opt_salles,
                                 default=[x for x in saved if x in opt_salles], key=f"au_salles_{cle_base}")
     lieux_sel = sel_amphis + sel_salles
     if not lieux_sel:
@@ -42073,7 +42107,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
     promos_unites = sorted({p for u in unites for p in u["promos"]}, key=_pe_cle_nat)
     slots_par_promo = _au_creneaux_par_promo(unites)
 
-    personnel, nb_total_pers = _au_personnel(df_personnel, exam_dept, idx_dept)
+    personnel, nb_total_pers = _au_personnel(df_personnel, exam_dept, idx_dept, df_edt_exam=df_edt_exam, dept_label=exam_dept_label)
     _au_ui_prefs(personnel, "surv")
     if not personnel:
         st.error("Impossible d'identifier les enseignants et leur Qualité dans le fichier du personnel pour ce département.")
