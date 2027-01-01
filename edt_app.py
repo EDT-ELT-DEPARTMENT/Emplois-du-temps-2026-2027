@@ -42446,6 +42446,7 @@ def run_generation_automatique_surveillances(df_edt, exam_dept, exam_dept_label,
             use_container_width=True, key="au_dl_index_enseignants")
 
         responsables_ed, _rpm = _au_responsables(df_edt_exam, exam_dept, exam_dept_label)
+        _au_ui_modifier_compteur(dept_tag, promos_ok, personnel, exclus, quota_par_nom, unites, responsables_ed)
         st.subheader("📥 Emplois du temps de surveillance par enseignant")
         _hist_dl = [r for r in _hist_surv_charger() if r.get("Département", "") == dept_tag]
         _noms_dl = sorted({n for r in _hist_dl for n in _au_noms_surveillants(r)}, key=str.casefold)
@@ -43457,6 +43458,172 @@ def _edt_xlsx_charge(lignes, titre):
     return out.getvalue()
 
 
+def _edt_xlsx_tous_charges(historique, correspond=None):
+    """Classeur Excel de tous les examens par chargé de matière : feuille « Index » (recherche + liens)
+    puis une feuille par chargé (horaires en lignes, jours en colonnes)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
+    thin = Side(style="thin", color="94A3B8")
+    bord = Border(left=thin, right=thin, top=thin, bottom=thin)
+    marine = PatternFill("solid", fgColor="1E3A8A")
+    blanc = Font(bold=True, color="FFFFFF", size=11)
+    donnees = []
+    for nom in _edt_noms_charges(historique):
+        lignes = _edt_lignes_charge(historique, nom, correspond)
+        if lignes:
+            donnees.append((nom, lignes))
+
+    def _ordre_heure(h):
+        m = re.search(r"(\d{1,2})\s*[h:]\s*(\d{0,2})", str(h).lower())
+        return int(m.group(1)) * 60 + int(m.group(2) or 0) if m else 9999
+
+    def _hauteur(textes_largeurs):
+        n = 1
+        for texte, largeur in textes_largeurs:
+            total = 0
+            for part in str(texte or "").split("\n"):
+                total += max(1, -(-len(part) // max(1, int(largeur * 1.05))))
+            n = max(n, total)
+        return min(409, 15 * n + 8)
+
+    wb = Workbook()
+    ws0 = wb.active
+    ws0.title = "Index"
+    deja = {"index"}
+    feuilles = {}
+    for nom, _l in donnees:
+        feuilles[nom] = _edt_nom_feuille(str(nom).replace("'", " "), deja)
+    n = len(donnees)
+    ws0["A1"] = "Examens par chargé de matière"
+    ws0["A1"].font = Font(bold=True, size=15, color="1E3A8A")
+    ws0.merge_cells("A1:H1")
+    ws0["A2"] = f"Généré le {datetime.now().strftime('%d/%m/%Y %H:%M')} · {n} chargé(s) de matière"
+    ws0.merge_cells("A2:H2")
+    ws0["A4"] = "Rechercher un chargé de matière :"
+    ws0["A4"].font = Font(bold=True)
+    ws0.merge_cells("A4:B4")
+    ws0["C4"] = ""
+    ws0.merge_cells("C4:E4")
+    ws0["C4"].fill = PatternFill("solid", fgColor="FEF9C3")
+    for c in range(3, 6):
+        ws0.cell(row=4, column=c).border = bord
+    ws0["A5"] = "Choisissez un nom dans la liste de C4, ou utilisez les filtres de l'en-tête du tableau (Ctrl+F fonctionne aussi)."
+    ws0["A5"].font = Font(italic=True, color="64748B")
+    ws0.merge_cells("A5:H5")
+    entete = ["N°", "Chargé de matière", "Examens", "Matières", "Promotions", "Première date", "Dernière date", "Feuille"]
+    for c, v in enumerate(entete, 1):
+        cell = ws0.cell(row=7, column=c, value=v)
+        cell.fill, cell.font, cell.border = marine, blanc, bord
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    largeurs_idx = [6, 34, 10, 50, 32, 16, 16, 26]
+    for c, w in enumerate(largeurs_idx, 1):
+        ws0.column_dimensions[get_column_letter(c)].width = w
+    for i, (nom, lignes) in enumerate(donnees, 1):
+        r = 7 + i
+        matieres = "\n".join(dict.fromkeys(l["Matière"] for l in lignes if l.get("Matière")))
+        promos = "\n".join(dict.fromkeys(p.strip() for l in lignes for p in str(l.get("Promotion", "")).split(" / ") if p.strip()))
+        dates = sorted((l.get("Date", "") for l in lignes if l.get("Date")), key=lambda d: _surv_info_date(d)[0])
+        vals = [i, nom, len(lignes), matieres, promos, dates[0] if dates else "", dates[-1] if dates else "", feuilles[nom]]
+        for c, v in enumerate(vals, 1):
+            cell = ws0.cell(row=r, column=c, value=v)
+            cell.border = bord
+            cell.alignment = Alignment(wrap_text=True, vertical="center", horizontal="left" if c in (2, 4, 5) else "center")
+            if i % 2 == 0:
+                cell.fill = PatternFill("solid", fgColor="F1F5F9")
+        for c in (2, 8):
+            ws0.cell(row=r, column=c).hyperlink = f"#'{feuilles[nom]}'!A1"
+            ws0.cell(row=r, column=c).font = Font(color="0563C1", underline="single")
+        ws0.row_dimensions[r].height = _hauteur([(matieres, 50), (promos, 32), (nom, 34)])
+    if n:
+        fin = 7 + n
+        ws0.auto_filter.ref = f"A7:H{fin}"
+        ws0.freeze_panes = "A8"
+        dv = DataValidation(type="list", formula1=f"=$B$8:$B${fin}", allow_blank=True)
+        ws0.add_data_validation(dv)
+        dv.add("C4")
+        ws0["F4"] = (f'=IF(C4="","",HYPERLINK("#\'"&INDEX($H$8:$H${fin},MATCH(C4,$B$8:$B${fin},0))&"\'!A1","Ouvrir la feuille"))')
+        ws0["F4"].font = Font(color="0563C1", underline="single", bold=True)
+        ws0.merge_cells("F4:G4")
+    else:
+        ws0["A8"] = "Aucun chargé de matière n'est renseigné dans les affectations enregistrées."
+    ws0.page_setup.orientation = "landscape"
+    ws0.sheet_properties.pageSetUpPr.fitToPage = True
+    ws0.page_setup.fitToWidth = 1
+    ws0.page_setup.fitToHeight = 0
+
+    for nom, lignes in donnees:
+        ws = wb.create_sheet(feuilles[nom])
+        dates = sorted(dict.fromkeys(l.get("Date", "") or "Date non précisée" for l in lignes),
+                       key=lambda d: _surv_info_date(d)[0])
+        heures = sorted(dict.fromkeys(l.get("Heure", "") or "Horaire non précisé" for l in lignes), key=_ordre_heure)
+        ncols = 1 + len(dates)
+        ws["A1"] = nom
+        ws["A1"].font = Font(bold=True, size=14, color="1E3A8A")
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=max(ncols, 3))
+        nmat = len({l.get("Matière", "") for l in lignes})
+        ws["A2"] = f"{len(lignes)} examen(s) · {nmat} matière(s) · chargé de matière"
+        ws["A2"].font = Font(bold=True, color="7C2D12")
+        ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=max(ncols, 3))
+        ws["A3"] = "← Retour à l'index"
+        ws["A3"].hyperlink = "#'Index'!A1"
+        ws["A3"].font = Font(color="0563C1", underline="single")
+        ws.merge_cells(start_row=3, start_column=1, end_row=3, end_column=2)
+        ws.cell(row=5, column=1, value="Horaire")
+        for j, d in enumerate(dates, 2):
+            jour = next((l.get("Jour", "") for l in lignes if (l.get("Date", "") or "Date non précisée") == d and l.get("Jour")), "")
+            ws.cell(row=5, column=j, value=f"{jour}\n{d}".strip())
+        for c in range(1, ncols + 1):
+            cell = ws.cell(row=5, column=c)
+            cell.fill, cell.font, cell.border = marine, blanc, bord
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.row_dimensions[5].height = 36
+        couleurs, ci = {}, 0
+        for l in lignes:
+            if l.get("Matière", "") not in couleurs:
+                couleurs[l.get("Matière", "")] = _EDT_PASTELS[ci % len(_EDT_PASTELS)]
+                ci += 1
+        largeur_col = 38
+        ws.column_dimensions["A"].width = 18
+        for j in range(2, ncols + 1):
+            ws.column_dimensions[get_column_letter(j)].width = largeur_col
+        for i, h in enumerate(heures, 6):
+            cell = ws.cell(row=i, column=1, value=h)
+            cell.font = Font(bold=True, color="1E3A8A")
+            cell.fill = PatternFill("solid", fgColor="E2E8F0")
+            cell.border = bord
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            hauteur = 40
+            for j, d in enumerate(dates, 2):
+                bloc = [l for l in lignes if (l.get("Date", "") or "Date non précisée") == d
+                        and (l.get("Heure", "") or "Horaire non précisé") == h]
+                cell = ws.cell(row=i, column=j)
+                cell.border = bord
+                cell.alignment = Alignment(wrap_text=True, vertical="top", horizontal="left")
+                if bloc:
+                    textes = ["\n".join([
+                        str(l.get("Matière", "")),
+                        f"Promotion : {l.get('Promotion', '')}",
+                        f"Local : {l.get('Lieu', '')}",
+                        f"Date : {l.get('Date', '')}",
+                        f"Horaire : {l.get('Heure', '')}",
+                    ]) for l in bloc]
+                    cell.value = "\n\n".join(textes)
+                    cell.fill = PatternFill("solid", fgColor=couleurs.get(bloc[0].get("Matière", ""), "F1F5F9"))
+                    cell.font = Font(color="172554")
+                    hauteur = max(hauteur, _hauteur([(cell.value, largeur_col)]))
+            ws.row_dimensions[i].height = hauteur
+        ws.freeze_panes = "B6"
+        ws.page_setup.orientation = "landscape"
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
 def _edt_pdf_charge(lignes, titre):
     lignes = [dict(l, Surveillants=l["Surveillants"].replace(" · ", "\n")) for l in lignes]
     return _edt_pdf_tableau([(titre, f"Mes matières · généré le {datetime.now().strftime('%d/%m/%Y')}", lignes,
@@ -43465,7 +43632,7 @@ def _edt_pdf_charge(lignes, titre):
 
 
 def _edt_grille_charge(lignes):
-    """Grille colorée : horaires en lignes, jours/dates en colonnes."""
+    """Grille : horaires en lignes, jours/dates en colonnes."""
     if not lignes:
         return pd.DataFrame()
     df = pd.DataFrame(lignes).copy()
@@ -43504,14 +43671,14 @@ def _edt_grille_charge(lignes):
 
 
 def _edt_ui_charge(historique, nom, cle, correspond=None):
-    """Rubrique « Mes matières » : tableau, grille colorée et exports."""
+    """Rubrique « Mes matières » : tableau, grille et exports."""
     lignes = _edt_lignes_charge(historique, nom, correspond)
     st.markdown("### 📘 Examens des matières dont je suis chargé")
     if not lignes:
         st.info(f"Aucun examen trouvé pour le chargé de matière : {nom}. Vérifiez le champ « Chargé de matière » dans les affectations publiées.")
         return
     st.caption("Examens dont cet enseignant est chargé : date, horaire, promotion, local et équipe de surveillance.")
-    st.markdown("#### 🗓️ Emploi du temps des examens — grille colorée")
+    st.markdown("#### 🗓️ Emploi du temps des examens — grille")
     grille = _edt_grille_charge(lignes)
     if not grille.empty:
         palette = ["#DBEAFE", "#DCFCE7", "#FEF3C7", "#FCE7F3", "#E0E7FF", "#CCFBF1", "#FFEDD5", "#EDE9FE", "#ECFCCB", "#FEE2E2"]
@@ -43689,6 +43856,119 @@ def _au_equilibrer_quotas(historique, dept_tag, promos_ok, personnel, quota_par_
     restants = [f"{personnel[k]['nom']} : {nb[k]}/{quota(k)} (dépassement non résolu : aucun remplaçant disponible sans "
                 f"chevauchement ni dépassement de quota)" for k in dep()]
     return nb_rempl, restants, details
+
+
+def _au_transfert_simule(historique, dept_tag, promos_ok, personnel, k_src, k_dst, n, unites, responsables):
+    """Simule le transfert de n surveillances de k_src vers k_dst (sans aucun chevauchement).
+    Retourne (liste des créneaux transférés, copie de l'historique modifiée). L'historique d'origine n'est pas touché."""
+    hist = [dict(r) for r in historique]
+    groupes = {}
+    for r in hist:
+        if r.get("Département", "") != dept_tag:
+            continue
+        if promos_ok is not None and not any(_pe_norm(p) in promos_ok for p in
+                                             re.split(r"\s*/\s*", _pe_txt(r.get("Promotion", ""))) if _pe_txt(p)):
+            continue
+        groupes.setdefault((_pe_norm(r.get("Date", "")), _pe_norm(r.get("Heure", "")), _pe_norm(r.get("Lieu", ""))), []).append(r)
+    cand = [g for g in groupes.values() if k_src in {_pe_norm(x) for x in _au_noms_surveillants(g[0])}]
+    cand.sort(key=lambda g: (_surv_info_date(g[0].get("Date", ""))[0], _pe_txt(g[0].get("Heure", ""))), reverse=True)
+    nom_dst = personnel[k_dst]["nom"]
+    faits = []
+    for g in cand:
+        if len(faits) >= n:
+            break
+        ref = g[0]
+        equipe = _au_equipe_ligne(ref, personnel)
+        if any(_pe_norm(m["nom"]) == k_dst for m in equipe):
+            continue
+        if _au_conflits_enseignant(nom_dst, ref, hist, unites, responsables):
+            continue
+        nouvelle = [dict(m) for m in equipe]
+        for m in nouvelle:
+            if _pe_norm(m["nom"]) == k_src:
+                m["nom"], m["statut"] = nom_dst, personnel[k_dst]["statut"]
+        for r in g:
+            _au_appliquer_equipe(r, [dict(m) for m in nouvelle])
+        faits.append({"Date": _pe_txt(ref.get("Date", "")), "Heure": _pe_txt(ref.get("Heure", "")),
+                      "Lieu": _pe_txt(ref.get("Lieu", "")), "Matière": _pe_txt(ref.get("Matière", "")),
+                      "Promotion": " / ".join(dict.fromkeys(_pe_txt(x.get("Promotion", "")) for x in g))})
+    return faits, hist
+
+
+def _au_ui_modifier_compteur(dept_tag, promos_ok, personnel, exclus, quota_par_nom, unites, responsables):
+    """Modifier le nombre de surveillances d'un enseignant (Permanent ou Vacataire).
+    Les enseignants du même statut qui peuvent prendre le relais sont affichés en vert ; l'enregistrement met à jour
+    l'historique partagé, donc tous les EDT de surveillance, exports et comptes enseignants."""
+    st.markdown("#### ✏️ Modifier le nombre de surveillances d'un enseignant")
+    historique = _hist_surv_charger()
+    hist_dept = [r for r in historique if r.get("Département", "") == dept_tag
+                 and (promos_ok is None or any(_pe_norm(p) in promos_ok for p in
+                                               re.split(r"\s*/\s*", _pe_txt(r.get("Promotion", ""))) if _pe_txt(p)))]
+    nb = _au_compter_surveillances(hist_dept)
+    cles = sorted(personnel, key=lambda k: (personnel[k]["statut"], personnel[k]["nom"].casefold()))
+    if not cles:
+        return
+    dtag = re.sub(r"\W+", "", dept_tag or "all")[:16]
+    with st.expander("Changer le nombre de surveillances d'un Permanent ou d'un Vacataire", expanded=False):
+        k = st.selectbox("Enseignant", cles, key=f"au_cpt_ens_{dtag}",
+                         format_func=lambda c: f"{personnel[c]['nom']} — {personnel[c]['statut']} — {nb.get(c, 0)} surveillance(s)")
+        statut = personnel[k]["statut"]
+        actuel = int(nb.get(k, 0))
+        nouveau = int(st.number_input("Nouveau nombre de surveillances", min_value=0, max_value=max(50, actuel + 10),
+                                      value=actuel, step=1, key=_surv_cle(f"au_cpt_nb_{dtag}", [k, str(actuel)])))
+        if nouveau == actuel:
+            st.caption(f"Nombre actuel : {actuel}. Modifiez-le pour voir les {statut.lower()}s qui peuvent prendre le relais.")
+            return
+        delta = abs(nouveau - actuel)
+        baisse = nouveau < actuel
+        st.info((f"{delta} surveillance(s) de {personnel[k]['nom']} seront reprises par un autre {statut.lower()}."
+                 if baisse else
+                 f"{personnel[k]['nom']} recevra {delta} surveillance(s) cédée(s) par un autre {statut.lower()}."))
+        lignes, eligibles = [], {}
+        for k2, p2 in personnel.items():
+            if k2 == k or p2["statut"] != statut or k2 in exclus:
+                continue
+            src, dst = (k, k2) if baisse else (k2, k)
+            faits, _h = _au_transfert_simule(historique, dept_tag, promos_ok, personnel, src, dst, delta, unites, responsables)
+            ok = len(faits) >= delta
+            if ok:
+                eligibles[k2] = faits
+            lignes.append({"Enseignant": p2["nom"], "Statut": p2["statut"], "Surveillances actuelles": int(nb.get(k2, 0)),
+                           "Quota cible": int(quota_par_nom.get(k2, 0)), "Créneaux transférables": len(faits),
+                           "Peut remplacer" if baisse else "Peut céder": "✅ Oui" if ok else "❌ Non"})
+        if not lignes:
+            st.warning("Aucun autre enseignant de même statut n'est disponible.")
+            return
+        df_c = pd.DataFrame(lignes).sort_values(["Créneaux transférables", "Enseignant"], ascending=[False, True])
+        col_ok = "Peut remplacer" if baisse else "Peut céder"
+        st.caption("Les cases vertes indiquent les enseignants qui peuvent prendre le relais sans aucun chevauchement.")
+        st.dataframe(df_c.style.apply(
+            lambda row: ["background-color: #bbf7d0; color: #14532d;" if str(row[col_ok]).startswith("✅") else "" for _ in row], axis=1),
+            hide_index=True, use_container_width=True)
+        if not eligibles:
+            st.warning("Aucun enseignant ne peut prendre ce nombre de surveillances sans chevauchement.")
+            return
+        noms_ok = sorted(eligibles, key=lambda c: personnel[c]["nom"].casefold())
+        k2 = st.selectbox("Remplaçant choisi" if baisse else "Enseignant qui cède ses surveillances", noms_ok,
+                          key=_surv_cle(f"au_cpt_rep_{dtag}_{k}", [str(nouveau)] + noms_ok),
+                          format_func=lambda c: f"🟢 {personnel[c]['nom']} — {nb.get(c, 0)} surveillance(s)")
+        with st.expander("Créneaux concernés", expanded=True):
+            st.dataframe(pd.DataFrame(eligibles[k2]), hide_index=True, use_container_width=True)
+        if st.button("💾 Enregistrer et mettre à jour tous les EDT de surveillance", type="primary",
+                     key=_surv_cle(f"au_cpt_save_{dtag}_{k}", [str(nouveau), k2])):
+            src, dst = (k, k2) if baisse else (k2, k)
+            faits, hist_new = _au_transfert_simule(historique, dept_tag, promos_ok, personnel, src, dst, delta, unites, responsables)
+            if len(faits) < delta:
+                st.error("Ce transfert n'est plus possible : le planning a changé. Recalculez la liste.")
+                return
+            ok = _hist_surv_sauver(hist_new, motif=f"Compteur : {personnel[k]['nom']} {actuel}→{nouveau} ({personnel[k2]['nom']})")
+            st.session_state.pop("au_archive", None)
+            if ok:
+                _au_flash(f"✅ {delta} surveillance(s) transférée(s) : {personnel[src]['nom']} → {personnel[dst]['nom']}. "
+                          "Tous les EDT de surveillance, exports et comptes enseignants sont à jour.")
+            else:
+                _au_flash("⚠️ Le transfert n'a pas pu être enregistré.")
+            st.rerun()
 
 
 def _au_ui_equilibrage_quotas(dept_tag, promos_ok, personnel, quota_par_nom, exclus, unites, responsables):
@@ -48792,12 +49072,6 @@ if df is not None:
         
             st.stop()  # Empêche l'enseignant d'accéder au reste du code
     elif portail == "📅 Surveillances Examens":
-        st.header("📅 Mes surveillances des examens")
-        st.caption(
-            "Les affectations affichées sont celles publiées par l'administration "
-            "dans le générateur automatique des surveillances."
-        )
-
         # Relecture de la source partagée à chaque exécution Streamlit :
         # une publication administrative devient ainsi visible dans les comptes
         # individuels sans intervention manuelle de l'enseignant.
@@ -48806,6 +49080,43 @@ if df is not None:
         _surv_nom_compte = str(user.get("nom_officiel", "")).strip()
         _surv_col_perm = "Permanent responsable du lieu"
         _surv_col_vac = "Vacataire co-surveillant"
+
+        # Consultation des examens par chargé de matière : liste indépendante
+        # de la liste des surveillants (un enseignant peut être chargé sans surveiller).
+        if is_admin:
+            _edt_noms_charges_admin = _edt_noms_charges(_surv_historique_compte)
+            st.markdown("### 🔎 Consulter les examens par chargé de matière")
+            if _edt_noms_charges_admin:
+                try:
+                    st.download_button(
+                        "📥 Excel — tous les examens des chargés de matière",
+                        _edt_xlsx_tous_charges(_surv_historique_compte, _surv_affectation_correspond),
+                        f"Examens_tous_charges_de_matiere_{datetime.now().strftime('%d_%m_%Y')}.xlsx",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True, key="surv_charge_dl_tous_xlsx")
+                except Exception as _exc_tc:
+                    st.warning(f"Export Excel indisponible : {_exc_tc}")
+                _edt_charge_selection = st.selectbox(
+                    "📘 Choisir le chargé de matière :",
+                    ["— Sélectionner un chargé de matière —"] + _edt_noms_charges_admin,
+                    key="surv_exam_filtre_charge_matiere",
+                )
+                if _edt_charge_selection != "— Sélectionner un chargé de matière —":
+                    _edt_ui_charge(_surv_historique_compte, _edt_charge_selection,
+                                   "surv_charge_dl_admin", _surv_affectation_correspond)
+            else:
+                st.info("Aucun chargé de matière n'est renseigné dans les affectations enregistrées.")
+            st.divider()
+        elif _surv_publication_active:
+            _edt_ui_charge(_surv_historique_compte, _surv_nom_compte,
+                           "surv_charge_dl", _surv_affectation_correspond)
+            st.divider()
+        st.header("📅 Mes surveillances des examens")
+        st.caption(
+            "Les affectations affichées sont celles publiées par l'administration "
+            "dans le générateur automatique des surveillances."
+        )
+
 
         def _surv_roles_pour_ligne(_ligne_roles):
             try:
@@ -48883,27 +49194,6 @@ if df is not None:
                 st.warning(f"Export des promotions indisponible : {_exc_ep}")
             st.divider()
 
-        # Consultation des examens par chargé de matière : liste indépendante
-        # de la liste des surveillants (un enseignant peut être chargé sans surveiller).
-        if is_admin:
-            _edt_noms_charges_admin = _edt_noms_charges(_surv_historique_compte)
-            st.markdown("### 🔎 Consulter les examens par chargé de matière")
-            if _edt_noms_charges_admin:
-                _edt_charge_selection = st.selectbox(
-                    "📘 Choisir le chargé de matière :",
-                    ["— Sélectionner un chargé de matière —"] + _edt_noms_charges_admin,
-                    key="surv_exam_filtre_charge_matiere",
-                )
-                if _edt_charge_selection != "— Sélectionner un chargé de matière —":
-                    _edt_ui_charge(_surv_historique_compte, _edt_charge_selection,
-                                   "surv_charge_dl_admin", _surv_affectation_correspond)
-            else:
-                st.info("Aucun chargé de matière n'est renseigné dans les affectations enregistrées.")
-            st.divider()
-        elif _surv_publication_active:
-            _edt_ui_charge(_surv_historique_compte, _surv_nom_compte,
-                           "surv_charge_dl", _surv_affectation_correspond)
-            st.divider()
 
         st.markdown(f"### 📋 {_surv_titre_compte}")
 
