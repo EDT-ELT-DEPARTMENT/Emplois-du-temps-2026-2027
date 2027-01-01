@@ -43283,6 +43283,38 @@ def _edt_fiches(historique, noms, personnel=None, correspond=None):
     return fiches
 
 
+def _surv_dedoublonner_par_local(lignes):
+    """Compte une seule surveillance par enseignant, date, créneau et lieu.
+
+    Les lignes issues d'un jumelage ou d'une épreuve commune dans le même local
+    sont fusionnées pour les compteurs et l'affichage individuel ; l'historique
+    source n'est jamais modifié.
+    """
+    groupes = {}
+    ordre = []
+    for ligne in lignes or []:
+        cle = (_pe_norm(ligne.get("Date")), _pe_norm(ligne.get("Heure")), _pe_norm(ligne.get("Lieu")))
+        if cle not in groupes:
+            groupes[cle] = dict(ligne)
+            ordre.append(cle)
+            continue
+        cible = groupes[cle]
+        for champ in ("Matière", "Promotion"):
+            valeurs = []
+            for source in (cible.get(champ, ""), ligne.get(champ, "")):
+                for valeur in str(source or "").split(" / "):
+                    valeur = valeur.strip()
+                    if valeur and valeur not in valeurs:
+                        valeurs.append(valeur)
+            cible[champ] = " / ".join(valeurs)
+        # Préserver les informations de l'équipe déjà enregistrée ; compléter
+        # uniquement les champs vides avec la ligne jumelée.
+        for champ, valeur in ligne.items():
+            if not _pe_txt(cible.get(champ, "")) and _pe_txt(valeur):
+                cible[champ] = valeur
+    return [groupes[k] for k in ordre]
+
+
 def _edt_nom_fichier(txt):
     return re.sub(r"[^\w\- ]", "", _pe_txt(txt)).strip().replace(" ", "_") or "Enseignant"
 
@@ -43327,12 +43359,42 @@ def _edt_boutons_surveillances(enseignants, base_nom, cle, titre="Emplois du tem
 _EDT_COLS_CHARGE = ["Matière", "Promotion", "Date", "Jour", "Heure", "Lieu", "Surveillants"]
 
 
+def _edt_charge_ligne(r):
+    """Retourne le chargé pédagogique en tenant compte des anciens schémas d'historique."""
+    cles = (
+        "Chargé de matière", "Responsable du cours (prioritaire)", "Chargé de cours",
+        "Enseignants", "Enseignant", "Enseignant responsable", "Responsable pédagogique",
+    )
+    for cle in cles:
+        valeur = _pe_txt(r.get(cle, ""))
+        if valeur and _pe_norm(valeur) not in {"NON RENSEIGNE", "NON IDENTIFIE DANS LEDT", "NAN", "NONE"}:
+            return valeur
+    return ""
+
+
+def _edt_noms_charges(historique):
+    """Liste normalisée des enseignants chargés de matière présents dans le planning."""
+    noms = {}
+    for r in historique or []:
+        nom = _edt_charge_ligne(r)
+        if not nom:
+            continue
+        # Les valeurs peuvent contenir plusieurs enseignants séparés par /, &, + ou ;.
+        morceaux = re.split(r"\s*(?:/|&|\+|;|\bet\b)\s*", nom, flags=re.IGNORECASE)
+        for morceau in morceaux:
+            morceau = _pe_txt(morceau)
+            cle = _surv_norm_enseignant(morceau)
+            if cle and cle not in noms:
+                noms[cle] = morceau
+    return sorted(noms.values(), key=str.casefold)
+
+
 def _edt_lignes_charge(historique, nom, correspond=None):
-    """Examens des matières dont l'enseignant est chargé : date, heure, lieu et équipe de surveillance (ordre Surv01…)."""
+    """Examens dont l'enseignant est chargé ; regroupe les promotions d'une même épreuve commune."""
     out, index = [], {}
     for r in historique or []:
-        charge = _pe_txt(r.get("Chargé de matière", "")) or _pe_txt(r.get("Responsable du cours (prioritaire)", ""))
-        if not charge or not (correspond(nom, charge) if correspond else _pe_norm(nom) == _pe_norm(charge)):
+        charge = _edt_charge_ligne(r)
+        if not charge or not (correspond(nom, charge) if correspond else _surv_norm_enseignant(nom) == _surv_norm_enseignant(charge)):
             continue
         cle = (_pe_norm(r.get("Date")), _pe_norm(r.get("Heure")), _pe_norm(r.get("Lieu")), _pe_norm(r.get("Matière")))
         promo = _pe_txt(r.get("Promotion"))
@@ -43343,7 +43405,8 @@ def _edt_lignes_charge(historique, nom, correspond=None):
             continue
         equipe = " · ".join(f"{e} {n}" for e, n in _au_lignes_surv(dict(r)))
         ligne = {"Matière": _pe_txt(r.get("Matière")), "Promotion": promo, "Date": _pe_txt(r.get("Date")), "Jour": _edt_jour(r),
-                 "Heure": _pe_txt(r.get("Heure")), "Lieu": _pe_txt(r.get("Lieu")), "Surveillants": equipe or "Non renseignés"}
+                 "Heure": _pe_txt(r.get("Heure")), "Lieu": _pe_txt(r.get("Lieu")), "Chargé de matière": charge,
+                 "Surveillants": equipe or "Non renseignés"}
         index[cle] = ligne
         out.append(ligne)
     out.sort(key=_edt_cle_tri)
@@ -43401,24 +43464,83 @@ def _edt_pdf_charge(lignes, titre):
                             titre, _EDT_COLS_CHARGE, [60, 22, 22, 22, 26, 28, 76], couleur_col="Matière")
 
 
-def _edt_ui_charge(historique, nom, cle, correspond=None):
-    """Rubrique « Mes matières » du compte enseignant : horaires, dates, lieux et surveillants de ses examens."""
-    lignes = _edt_lignes_charge(historique, nom, correspond)
-    st.markdown("### 📘 Mes matières (chargé de matière)")
+def _edt_grille_charge(lignes):
+    """Grille colorée : horaires en lignes, jours/dates en colonnes."""
     if not lignes:
-        st.info("Aucun examen publié pour une matière dont vous êtes chargé.")
+        return pd.DataFrame()
+    df = pd.DataFrame(lignes).copy()
+    df["_date"] = df["Date"].astype(str).str.strip()
+    df["_heure"] = df["Heure"].astype(str).str.strip().replace({"": "Horaire non précisé"})
+    dates = list(dict.fromkeys(df["_date"].tolist()))
+    dates.sort(key=lambda d: pd.to_datetime(d, dayfirst=True, errors="coerce") if pd.notna(pd.to_datetime(d, dayfirst=True, errors="coerce")) else pd.Timestamp.max)
+    heures = list(dict.fromkeys(df["_heure"].tolist()))
+    def _ordre_heure(h):
+        m = re.search(r"(\d{1,2})\s*h\s*(\d{0,2})", str(h).lower())
+        return int(m.group(1))*60 + int(m.group(2) or 0) if m else 9999
+    heures.sort(key=_ordre_heure)
+    colonnes = []
+    for d in dates:
+        sous = df[df["_date"] == d]
+        jour = next((str(x).strip() for x in sous["Jour"].tolist() if str(x).strip() not in {"", "nan", "None"}), "")
+        dt = pd.to_datetime(d, dayfirst=True, errors="coerce")
+        da = dt.strftime("%d/%m/%Y") if pd.notna(dt) else d
+        colonnes.append(f"{jour}\n{da}".strip())
+    grille = []
+    for h in heures:
+        ligne = {"Horaire": h}
+        for d, col in zip(dates, colonnes):
+            bloc = df[(df["_date"] == d) & (df["_heure"] == h)]
+            textes = []
+            for _, r in bloc.iterrows():
+                textes.append("\n".join([
+                    f"📘 {r.get('Matière', '')}",
+                    f"🎓 {r.get('Promotion', '')}",
+                    f"📍 {r.get('Lieu', '')}",
+                    f"👤 Chargé : {r.get('Chargé de matière', '')}",
+                ]))
+            ligne[col] = "\n\n────────────\n\n".join(textes) if textes else "—"
+        grille.append(ligne)
+    return pd.DataFrame(grille, columns=["Horaire"] + colonnes)
+
+
+def _edt_ui_charge(historique, nom, cle, correspond=None):
+    """Rubrique « Mes matières » : tableau, grille colorée et exports."""
+    lignes = _edt_lignes_charge(historique, nom, correspond)
+    st.markdown("### 📘 Examens des matières dont je suis chargé")
+    if not lignes:
+        st.info(f"Aucun examen trouvé pour le chargé de matière : {nom}. Vérifiez le champ « Chargé de matière » dans les affectations publiées.")
         return
-    st.caption("Examens des matières dont vous êtes chargé : date, horaire, lieu et équipe de surveillance "
-               "(Surv01-Perm = permanent, Surv02-Vac = vacataire…).")
+    st.caption("Examens dont cet enseignant est chargé : date, horaire, promotion, local et équipe de surveillance.")
+    st.markdown("#### 🗓️ Emploi du temps des examens — grille colorée")
+    grille = _edt_grille_charge(lignes)
+    if not grille.empty:
+        palette = ["#DBEAFE", "#DCFCE7", "#FEF3C7", "#FCE7F3", "#E0E7FF", "#CCFBF1", "#FFEDD5", "#EDE9FE", "#ECFCCB", "#FEE2E2"]
+        matieres = list(dict.fromkeys(str(x.get("Matière", "")) for x in lignes))
+        couleurs = {m: palette[i % len(palette)] for i, m in enumerate(matieres)}
+        def _style_charge(valeur):
+            texte = str(valeur or "")
+            if texte == "—" or not texte:
+                return "background-color: #F8FAFC; color: #94A3B8; text-align: center;"
+            for mat, couleur in couleurs.items():
+                if mat and f"📘 {mat}" in texte:
+                    return f"background-color: {couleur}; color: #172554; white-space: pre-wrap; vertical-align: top;"
+            return "background-color: #F1F5F9; white-space: pre-wrap; vertical-align: top;"
+        try:
+            st.dataframe(grille.style.applymap(_style_charge), hide_index=True, use_container_width=True,
+                         height=min(720, max(260, 130 + 115 * len(grille))))
+        except Exception:
+            st.dataframe(grille, hide_index=True, use_container_width=True,
+                         height=min(720, max(260, 130 + 115 * len(grille))))
+    st.markdown("#### 📋 Détail des examens")
     st.dataframe(pd.DataFrame(lignes), hide_index=True, use_container_width=True)
-    titre = f"Mes matières — {nom}"
-    base = _edt_nom_fichier(f"Mes_matieres_{nom}")
+    titre = f"Examens des matières — {nom}"
+    base = _edt_nom_fichier(f"Examens_matieres_{nom}")
     b1, b2 = st.columns(2)
     try:
-        b1.download_button("📥 Mes matières en Excel", _edt_xlsx_charge(lignes, titre), f"{base}.xlsx",
+        b1.download_button("📥 Examens en Excel", _edt_xlsx_charge(lignes, titre), f"{base}.xlsx",
                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                            use_container_width=True, key=f"{cle}_xlsx")
-        b2.download_button("📄 Mes matières en PDF", _edt_pdf_charge(lignes, titre), f"{base}.pdf", "application/pdf",
+        b2.download_button("📄 Examens en PDF", _edt_pdf_charge(lignes, titre), f"{base}.pdf", "application/pdf",
                            use_container_width=True, key=f"{cle}_pdf")
     except Exception as exc:
         st.warning(f"Export indisponible : {exc}")
@@ -48718,7 +48840,7 @@ if df is not None:
                 for _role_perso, _nom_perso in _surv_roles_pour_ligne(_r):
                     if _surv_affectation_correspond(_surv_nom_compte, _nom_perso):
                         _copie_perso = dict(_r)
-                        _m_role = re.search(r"\\d+", _role_perso)
+                        _m_role = re.search(r"\d+", _role_perso)
                         _copie_perso["Mon statut de surveillance"] = (
                             f"Surveillant {int(_m_role.group(0)):02d}" if _m_role else _role_perso
                         )
@@ -48729,6 +48851,8 @@ if df is not None:
         if not is_admin and not _surv_publication_active:
             _surv_lignes_compte = []
 
+        if not is_admin or _surv_filtre_admin != "Tous les enseignants":
+            _surv_lignes_compte = _surv_dedoublonner_par_local(_surv_lignes_compte)
         _surv_df_compte = pd.DataFrame(_surv_lignes_compte)
         if not _surv_df_compte.empty:
             # Présenter explicitement le chargé de matière et les deux rôles
@@ -48759,9 +48883,26 @@ if df is not None:
                 st.warning(f"Export des promotions indisponible : {_exc_ep}")
             st.divider()
 
-        if (not is_admin and _surv_publication_active) or (is_admin and _surv_filtre_admin != "Tous les enseignants"):
-            _edt_nom_charge = _surv_filtre_admin if is_admin else _surv_nom_compte
-            _edt_ui_charge(_surv_historique_compte, _edt_nom_charge, "surv_charge_dl", _surv_affectation_correspond)
+        # Consultation des examens par chargé de matière : liste indépendante
+        # de la liste des surveillants (un enseignant peut être chargé sans surveiller).
+        if is_admin:
+            _edt_noms_charges_admin = _edt_noms_charges(_surv_historique_compte)
+            st.markdown("### 🔎 Consulter les examens par chargé de matière")
+            if _edt_noms_charges_admin:
+                _edt_charge_selection = st.selectbox(
+                    "📘 Choisir le chargé de matière :",
+                    ["— Sélectionner un chargé de matière —"] + _edt_noms_charges_admin,
+                    key="surv_exam_filtre_charge_matiere",
+                )
+                if _edt_charge_selection != "— Sélectionner un chargé de matière —":
+                    _edt_ui_charge(_surv_historique_compte, _edt_charge_selection,
+                                   "surv_charge_dl_admin", _surv_affectation_correspond)
+            else:
+                st.info("Aucun chargé de matière n'est renseigné dans les affectations enregistrées.")
+            st.divider()
+        elif _surv_publication_active:
+            _edt_ui_charge(_surv_historique_compte, _surv_nom_compte,
+                           "surv_charge_dl", _surv_affectation_correspond)
             st.divider()
 
         st.markdown(f"### 📋 {_surv_titre_compte}")
